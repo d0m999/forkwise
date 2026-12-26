@@ -30,7 +30,9 @@ export function Navigation(props: NavigationProps) {
   const [panel, setPanel] = useState<"navigation" | "project" | null>(null);
   const [pinned, setPinned] = useState(false);
   const [modal, setModal] = useState<"new" | "rename" | "preferences" | null>(null);
-  const [focus, setFocus] = useState("");
+  // 点击导航操作时，焦点先离开列表再触发 click。保留最近聚焦的项目名，避免按钮在两者之间移位。
+  const [focusedId, setFocusedId] = useState("");
+  const focused = projects.find(p => p.id === focusedId);
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
@@ -139,13 +141,12 @@ export function Navigation(props: NavigationProps) {
         event.preventDefault();
       }}>
         {projects.map(p => <button key={p.id} data-project-id={p.id} aria-current={active?.id === p.id} title={description(p)}
-          onFocus={() => setFocus(p.id)} onBlur={() => setFocus("")} onClick={() => void choose(p.id)}>
+          onFocus={() => setFocusedId(p.id)} onClick={() => void choose(p.id)}>
           <span className="project-name">{p.name}</span>
           {duplicates(p) && <small>{shortId(p.id, projects)}</small>}{p.id === active?.id && <Check />}</button>)}
         {!projects.length && <p>{t("还没有研究项目", "No research projects yet")}</p>}
       </div>
-      {focus && projects.find(p => p.id === focus)!.name.length > 24 &&
-        <div className="full-name">{description(projects.find(p => p.id === focus)!)}</div>}
+      {focused && focused.name.length > 24 && <div className="full-name">{description(focused)}</div>}
       {error && <p role="alert">{error}</p>}
       <button className="new-project" onClick={() => setModal("new")}><Plus />{create}</button>
       <section aria-label={t("工作台", "Workbench")}>

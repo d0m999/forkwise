@@ -30,6 +30,17 @@ function expect(ok: unknown, code = "CONFLICT"): asserts ok {
   if (!ok) throw new Error(code);
 }
 
+// 标题和正文共用同一预览规则，无图注的图片也占用预览高度。
+function cardLayout(card: Card, necessaryHeight: number) {
+  const policy = card.item.heightPolicy;
+  if (!policy || policy.manualHeight !== null) return measuredCardLayout(card, necessaryHeight);
+  const visible = hasPreviewText(card.body) || card.body.blocks.some(b => b.type === "image");
+  const previewFloor = visible && card.appearance?.showPreview !== false ? DEFAULT_PREVIEW_HEIGHT : 0;
+  const height = Math.max(necessaryHeight, previewFloor);
+  if (policy.necessaryHeight === necessaryHeight && policy.previewFloor === previewFloor && card.item.pose.height === height) return;
+  return { height, heightPolicy: { ...policy, necessaryHeight, previewFloor } };
+}
+
 async function prepareImage(upload: Upload): Promise<MediaAsset> {
   const { id, name, mime, base64 } = upload;
   const bytes = Buffer.from(base64, "base64");
@@ -243,8 +254,8 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         if (cmd.layout) {
           expect(cmd.layout.pose === before.item.versionId);
           checkFollowers(before, cmd.layout.followers);
-          const layout = measuredCardLayout(before, cmd.layout.height);
-          if (layout && layout.height !== before.item.pose.height) {
+          const layout = cardLayout(before, cmd.layout.height);
+          if (layout) {
             after.item.pose.height = layout.height;
             after.item.heightPolicy = layout.heightPolicy;
             after.item.versionId = randomUUID();
@@ -281,12 +292,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       if (cmd.type === "body.edit") {
         const policy = after.item.heightPolicy;
         if (policy && policy.manualHeight === null) {
-          const preview = hasPreviewText(after.body) || after.body.blocks.some(b => b.type === "image");
-          const floor = preview && after.appearance?.showPreview !== false ? DEFAULT_PREVIEW_HEIGHT : 0;
-          const height = Math.max(policy.necessaryHeight, floor);
-          if (policy.previewFloor !== floor || after.item.pose.height !== height) {
-            policy.previewFloor = floor;
-            after.item.pose.height = height;
+          const layout = cardLayout(after, policy.necessaryHeight);
+          if (layout) {
+            after.item.heightPolicy = layout.heightPolicy;
+            after.item.pose.height = layout.height;
             after.item.versionId = randomUUID();
           }
         }
@@ -323,7 +332,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       }
     }
     const needsCanvas = cmd.type === "project.create" || cmd.type === "canvas.draw" || cmd.type === "annotation.add" ||
-      targetCanvas !== undefined || !isDeepStrictEqual(before?.item, after?.item);
+      !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
+      targetCanvas !== undefined && (next.size !== beforeDrawings.length ||
+        beforeDrawings.some(row => !isDeepStrictEqual(row.native, next.get(row.id)?.native)));
     if (needsCanvas) {
       const allCards = new Map(cards(id).map(c => [c.id, c]));
       if (before) allCards.delete(before.id);
@@ -380,7 +391,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       ...receipt, before: projectEdit ? base ?? null : before, after: projectEdit ? project : after,
       actor: { id: actor.id, type: "human" }, writtenAt: new Date().toISOString(), desktop: meta,
     };
-    if (appendAction(stack, change, n => cardIn(changeAt(db, id, n).before)?.title)) meta.revertedTitle = true;
+    Object.assign(meta, appendAction(stack, change, n => changeAt(db, id, n)));
     meta.historyDigest = hash(JSON.stringify(stack));
     return store.commit({
       project, receipt, request: JSON.stringify(cmd), change, updates, history: stack, assets, authorize: auth,

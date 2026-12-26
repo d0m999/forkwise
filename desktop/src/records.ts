@@ -33,11 +33,13 @@ export function owners(body: Card["body"]) {
 }
 
 // 标题独立于内容文档。只在正文、引用或几何实际变化时要求对应原生增量。
-export function checkDocuments(change: Change | DesktopChange, docs: Set<string>) {
+export function checkDocuments(change: Change | DesktopChange, docs: Set<string>, historical = false) {
   if ("desktop" in change) {
     const before = cardIn(change.before);
     const after = cardIn(change.after);
-    const canvas = change.desktop.type === "project.create" || !isDeepStrictEqual(before?.item, after?.item) ||
+    // 旧 W3 会在仅预览下限改变时重复写入同一位置。新提交只允许真实几何变化。
+    const canvas = change.desktop.type === "project.create" || !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
+      historical && !!change.desktop.canvas && !isDeepStrictEqual(before?.item.heightPolicy, after?.item.heightPolicy) ||
       change.desktop.drawings.some(pair => !isDeepStrictEqual(pair.before?.native, pair.after?.native));
     const body = !!after && before?.body.versionId !== after.body.versionId;
     if (canvas !== !!change.desktop.canvas || body !== !!change.desktop.page ||

@@ -9,6 +9,7 @@ export interface DesktopChange extends Change {
     group?: string;
     action?: string;
     revertedTitle?: true;
+    displacedTitle?: Stack;
     drawings: Pair[];
     media: { id: string; hash: string; ticket: string; block: string; card: string }[];
     page?: [number, number];
@@ -23,7 +24,8 @@ export function cardIn(value: Change["after"]): Card | null {
 
 // 持久操作只引用不可变变更范围，读取旧版和截断重做互相独立。
 // 准入时也从头重演每一次栈变化，核对真正可执行的动作和游标。
-export function appendAction(stack: Stack, change: DesktopChange, firstTitle?: (revision: number) => string | undefined) {
+export function appendAction(stack: Stack, change: DesktopChange, firstChange?: (revision: number) => DesktopChange):
+  Pick<DesktopChange["desktop"], "revertedTitle" | "displacedTitle"> | undefined {
   const { type, group, action } = change.desktop;
   if (type === "project.create") return;
   if (type === "history.undo" || type === "history.redo") {
@@ -48,15 +50,26 @@ export function appendAction(stack: Stack, change: DesktopChange, firstTitle?: (
       (type === previous.type && (type === "body.edit" || type === "card.title") ||
         type === "card.title" && previous.type === "card.create")) {
     // 自动保存的中间版本仍能回查。整轮回到原标题时只消去这轮标题动作，建卡动作始终保留。
-    if (previous.type === "card.title" && firstTitle?.(previous.first) === title) {
+    const first = previous.type === "card.title" ? firstChange?.(previous.first) : undefined;
+    if (first && cardIn(first.before)?.title === title) {
       stack.undo.pop();
-      return true;
+      const displaced = first.desktop.displacedTitle;
+      if (displaced) {
+        stack.undo.unshift(...displaced.undo);
+        stack.redo = displaced.redo;
+      }
+      return { revertedTitle: true };
     }
     previous.last = last;
     previous.title = title;
-  } else {
-    stack.undo.push(entry);
-    if (stack.undo.length > MAX_HISTORY_ACTIONS) stack.undo.shift();
+    return;
   }
+  stack.undo.push(entry);
+  const evicted = stack.undo.length > MAX_HISTORY_ACTIONS ? stack.undo.shift() : undefined;
+  const redo = stack.redo;
   stack.redo = [];
+  // 暂存只影响独立标题的首笔变更。引用保存在不可变记录里，不嵌入后续动作或活动栈。
+  if (type === "card.title" && (evicted || redo.length)) {
+    return { displacedTitle: { undo: evicted ? [evicted] : [], redo } };
+  }
 }

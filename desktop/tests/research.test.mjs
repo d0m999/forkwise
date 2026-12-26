@@ -123,6 +123,45 @@ test("同轮标题跨保存改回原值不留空动作，首轮清空仍保留�
   assert.equal(f.read().cards.length, 0);
 });
 
+for (const depth of [0, 8]) {
+  test(`满 40 步后撤销 ${depth} 步，同轮标题净零恢复原游标，重开可执行整条历史`, async t => {
+    const f = fixture(t);
+    const initial = await f.create();
+    const title = (value, group = "edit") => f.run(f.command("card.title", {
+      id: "one", expected: f.card().versionId, title: value, group,
+    }));
+    await title("原标题", initial.group);
+    for (let i = 1; i < 40; i++) {
+      await f.run(f.command("card.move", { id: "one", expected: f.card().item.versionId, x: i, y: i + 2, followers: [] }));
+    }
+    for (let i = 0; i < depth; i++) await f.history("undo");
+    const start = f.read();
+    assert.equal(start.history.undo.length, 40 - depth);
+    assert.equal(start.history.redo.length, depth);
+    await title("第一批");
+    await title("第二批");
+    assert.equal(f.read().history.redo.length, 0);
+    f.reopen();
+    await title("原标题");
+    assert.deepEqual(f.read().history, start.history);
+    f.close();
+    writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+    f.reopen();
+    assert.equal(f.store.admission, "full");
+    assert.deepEqual(f.read().history, start.history);
+    assert.deepEqual(f.read().canvas, start.canvas);
+    for (let i = 0; i < depth; i++) await f.history("redo");
+    assert.equal(f.card().item.pose.x, 39);
+    for (let i = 0; i < 40; i++) await f.history("undo");
+    assert.equal(f.read().cards.length, 0);
+    await assert.rejects(f.history("undo"), /HISTORY_CHANGED/);
+    await f.history("redo");
+    await title("继续修改");
+    assert.equal(f.read().history.redo.length, 0);
+    await assert.rejects(f.history("redo"), /HISTORY_CHANGED/);
+  });
+}
+
 test("工作台启用批次、主体、项目权限与原号回查都复核，拒收客户端写集合", async t => {
   const f = fixture(t);
   const initial = await f.create();
@@ -202,13 +241,13 @@ function edit(f, text, picture = false, transferId) {
       const canvas = createCanvas(3, 2);
       canvas.getContext("2d").fillRect(0, 0, 2, 2);
       const data = canvas.toBuffer("image/png").toString("base64");
-      const props = { sourceId:"png", caption:"图注", width:3, height:2 };
+      const props = { sourceId:"png", caption:picture === "plain" ? "" : "图注", width:3, height:2 };
       const image = new Y.Map(Object.entries({ "sys:id":"image", "sys:flavour":"affine:image",
         "sys:version":1, "sys:children": new Y.Array() }));
       for (const [key, value] of Object.entries(props)) image.set("prop:" + key, value);
       map.set("image", image);
       [...map.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children").push(["image"]);
-      blocks.push({ id:"image", type:"image", native:{flavour:"affine:image",props}, assetId:"png", caption:"图注" });
+      blocks.push({ id:"image", type:"image", native:{flavour:"affine:image",props}, assetId:"png", caption:props.caption });
       uploads.push({ id:"png", ticket:"ticket", block:"image", name:"原始图.png", mime:"image/png", base64:data });
     }
     console.log(JSON.stringify({ blocks, uploads, update:Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") }));
@@ -216,6 +255,77 @@ function edit(f, text, picture = false, transferId) {
   const followers = f.read(projectId).drawings.map(d => ({ id: d.id, pose: d.item.versionId, attachment: d.attachment.versionId }));
   return f.command("body.edit", { ...input, id: page.id, expected: page.version, previous: page.digest, group: randomUUID(), followers }, projectId);
 }
+
+for (const titleFirst of [true, false]) {
+  test(titleFirst ? "长标题后首写正文只改预览下限，撤销重做不产生空画布增量" :
+    "预览撑开后标题测量仍进版本，清空正文恢复标题必要高度", async t => {
+    const f = fixture(t);
+    await f.create();
+    await f.run(f.command("annotation.add", { id: "note", target: "one", expected: f.card().item.versionId }));
+    const title = height => {
+      const note = f.read().drawings[0];
+      return f.run(f.command("card.title", {
+        id: "one", title: "多行标题", group: "title", expected: f.card().versionId,
+        layout: { height, pose: f.card().item.versionId,
+          followers: [{ id: note.id, pose: note.item.versionId, attachment: note.attachment.versionId }] },
+      }));
+    };
+    if (titleFirst) await title(296);
+    else await f.run(edit(f, "首写"));
+    const start = f.read();
+    if (titleFirst) await f.run(edit(f, "首写"));
+    else await title(90);
+    const after = f.read();
+    assert.deepEqual(after.canvas, start.canvas);
+    assert.deepEqual(after.drawings, start.drawings);
+    assert.notEqual(after.cards[0].item.versionId, start.cards[0].item.versionId);
+    assert.equal(f.card().item.heightPolicy.previewFloor, 160);
+    assert.equal(f.card().item.heightPolicy.necessaryHeight, titleFirst ? 296 : 90);
+    await f.history("undo");
+    assert.deepEqual(f.read().canvas, start.canvas);
+    assert.deepEqual(f.card().item.heightPolicy, start.cards[0].item.heightPolicy);
+    f.reopen();
+    await f.history("redo");
+    assert.deepEqual(f.read().canvas, start.canvas);
+    assert.deepEqual(f.card().item.heightPolicy, after.cards[0].item.heightPolicy);
+    await f.run(edit(f, ""));
+    assert.equal(f.card().item.pose.height, titleFirst ? 296 : 90);
+    assert.equal(f.read().drawings[0].item.pose.y, start.drawings[0].item.pose.y - (titleFirst ? 0 : 35));
+    assert.equal(f.read().canvas.seq, start.canvas.seq + Number(!titleFirst));
+    f.close();
+    writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+    f.reopen();
+    assert.equal(f.store.admission, "full");
+    assert.equal(f.card().item.pose.height, titleFirst ? 296 : 90);
+    await f.history("undo");
+    assert.equal(f.card().item.pose.height, titleFirst ? 296 : 160);
+    await f.history("redo");
+    assert.equal(f.card().item.pose.height, titleFirst ? 296 : 90);
+  });
+}
+
+test("无图注图片保持预览高度，短标题改名、撤销和重开不移动批注", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("annotation.add", { id: "note", target: "one", expected: f.card().item.versionId }));
+  await f.run(edit(f, "", "plain"));
+  const before = f.read(), note = before.drawings[0];
+  assert.equal(f.card().item.pose.height, 160);
+  await f.run(f.command("card.title", { id: "one", title: "一张图", group: "rename", expected: f.card().versionId,
+    layout: { height: 52, pose: f.card().item.versionId,
+      followers: [{ id: note.id, pose: note.item.versionId, attachment: note.attachment.versionId }] } }));
+  function unchanged() {
+    assert.deepEqual(f.read().canvas, before.canvas);
+    assert.deepEqual(f.card().item, before.cards[0].item);
+    assert.deepEqual(f.read().drawings[0], note);
+  }
+  unchanged();
+  await f.history("undo");
+  unchanged();
+  f.reopen();
+  await f.history("redo");
+  unchanged();
+});
 
 test("混合正文核对原生投影、媒体与随动，失败后重试和连续撤销跨重开保持同一身份", async t => {
   const f = fixture(t);

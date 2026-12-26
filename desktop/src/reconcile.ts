@@ -106,7 +106,7 @@ export function reconcile(db: Database.Database) {
     const key = JSON.stringify([p, revision]);
     const command = commands.get(key);
     assert.ok(command && command.cmd === change.commandId, "修订关联的命令不符");
-    checkDocuments(change, command.docs);
+    checkDocuments(change, command.docs, true);
     commands.delete(key);
     const before = cardIn(change.before), card = cardIn(change.after);
     function version(domain: string, value: { id: string; versionId: string }) {
@@ -123,9 +123,11 @@ export function reconcile(db: Database.Database) {
       });
       const stack = stacks.get(p) ?? { undo: [], redo: [] };
       // 只对记录了归并消除的变更回查最初版本，旧历史按原有动作重演。
-      const reverted = appendAction(stack, change, change.desktop.revertedTitle
-        ? n => cardIn(changeAt(db, p, n).before)?.title : undefined);
-      assert.equal(reverted, change.desktop.revertedTitle, "标题归并与起始版本不符");
+      const merged = appendAction(stack, change, change.desktop.revertedTitle ? n => changeAt(db, p, n) : undefined);
+      assert.equal(merged?.revertedTitle, change.desktop.revertedTitle, "标题归并与起始版本不符");
+      if (change.desktop.displacedTitle !== undefined) {
+        assert.deepEqual(merged?.displacedTitle, change.desktop.displacedTitle, "标题暂存动作与原历史不符");
+      }
       assert.equal(change.desktop.historyDigest, hash(JSON.stringify(stack)), "历史动作与变更不符");
       stacks.set(p, stack);
       const drawings = graphics.get(p) ?? new Map<string, Drawing>();

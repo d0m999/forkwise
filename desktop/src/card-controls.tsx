@@ -3,9 +3,11 @@ import { MessageSquarePlus, NotebookPen, Trash2 } from "lucide-react";
 import type { CardIndex } from "./commands";
 import type { Translate } from "./preferences";
 
-export function CardControls({ card, editing, bounds, begin, type, done, composition, open, attach, remove, t }: {
+export function CardControls({ card, editing, titleLocked, paused, bounds, begin, type, done, composition, open, attach, remove, t }: {
   card: CardIndex;
   editing: boolean;
+  titleLocked: boolean;
+  paused: boolean;
   bounds(): DOMRect | undefined;
   begin(): void;
   type(value: string, height: number): void;
@@ -25,6 +27,7 @@ export function CardControls({ card, editing, bounds, begin, type, done, composi
     const place = () => {
       const rect = bounds();
       const box = bar.current;
+      if (box && (!rect || !rect.width)) box.hidden = !editing;
       if (box && rect && rect.width) {
         const pane = document.querySelector(".canvas")!.getBoundingClientRect();
         const visible = rect.right >= pane.left && rect.left <= pane.right && rect.bottom >= pane.top && rect.top < pane.bottom;
@@ -58,9 +61,13 @@ export function CardControls({ card, editing, bounds, begin, type, done, composi
       aria-label={label} placeholder={t("未命名卡片", "Untitled card")} defaultValue={card.title}
       onInput={event => {
         const field = event.currentTarget;
+        // 屏幕上的输入框随视口缩放，持久高度取未缩放卡片内宽的排版结果。
+        field.style.width = card.item.pose.width - 2 + "px";
         field.style.height = "auto";
+        const necessary = field.scrollHeight + 2;
+        field.style.width = "";
         field.style.height = field.scrollHeight + "px";
-        type(field.value, Math.max(52, field.scrollHeight + 2));
+        type(field.value, Math.max(52, necessary));
       }} onCompositionStart={() => { composing.current = true; composition(true); }}
       onCompositionEnd={() => { composing.current = false; composition(false); }}
       onKeyDown={event => {
@@ -80,10 +87,10 @@ export function CardControls({ card, editing, bounds, begin, type, done, composi
         }
         done();
       }} /> : <>
-      <button onClick={begin}>{label}</button>
+      <button disabled={titleLocked} onClick={begin}>{label}</button>
       <button aria-label={body} title={body} onClick={open}><NotebookPen /></button>
-      <button aria-label={annotation} title={annotation} onClick={attach}><MessageSquarePlus /></button>
-      <button aria-label={deletion} title={deletion} onClick={remove}><Trash2 /></button>
+      <button disabled={paused} aria-label={annotation} title={annotation} onClick={attach}><MessageSquarePlus /></button>
+      <button disabled={paused} aria-label={deletion} title={deletion} onClick={remove}><Trash2 /></button>
     </>}
   </div>;
 }

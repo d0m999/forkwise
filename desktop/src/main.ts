@@ -84,8 +84,8 @@ app.whenReady().then(async () => {
     event.senderFrame === contents.mainFrame && event.senderFrame?.url === entry;
   for (const operation of ["read", "write"] as const) {
     ipcMain.handle("research:" + operation, (event, ...args) => {
-      if (!allowed(event) || args.length !== 1 ||
-          (operation === "write" && (!window.isVisible() || window.isMinimized()))) throw new Error("DENIED");
+      if (!allowed(event) || args.length !== 1) throw new Error("DENIED");
+      if (operation === "write" && (!window.isVisible() || window.isMinimized())) throw new Error("DENIED_HIDDEN");
       return service.request(operation, args[0]);
     });
   }

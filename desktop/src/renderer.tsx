@@ -186,13 +186,14 @@ function Workbench() {
         setSelected(id);
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false);
       },
-      open: id => void reveal(id), title: id => setTitle({ id, group: crypto.randomUUID() }),
+      open: id => void reveal(id),
+      title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
       create: (x, y) => void create(x, y), remove: id => void remove(id),
       travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
       restoreCanvas,
-      command: (cmd: Operation) => {
+      command: (cmd: Operation, base: Research) => {
         if (!q || q !== queue.current) return;
-        void q.command(cmd).then(() => { if (q.paused) restoreCanvas(); });
+        void q.command(cmd, base).then(() => { if (q.paused) restoreCanvas(); });
       },
     }, q);
   }
@@ -217,6 +218,7 @@ function Workbench() {
       if (!data.cards.some(c => c.id === latest.current.selected)) setSelected(null);
     }, state => {
       if (queue.current !== q) return;
+      host.current?.syncReadOnly();
       setSaving(state);
       if (state.status === "denied") revoke();
     });
@@ -269,6 +271,7 @@ function Workbench() {
     try {
       if (rename) {
         const q = queue.current!;
+        if (name === q.scene.project.name) return true;
         await q.command({ type: "project.rename", expected: q.scene.project.versionId, name });
         return !q.paused;
       }
@@ -311,9 +314,15 @@ function Workbench() {
         if (!host.current) await load();
         else {
           try {
+            const q = queue.current;
             const list = await window.forkwise.readResearch({ type: "directory" });
-            const active = queue.current?.scene.project.id;
-            if (active && (!list.projects.some(p => p.id === active) || list.activation !== queue.current?.scope.activation)) revoke();
+            if (!cancelled && !revoked.current && q === queue.current) {
+              if (q && (list.activation !== q.scope.activation || !list.projects.some(p => p.id === q.scope.projectId))) revoke();
+              else {
+                setDirectory(list);
+                if (q?.hiddenWrite && document.visibilityState === "visible") await q.retry();
+              }
+            }
           } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
         }
       }
@@ -400,7 +409,7 @@ function Workbench() {
   };
   const importImage = (entry: ImageImport, retry = false) => {
     const editor = host.current, q = queue.current;
-    if (!editor || !q) return;
+    if (!editor || !q || q.recovering(entry.card, "body")) return;
     setLoadingImage(true);
     setError("");
     const prior = pendingImage.current;
@@ -450,6 +459,16 @@ function Workbench() {
     setError("");
     void queue.current?.retry().then(() => { if (!queue.current?.paused) setClosed(false); });
   };
+  const cancelCommand = async () => {
+    const q = queue.current;
+    if (!q) return;
+    try {
+      const card = await q.cancelCommand();
+      if (q !== queue.current) return;
+      if (card) await host.current?.reloadBody(card, []);
+      if (!q.paused) setClosed(false);
+    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+  };
   const removeRejected = async () => {
     const q = queue.current;
     if (!q) return;
@@ -470,7 +489,9 @@ function Workbench() {
   };
   const copy = copyIndex !== undefined && queue.current?.copy(copyIndex);
   const indicator = loadingImage ? "saving" : media ? "failed" : saving.status;
-  const isEditing = !!current && title?.id === current.id;
+  const titleLocked = !!current && !!queue.current?.recovering(current.id, "title");
+  const bodyLocked = !!written && !!queue.current?.recovering(written.id, "body");
+  const isEditing = !!current && !titleLocked && title?.id === current.id;
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
     failed: t("保存失败", "Save failed"), conflict: t("版本冲突", "Version conflict"),
@@ -501,9 +522,9 @@ function Workbench() {
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage}
         onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
         <header>
-          <h1><span>{t("正在编辑", "Editing")}</span>{written?.title || name}</h1>
+          <h1><span>{bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>{written?.title || name}</h1>
           <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
-          <button disabled={!written} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
+          <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
           <input type="file" ref={file} hidden accept="image/png,image/jpeg,image/gif,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
           <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
@@ -534,15 +555,15 @@ function Workbench() {
         <h1>{t("从一个想法开始", "Start with an idea")}</h1>
         <button className="primary" onClick={begin}><Plus />{createLabel}</button>
       </section>}
-      <div className="island actions-bar">
+      {!queue.current?.paused && <div className="island actions-bar">
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}><Plus /></button>
         <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
           onClick={() => void travel("undo")}><Undo2 /></button>
         <button aria-label={t("重做", "Redo")} disabled={!scene.history.redo.length}
           onClick={() => void travel("redo")}><Redo2 /></button>
-      </div>
+      </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
-      {current && <CardControls key={current.id} card={current} t={t} editing={isEditing}
+      {current && <CardControls key={current.id} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
         bounds={() => host.current?.rect(current.id)}
         begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
@@ -562,7 +583,7 @@ function Workbench() {
     </Modal>}
     <div className="service" data-save={indicator}>
       <p role="status" data-state={status} title={message[status]}>{status === "ready" && scene ? saveCaption[indicator] : message[status]}</p>
-      {!!queue.current?.copyCount && <button onClick={() => setCopyIndex(0)}>{t("恢复副本", "Recovery copy")}</button>}
+      {!!queue.current?.copyCount && !queue.current.paused && <button onClick={() => setCopyIndex(0)}>{t("恢复副本", "Recovery copy")}</button>}
       {(status === "offline" || status === "unavailable") && <button onClick={async () => {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
@@ -571,19 +592,20 @@ function Workbench() {
       <div className="island feedback" role="alert">
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
-          <button disabled={loadingImage} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
+          <button disabled={loadingImage || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
         {denied ? lost : error || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
           : newRequest ? t("创建研究结果待确认", "Research creation needs confirmation") : notice || saveCaption[indicator])}
         {newRequest && <button onClick={() => void change("", false)}>{t("查回原请求", "Check original request")}</button>}
         {!!queue.current?.rejectedImages.length && <>
-          <span>{queue.current.rejectedImages.map(u => u.name).join("、")} · {t("原件无效", "Invalid image")}</span>
+          <span>{queue.current.rejectedImages.map(u => u.name).join("、")} · {saving.error === "INVALID_SIZE" ? t("图片过大", "Image too large") : t("原件无效", "Invalid image")}</span>
           <button onClick={() => void removeRejected()}>{t("移除失败图片", "Remove failed image")}</button>
         </>}
-        {queue.current?.canReloadCanvas && <button onClick={() => void queue.current?.reloadCanvas()}>
-          {t("放弃这次手势并重载画布", "Discard gesture and reload")}</button>}
-        {["recover", "failed"].includes(saving.status) && <button onClick={retry}>
+        {queue.current?.canCancelCommand && <button onClick={() => void cancelCommand()}>
+          {queue.current.canReloadCanvas ? t("放弃这次手势并重载画布", "Discard gesture and reload") :
+            t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
+        {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
         {(error || notice) && <button aria-label={t("关闭", "Close")} onClick={() => { setNotice(""); setError(""); }}><X /></button>}
       </div>}

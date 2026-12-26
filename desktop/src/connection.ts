@@ -73,7 +73,7 @@ export class LocalService {
   async request(operation: "read" | "write", input: unknown) {
     const session = this.current;
     if (!session?.endpoint) throw new Error("OFFLINE");
-    if (operation === "write" && !this.grant) throw new Error("DENIED");
+    if (operation === "write" && !this.grant) throw new Error("DENIED_HIDDEN");
     const { port, token } = session.endpoint;
     const body = JSON.stringify(input);
     if (!body || Buffer.byteLength(body) > MAX_COMMAND) throw new Error("INVALID_SIZE");

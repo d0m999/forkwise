@@ -57,7 +57,7 @@ type EditHost = {
   create(x: number, y: number): void;
   remove(id: string): void;
   travel(direction: Travel): void;
-  command(command: Operation): void;
+  command(command: Operation, base: Research): void;
   fault(error: string): void;
   restoreCanvas(): void;
   placement(): boolean;
@@ -176,6 +176,8 @@ export class Editors {
     this.board.spaceDoc.on("update", this.onBoard);
     paper.addEventListener("beforeinput", event => {
       const id = (event.target as Element).closest("[data-block-id]")?.getAttribute("data-block-id") ?? "";
+      // 鼠标、菜单或快捷键建立的选区都会把接下来的替换变成独立动作。
+      if (!event.isComposing && document.getSelection()?.isCollapsed === false) this.queue?.boundary();
       this.queue?.inputType(event.inputType, id);
     }, options);
     paper.addEventListener("compositionstart", () => this.queue?.startComposition(), options);
@@ -251,14 +253,14 @@ export class Editors {
       if (!block) throw new Error("NATIVE_MISMATCH");
       const [x, y] = JSON.parse(String(block.get("prop:xywh")));
       this.events.command({ type: "card.move", id: card.id, x, y, expected: card.item.versionId,
-        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } });
+        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } }, scene);
       return;
     }
     const drawn = projectDrawings(doc);
     const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
     const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
       JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
-    if (drawings.length && !moved.length) this.events.command({ type: "canvas.draw", drawings, previous, update });
+    if (drawings.length && !moved.length) this.events.command({ type: "canvas.draw", drawings, previous, update }, scene);
     else if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
   }
 
@@ -370,7 +372,7 @@ export class Editors {
     for (const card of this.canvas.querySelectorAll<ReferenceCard>("fw-reference-card")) card.requestUpdate();
   }
   private onBody = (_update: Uint8Array, origin: unknown, doc: Y.Doc) => {
-    if (origin === remote || doc !== this.page?.spaceDoc || !this.queue) return;
+    if (origin === remote || doc !== this.page?.spaceDoc || this.page.readonly || !this.queue) return;
     const card = doc.guid.slice(5);
     const uploads = [...this.uploads.values()].filter(a => doc.getMap("blocks").has(a.block));
     this.queue.type(card, "body", encodeBytes(Y.encodeStateAsUpdate(doc)), uploads);
@@ -409,6 +411,9 @@ export class Editors {
     this.paper.replaceChildren();
     this.page = undefined;
   }
+  syncReadOnly() {
+    for (const [id, store] of this.stores) store.readonly = !!this.queue?.recovering(id.slice(5), "body");
+  }
   async show(id: string, focus = false, settled?: Draft) {
     if (!this.queue || !this.scene) return;
     const card = this.scene.cards.find(c => c.id === id);
@@ -445,6 +450,7 @@ export class Editors {
     if (old >= 0) this.recent.splice(old, 1);
     this.recent.push(card.body.id);
     while (this.recent.length > 3) this.release(this.recent.shift()!);
+    store.readonly = this.queue.recovering(id, "body");
     this.page = store;
     const page = document.createElement("page-editor");
     page.doc = store;
@@ -456,6 +462,7 @@ export class Editors {
   }
   focus() {
     requestAnimationFrame(() => {
+      if (!this.page || this.page.readonly) return;
       const root = this.paper.querySelector("affine-page-root");
       root?.focus();
       root?.focusFirstParagraph();
@@ -464,7 +471,7 @@ export class Editors {
 
   async image({ file, card, id, block, ticket }: ImageImport) {
     const store = this.page;
-    if (!store || !this.queue || store.id !== "body:" + card) throw new Error("MEDIA_CANCELLED");
+    if (!store || !this.queue || store.readonly || store.id !== "body:" + card) throw new Error("MEDIA_CANCELLED");
     if (store.getBlock(block)) return;
     const type = file.type;
     if (type !== "image/png" && type !== "image/jpeg" && type !== "image/gif" && type !== "image/webp") throw new Error("MEDIA_INVALID");
@@ -488,6 +495,7 @@ export class Editors {
 
   async update(scene: Research, command?: Command, settled?: Draft) {
     const old = this.scene!;
+    if (!this.held && this.changed && old.canvas.digest !== scene.canvas.digest) this.flushGesture();
     this.scene = scene;
     for (const card of old.cards) {
       if (scene.cards.some(c => c.id === card.id)) continue;

@@ -54,6 +54,7 @@ export function pageUpdate(card: Card, base: Tip | undefined, input?: { update: 
   try {
     if (base) Y.applyUpdate(doc, base.state);
     const vector = Y.encodeStateVector(doc);
+    let bytes: Uint8Array | undefined;
     if (!input) seed(doc, true);
     else if ("state" in input) {
       // 恢复保留原块身份与富文本，向当前链追加一次变化，不倒拨版本或复用被删除的 Yjs 结构。
@@ -72,7 +73,8 @@ export function pageUpdate(card: Card, base: Tip | undefined, input?: { update: 
         return [root.toJSON(), surface.toJSON(), fixed];
       };
       const previous = shell();
-      Y.applyUpdate(doc, fromBase64(input.update));
+      bytes = fromBase64(input.update);
+      Y.applyUpdate(doc, bytes);
       const next = shell();
       // 已有正文若尚无样式，BlockSuite 首次挂载会严格补齐 NoteBlockSchema 默认值。
       if (!("prop:edgeless" in previous[2]!) && isDeepStrictEqual(next[2]!["prop:edgeless"], { style: noteStyle })) {
@@ -82,8 +84,7 @@ export function pageUpdate(card: Card, base: Tip | undefined, input?: { update: 
     }
     const blocks = projectBody(doc);
     if (input && "blocks" in input) requireNative(isDeepStrictEqual(blocks, input.blocks));
-    return { blocks, native: { doc: card.body.id, bytes: input && "update" in input
-      ? fromBase64(input.update) : Y.encodeStateAsUpdate(doc, vector), previous: base?.digest ?? "" } };
+    return { blocks, native: { doc: card.body.id, bytes: bytes ?? Y.encodeStateAsUpdate(doc, vector), previous: base?.digest ?? "" } };
   } finally { doc.destroy(); }
 }
 

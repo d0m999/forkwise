@@ -108,6 +108,7 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   align-items: center;
 }
 .topbar {
+  --search-width: min(17.2vw, 248px);
   position: fixed;
   z-index: 10;
   inset: 14px 16px auto;
@@ -117,11 +118,14 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   font-size: 13px;
 }
 .topbar > * { pointer-events: auto; }
+.topbar .floating-start { max-width: calc(50% - var(--search-width) / 2 - 12px); }
+.topbar .floating-start > :not(.tabs) { flex: none; }
+.topbar .tabs { min-width: 0; }
 .topbar .floating-center {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  width: min(17.2vw, 248px);
+  width: var(--search-width);
   background: var(--surface);
   border: 1px solid var(--edge);
   border-radius: 12px;
@@ -224,6 +228,7 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
 .actions-bar { position: fixed; left: 16px; bottom: 18px; }
 .card-tools, .title-anchor { position: fixed; z-index: 8; }
+.card-tools[hidden] { display: none; }
 .title-anchor .card-title-editor, .reference-card strong {
   display: block;
   background: var(--surface);
@@ -311,13 +316,16 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 1360px) {
   .topbar .tabs button { max-width: 75px; }
+  .topbar:lang(en) nav button span { display: none; }
+  .topbar:lang(en) nav button:not(:last-child) svg { display: block; }
 }
 @media (max-width: 1100px) {
   .topbar .workspace-brand span, .topbar .tabs button:nth-child(n+2) { display: none; }
   .topbar .workspace-brand { padding-right: 5px; gap: 0; }
 }
 @media (max-width: 960px) {
-  .topbar .floating-center { width: 46px; padding-inline: 0; justify-content: center; }
+  .topbar { --search-width: 46px; }
+  .topbar .floating-center { padding-inline: 0; justify-content: center; }
   .topbar .floating-center span, .topbar .floating-end span { display: none; }
 }
 @media (max-width: 885px) {
@@ -331,6 +339,9 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
   .topbar nav::before { display: none; }
   .paper, .codex:not([hidden]) { padding-top: 126px; }
   .actions-bar { bottom: 88px; }
+  .feedback { bottom: 142px; max-height: calc(100vh - 270px); overflow-y: auto; }
+  main:not(:has(.actions-bar)) .feedback { bottom: 80px; max-height: calc(100vh - 204px); }
+  .feedback button { white-space: normal; }
   .placement { top: 124px; }
 }
 @media (max-width: 560px) {

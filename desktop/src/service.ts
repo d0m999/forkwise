@@ -52,7 +52,8 @@ const serve = getRequestListener(async (request, { incoming }) => {
   }
   const write = url === "/research/write";
   const access: Authority = { id: owner.id, validate(project) {
-    if (!process.connected || (write && (!grant || headers["x-window"] !== grant))) throw new Error("DENIED");
+    if (!process.connected) throw new Error("DENIED");
+    if (write && (!grant || headers["x-window"] !== grant)) throw new Error("DENIED_HIDDEN");
     owner.validate(project);
   } };
   try {
@@ -63,7 +64,7 @@ const serve = getRequestListener(async (request, { incoming }) => {
     return Response.json(receipt);
   } catch (error) {
     const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "WRITE_FAILED";
-    return new Response(code, { status: code === "DENIED" ? 403 : 409 });
+    return new Response(code, { status: code === "DENIED" || code === "DENIED_HIDDEN" ? 403 : 409 });
   }
 }, { overrideGlobalObjects: false });
 const server = createServer(serve);
