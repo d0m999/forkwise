@@ -18,6 +18,7 @@ type Creation = Extract<Command, { type: "project.create" }>;
 type ProjectLoad = {
   projectId: string | undefined; activation: string | undefined; withdrawn?: boolean; latest?: Directory;
   switchFailure: string | undefined;
+  creationPoll?: { request: Creation; stage: PendingAccess };
 };
 type PendingAccess = "pending" | "restricted" | "unverified";
 type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
@@ -352,7 +353,7 @@ function Workbench() {
       if (pending && pending.type !== "project.create") throw new Error("INVALID_PENDING");
       const drafts = id ? await new Recovery(dir.activation, id).entries() : undefined;
 
-      const previous = tracking.current;
+      const previous = loading.creationPoll;
       const lookup = loading.latest ?? dir;
       let restored = pending && { request: pending, stage: await pendingAccess(lookup, pending) };
 
@@ -363,10 +364,11 @@ function Workbench() {
         host.current?.flushGesture();
         if (queue.current?.busy || queue.current?.paused || pendingImage.current || failedImages.current.length) continue;
 
-        const current = tracking.current;
-        if (pending && current !== previous && current?.request.commandId === pending.commandId &&
-            (current.stage === "restricted" || current.stage === "unverified" || current.stage === "pending")) {
-          restored = { request: pending, stage: current.stage };
+        // 同一次切换中，再次拒绝或仍未核实也算新结果，不能让较早的允许覆盖它。
+        const polled = loading.creationPoll;
+        if (pending && polled && polled !== previous && polled.request.commandId === pending.commandId &&
+            polled.request.projectId === pending.projectId && polled.request.activation === pending.activation) {
+          restored = { request: pending, stage: polled.stage };
         }
         // 末次目录必须同时核准原创建。已出现又消失的项目也须先隐藏，等下次核实。
         if (pending && (!fresh.creationAllowed ||
@@ -388,12 +390,16 @@ function Workbench() {
   }
 
   async function openCreated(request: Creation) {
+    const reopening = tracking.current?.stage === "unopened" && tracking.current.request === request;
     const opening = { request, stage: "opening" } as const;
     track(opening);
     setError("");
     if (await load(request.projectId, opening) || revoked.current) return;
     if (tracking.current === opening) track({ request, stage: "unopened" });
-    else if (tracking.current?.stage === "withdrawn" && tracking.current.request === request) track();
+    else if (tracking.current?.stage === "withdrawn" && tracking.current.request === request) {
+      track();
+      if (reopening) setError(t("无法打开该研究，请检查访问权限。", "Could not reopen this research. Check your access."));
+    }
   }
 
   async function change(name: string, rename: boolean) {
@@ -475,8 +481,9 @@ function Workbench() {
                   }
                 } else if (stage !== "withdrawn") {
                   const access = await pendingAccess(list, request);
-                  if (transition === switching.current && q === queue.current && tracking.current === target && stage !== access) {
-                    track({ request, stage: access });
+                  if (transition === switching.current && q === queue.current && tracking.current === target) {
+                    if (transition.load) transition.load.creationPoll = { request, stage: access };
+                    if (stage !== access) track({ request, stage: access });
                   }
                 }
               }

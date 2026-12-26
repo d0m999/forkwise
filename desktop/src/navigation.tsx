@@ -39,6 +39,11 @@ export function Navigation(props: NavigationProps) {
   // 点击导航操作时，焦点先离开列表再触发 click。保留最近聚焦的项目名，避免按钮在两者之间移位。
   const [focusedId, setFocusedId] = useState("");
   const focused = projects.find(p => p.id === focusedId);
+  const projectFocus = useRef<HTMLButtonElement | null>(null);
+  const rememberProjectFocus = (button: HTMLButtonElement) => {
+    projectFocus.current = button;
+    if (button.dataset.projectId) setFocusedId(button.dataset.projectId);
+  };
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
@@ -77,11 +82,17 @@ export function Navigation(props: NavigationProps) {
   };
   useLayoutEffect(focusPanel, [panel, mobile]);
   useLayoutEffect(() => {
-    // 移除失权项目后，只有原焦点确实随按钮消失才回到当前研究。保留用户已转入的编辑器焦点。
-    if (!focusedId || focused || document.activeElement !== document.body) return;
+    // 页签和更多按钮可能随窗口宽度隐藏或卸载。仅在原焦点失效时回退，保留已转入的编辑器或弹窗焦点。
+    const button = projectFocus.current;
+    if (!button || button.getClientRects().length) return;
+    projectFocus.current = null;
+    if (document.activeElement !== document.body && document.activeElement !== button) return;
     if (panel) focusPanel();
-    else (document.querySelector<HTMLButtonElement>('.tabs [aria-selected="true"]') ?? brand.current)?.focus();
-  }, [focusedId, !!focused]);
+    else {
+      const tab = document.querySelector<HTMLButtonElement>('.tabs [aria-selected="true"]');
+      (tab?.getClientRects().length ? tab : brand.current)?.focus();
+    }
+  }, [projects, width, active?.id]);
   useLayoutEffect(() => {
     // 局部失权可能移除查回按钮、关闭弹窗或禁用新建。保留仍可用的焦点。
     if (!props.creationBlocked || (document.activeElement !== document.body && !document.activeElement?.matches(":disabled"))) return;
@@ -141,7 +152,7 @@ export function Navigation(props: NavigationProps) {
           <span>{t("见岔", "Forkwise")}</span><ChevronDown /></button>
         {active && <div className="tabs" role="tablist" aria-label={t("研究项目", "Research projects")}>
           {tabs.map(p => <button key={p.id} role="tab" title={description(p)} data-project-id={p.id} aria-selected={active.id === p.id}
-            onFocus={() => setFocusedId(p.id)}
+            onFocus={event => rememberProjectFocus(event.currentTarget)}
             onKeyDown={e => {
               if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
               const items = [...e.currentTarget.parentElement!.querySelectorAll("button")];
@@ -150,7 +161,7 @@ export function Navigation(props: NavigationProps) {
             <span className="project-name">{description(p)}</span></button>)}
         </div>}
         {projects.length > tabs.length && <button className="overflow" aria-label={t("更多项目 ", "More projects ") + (projects.length - tabs.length)}
-          onClick={openNavigation}><Ellipsis /></button>}
+          onFocus={event => rememberProjectFocus(event.currentTarget)} onClick={openNavigation}><Ellipsis /></button>}
         <button className="new-project" title={create} aria-label={create} disabled={props.creationBlocked}
           onClick={() => setModal("new")}><Plus /></button>
         {active && <nav aria-label={t("工作区", "Workspace")}>
@@ -185,7 +196,7 @@ export function Navigation(props: NavigationProps) {
         event.preventDefault();
       }}>
         {projects.map(p => <button key={p.id} data-project-id={p.id} aria-current={active?.id === p.id} title={description(p)}
-          onFocus={() => setFocusedId(p.id)} onClick={() => void choose(p.id)}>
+          onFocus={event => rememberProjectFocus(event.currentTarget)} onClick={() => void choose(p.id)}>
           <span className="project-name">{p.name}</span>
           {duplicates(p) && <small>{shortId(p.id, projects)}</small>}{p.id === active?.id && <Check />}</button>)}
         {!projects.length && <p>{t("还没有研究项目", "No research projects yet")}</p>}
