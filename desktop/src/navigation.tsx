@@ -63,12 +63,22 @@ export function Navigation(props: NavigationProps) {
     if (pinned && !mobile && panel === "navigation") return;
     close(true);
   };
-  useLayoutEffect(() => {
+  const focusPanel = () => {
     if (panel === "navigation") {
       (nav.current?.querySelector<HTMLButtonElement>('[aria-current="true"]') ??
-        nav.current?.querySelector<HTMLButtonElement>(".new-project"))?.focus();
-    } else if (panel === "project") document.querySelector<HTMLElement>("#project-menu button")?.focus();
-  }, [panel, mobile]);
+        nav.current?.querySelector<HTMLButtonElement>(".new-project:enabled") ??
+        nav.current?.querySelector<HTMLButtonElement>("header button:last-child"))?.focus();
+    } else if (panel === "project") {
+      (document.querySelector<HTMLButtonElement>("#project-menu button:enabled") ?? project.current)?.focus();
+    }
+  };
+  useLayoutEffect(focusPanel, [panel, mobile]);
+  useLayoutEffect(() => {
+    // 局部失权可能移除查回按钮、关闭弹窗或禁用新建。保留仍可用的焦点。
+    if (!props.creationBlocked || (document.activeElement !== document.body && !document.activeElement?.matches(":disabled"))) return;
+    if (panel) focusPanel();
+    else brand.current?.focus();
+  }, [props.creationBlocked]);
   useEffect(() => {
     if (!panel || modal) return;
     const cancel = new AbortController();

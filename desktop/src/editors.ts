@@ -17,6 +17,7 @@ import { BehaviorSubject } from "rxjs";
 import * as Y from "yjs";
 import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/edgeless-editor";
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
+import { isSingleMindMapNode } from "@blocksuite/affine-gfx-mindmap";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { cardExcerpt, decodeBytes, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
@@ -207,12 +208,25 @@ export class Editors {
     const options = { capture: true, signal: this.abort.signal };
     canvas.addEventListener("pointerdown", this.pointerDown, options);
     canvas.addEventListener("pointermove", this.pointerMove, options);
+    // 欢迎页改变尺寸时也会触发 pointerenter，激活只读画布会让协作光标取回按钮焦点。
+    canvas.addEventListener("pointerenter", event => {
+      if (!this.scene && event.target === this.editor.host && this.keepControlOnHover(event)) event.stopPropagation();
+    }, options);
     window.addEventListener("pointerup", this.pointerUp, options);
     window.addEventListener("pointercancel", this.pointerUp, options);
     canvas.addEventListener("click", this.click, options);
     canvas.addEventListener("dblclick", this.doubleClick, options);
     canvas.addEventListener("keydown", this.guard, options);
     canvas.addEventListener("cut", this.guard, options);
+    // 工具栏先处理自身的 Tab，再阻止 document 上的画布快捷键吞掉浏览器焦点移动。
+    canvas.addEventListener("keydown", event => {
+      if (event.key !== "Tab" || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey ||
+          event.altKey || this.gfx.selection.editing) return;
+      if (event.target === this.editor.host) {
+        if (isSingleMindMapNode(this.gfx.selection.selectedElements)) return;
+      } else if (!(event.target instanceof Element && event.target.matches("edgeless-toolbar-widget"))) return;
+      event.stopPropagation();
+    }, { signal: this.abort.signal });
     // 上游在 document 处理键盘和剪贴板。悬停激活的编辑器不能接管外部控件的输入。
     const keepControlFocus = (event: Event) => {
       if (!externalControl(event.target)) return;
@@ -387,10 +401,11 @@ export class Editors {
     const port = this.gfx.viewport;
     port.setCenter(port.centerX - dx / port.zoom, port.centerY - dy / port.zoom);
   }
+  private keepControlOnHover(event: PointerEvent) {
+    return !event.buttons && !this.held && !this.gfx.selection.selectedSet.size && externalControl(document.activeElement);
+  }
   private pointerMove = (event: PointerEvent) => {
-    // 空选区时，上游更新协作光标会将焦点移入编辑器。保留按钮焦点直到实际按下。
-    if (!event.buttons && !this.held && !this.gfx.selection.selectedSet.size &&
-        this.gfx.tool.currentToolName$.value === "default" && externalControl(document.activeElement)) {
+    if ((!this.scene || this.gfx.tool.currentToolName$.value === "default") && this.keepControlOnHover(event)) {
       event.stopPropagation();
       return;
     }

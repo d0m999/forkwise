@@ -15,6 +15,7 @@ import "./renderer.css";
 
 declare global { interface Window { forkwise: DesktopBridge } }
 type Creation = Extract<Command, { type: "project.create" }>;
+type ProjectLoad = { projectId: string | undefined; activation: string | undefined; withdrawn?: boolean; latest?: Directory };
 type PendingAccess = "pending" | "restricted" | "unverified";
 type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
 
@@ -39,7 +40,8 @@ function Workbench() {
   const file = useRef<HTMLInputElement>(null);
   const host = useRef<Editors | undefined>(undefined);
   const queue = useRef<SaveQueue | undefined>(undefined);
-  const switching = useRef(false);
+  // 空闲状态也换一个标识，避免一次完整切换前发出的旧目录在切换失败后重新显示失权研究。
+  const switching = useRef<{ load?: ProjectLoad }>({});
   const pendingImage = useRef<Promise<void> | undefined>(undefined);
   const failedImages = useRef<ImageImport[]>([]);
   const creating = useRef(false);
@@ -128,7 +130,6 @@ function Workbench() {
     setDenied(true);
     setSaving({ status: "denied", error: "DENIED" });
     reset();
-    requestAnimationFrame(() => document.getElementById("brand")?.focus());
   }
 
   async function reveal(id: string, fromCard = false) {
@@ -154,7 +155,9 @@ function Workbench() {
     host.current?.flushGesture();
     await pendingImage.current;
     const ready = !queue.current || await queue.current.drain();
-    return ready && !creating.current && !pendingImage.current && !failedImages.current.length;
+    // 目标失权后仍保留待查原请求。不能让它的迟到回调拦住当前研究的保存或关窗。
+    const blocked = creating.current && !revoked.current && tracking.current?.stage !== "restricted";
+    return ready && !blocked && !pendingImage.current && !failedImages.current.length;
   }
   async function travel(direction: Travel, action?: string) {
     const q = queue.current;
@@ -225,9 +228,7 @@ function Workbench() {
     }, q);
   }
 
-  async function activate(dir: Directory, next?: Research, opening?: CreationState) {
-    const drafts = next && await new Recovery(dir.activation, next.project.id).entries();
-    if (revoked.current || (opening && tracking.current !== opening)) return false;
+  function activate(dir: Directory, next?: Research, drafts?: Awaited<ReturnType<Recovery["entries"]>>) {
     host.current?.dispose();
     reset();
     setSaving(blank);
@@ -235,7 +236,7 @@ function Workbench() {
     setDirectory(dir);
     setScene(next);
     queue.current = undefined;
-    if (!next) { host.current = makeEditor(); return true; }
+    if (!next) { host.current = makeEditor(); return; }
     const q = new SaveQueue(dir.activation, next, async (data, cmd, settled) => {
       if (queue.current !== q) return;
       await host.current?.update(data, cmd, settled);
@@ -263,7 +264,13 @@ function Workbench() {
     const images = q.initialize(drafts!);
     failedImages.current = images;
     setMedia(images[0]);
-    return true;
+  }
+
+  function withdrawProject(id: string) {
+    const current = tracking.current;
+    if (current?.request.projectId !== id) return;
+    if (current.stage === "opening") track({ request: current.request, stage: "withdrawn" });
+    else if (current.stage === "unopened") track();
   }
 
   function refreshDirectory(list: Directory) {
@@ -272,12 +279,19 @@ function Workbench() {
       revoke();
       return;
     }
-    setDirectory(list);
+    // 一旦观察到切换目标失权，本次读取始终作废。再次授权需要重新选择。
+    const loading = switching.current.load;
+    if (loading) {
+      loading.latest = list;
+      if (loading.projectId && (list.activation !== loading.activation || !list.projects.some(p => p.id === loading.projectId))) {
+        loading.withdrawn = true;
+        withdrawProject(loading.projectId);
+      }
+    }
+    if (host.current) setDirectory(list);
   }
 
-  async function creationDenied(target: CreationState) {
-    if (tracking.current !== target) return;
-    track({ request: target.request, stage: target.stage === "opening" ? "withdrawn" : "restricted" });
+  async function refreshAccess() {
     // 单个目标拒绝访问时，当前研究和整个会话可能仍有效。
     const q = queue.current;
     try {
@@ -287,35 +301,54 @@ function Workbench() {
   }
 
   async function load(projectId?: string, opening?: CreationState) {
-    if (switching.current) return false;
-    switching.current = true;
+    if (switching.current.load) return false;
+    const loading: ProjectLoad = { projectId, activation: opening?.request.activation ?? directory?.activation };
+    switching.current = { load: loading };
     setBusy(true);
     try {
-      if (!await drain()) return false;
+      if (!await drain() || revoked.current || loading.withdrawn) return false;
       const dir = await window.forkwise.readResearch({ type: "directory" });
-      if (opening && tracking.current !== opening) return false;
+      if (revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return false;
       const last = localStorage.getItem("active:" + dir.activation);
       const id = projectId ?? dir.projects.find(p => p.id === last)?.id ?? dir.projects[0]?.id;
-      if (opening && (dir.activation !== opening.request.activation || !dir.projects.some(p => p.id === id))) {
+      loading.projectId = id;
+      loading.activation ??= dir.activation;
+      if (id && (dir.activation !== loading.activation || !dir.projects.some(p => p.id === id))) {
         refreshDirectory(dir);
-        if (!revoked.current) track({ request: opening.request, stage: "withdrawn" });
         return false;
       }
-      if (id && !dir.projects.some(p => p.id === id)) throw new Error("ACCESS_CHANGED");
       let data: Research | undefined;
       if (id) {
         try { data = await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }); }
         catch (failure) {
-          if (!opening || errorCode(failure) !== "DENIED") throw failure;
-          await creationDenied(opening);
+          if (errorCode(failure) !== "DENIED") throw failure;
+          withdrawProject(id);
+          await refreshAccess();
           return false;
         }
       }
-      const journal = new Recovery(dir.activation, "_workspace");
-      const pending = (await journal.entries()).pending[0]?.request;
+      if (revoked.current || loading.withdrawn) return false;
+      const pending = (await new Recovery(dir.activation, "_workspace").entries()).pending[0]?.request;
       if (pending && pending.type !== "project.create") throw new Error("INVALID_PENDING");
-      const restored = pending && { request: pending, stage: await pendingAccess(dir, pending) };
-      if (!await activate(dir, data, opening) || revoked.current) return false;
+      const drafts = id ? await new Recovery(dir.activation, id).entries() : undefined;
+
+      // 读项目、恢复草稿期间原研究仍可编辑。清空原队列后，以最新目录核准初启和每次切换。
+      if (revoked.current || loading.withdrawn || !await drain()) return false;
+      const previousList = loading.latest;
+      const checked = id ? await window.forkwise.readResearch({ type: "directory" }) : dir;
+      if (revoked.current || loading.withdrawn) return false;
+      if (loading.latest === previousList) refreshDirectory(checked);
+      if (revoked.current || loading.withdrawn) return false;
+      const fresh = loading.latest ?? checked;
+      const previous = tracking.current;
+      let restored = pending && { request: pending, stage: await pendingAccess(fresh, pending) };
+      if (!await drain() || revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return false;
+      const current = tracking.current;
+      if (pending && current !== previous && current?.request.commandId === pending.commandId &&
+          (current.stage === "restricted" || current.stage === "unverified" || current.stage === "pending")) {
+        restored = { request: pending, stage: current.stage };
+      }
+      activate(loading.latest ?? fresh, data, drafts);
       track(restored);
       return true;
     } catch (failure) {
@@ -323,7 +356,7 @@ function Workbench() {
       else if (!opening) setError(host.current ? switchFailed :
         t("读取研究列表失败，正在重试。", "Could not load the research list. Retrying…"));
       return false;
-    } finally { switching.current = false; setBusy(false); }
+    } finally { switching.current = {}; setBusy(false); }
   }
 
   async function openCreated(request: Creation) {
@@ -336,7 +369,7 @@ function Workbench() {
   }
 
   async function change(name: string, rename: boolean) {
-    if (!directory || switching.current || !await drain() || revoked.current || creating.current) return false;
+    if (!directory || switching.current.load || !await drain() || revoked.current || creating.current) return false;
     if (!rename && (restricted || tracking.current !== creation)) return false;
     setBusy(true);
     setError("");
@@ -373,8 +406,10 @@ function Workbench() {
       const code = errorCode(failure);
       if (!revoked.current) {
         if (pending) {
-          if (code === "DENIED") await creationDenied(pending);
-          else if (tracking.current === pending) setCreationFailure(code);
+          if (code === "DENIED" && tracking.current === pending) {
+            track({ request: pending.request, stage: "restricted" });
+            await refreshAccess();
+          } else if (tracking.current === pending) setCreationFailure(code);
         } else fault(code);
       }
       return false;
@@ -400,18 +435,21 @@ function Workbench() {
           try {
             const q = queue.current;
             const target = tracking.current;
+            const transition = switching.current;
             const list = await window.forkwise.readResearch({ type: "directory" });
-            if (!cancelled && !revoked.current && q === queue.current) {
+            if (!cancelled && !revoked.current && q === queue.current && transition === switching.current) {
               refreshDirectory(list);
               if (target && tracking.current === target) {
                 const { request, stage } = target;
                 if (stage === "opening" || stage === "unopened") {
                   if (list.activation !== request.activation || !list.projects.some(p => p.id === request.projectId)) {
-                    track(stage === "opening" ? { request, stage: "withdrawn" } : undefined);
+                    withdrawProject(request.projectId);
                   }
                 } else if (stage !== "withdrawn") {
                   const access = await pendingAccess(list, request);
-                  if (tracking.current === target && stage !== access) track({ request, stage: access });
+                  if (transition === switching.current && q === queue.current && tracking.current === target && stage !== access) {
+                    track({ request, stage: access });
+                  }
                 }
               }
               if (q === queue.current && q?.hiddenWrite && document.visibilityState === "visible") await q.retry();
@@ -425,6 +463,10 @@ function Workbench() {
     return () => { clearTimeout(timer); cancelled = true; };
   }, [denied]);
   useLayoutEffect(() => { host.current?.redraw(); }, [prefs.language]);
+  // 整台失权会重建导航，等新按钮挂载后再交还焦点。
+  useLayoutEffect(() => {
+    if (denied) document.getElementById("brand")?.focus();
+  }, [denied]);
   // 等隐藏的视口真正显示再从头阅读。顶栏切换、重复选中和保存不重置阅读位置。
   useLayoutEffect(() => {
     if (writing && paper.current) paper.current.scrollTop = 0;
@@ -433,7 +475,7 @@ function Workbench() {
     if (directory && scene?.project.id) {
       const key = "page:" + directory.activation + ":" + scene.project.id;
       if (writing && showPage) localStorage.setItem(key, writing);
-      else if (!switching.current) localStorage.removeItem(key);
+      else if (!switching.current.load) localStorage.removeItem(key);
     }
   }, [directory?.activation, writing, showPage, scene?.project.id]);
 
