@@ -50,17 +50,25 @@ export function decode(db: Database.Database, project: string, raw: string | Buf
 export function prepareRecord(project: string, text: string) {
   const pieces: Recipe["a"] = [];
   const parts = new Map<string, { bytes: Buffer; data: Buffer }>();
-  let offset = 0;
-  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"/gs)) {
-    const token = match[0];
-    if (token.length < 1024) continue;
+  let offset = 0, start = -1;
+  // 输入来自 JSON.stringify。逐个找引号，避免大原件的单个长字符串耗尽正则栈。
+  // 引号前有奇数个连续反斜杠时，它仍在字符串内（包括被再次编码的请求）。
+  for (let end = text.indexOf('"'); end !== -1; end = text.indexOf('"', end + 1)) {
+    if (start < 0) { start = end; continue; }
+    let escaped = end;
+    while (text[escaped - 1] === "\\") escaped--;
+    if ((end - escaped) % 2) continue;
+    const index = start;
+    start = -1;
+    const token = text.slice(index, end + 1);
+    if (token.length < 1024 || token.length > 8 * 1024 * 1024) continue;
     const bytes = Buffer.from(token);
     if (bytes.length > 8 * 1024 * 1024) continue;
-    if (offset < match.index) pieces.push(text.slice(offset, match.index));
+    if (offset < index) pieces.push(text.slice(offset, index));
     const k = hash(bytes);
     pieces.push({ k });
     if (pieces.length > 65536) return text;
-    offset = match.index + token.length;
+    offset = end + 1;
     const prior = parts.get(k);
     if (prior) {
       if (!prior.bytes.equals(bytes)) throw new Error("历史片段冲突");

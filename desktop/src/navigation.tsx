@@ -66,6 +66,9 @@ export function Navigation(props: NavigationProps) {
     };
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || document.querySelector("dialog:modal")) return;
+      // 固定导航不接管正文、标题、对话编辑器及其浮层的键盘操作。
+      if (panel === "navigation" && pinned && !mobile && !target?.contains(event.target as Node) &&
+          !(event.target instanceof Element && event.target.closest(".topbar"))) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
       if (event.key === "Tab" && mobile && panel === "navigation") {
         const buttons = [...nav.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];

@@ -315,6 +315,10 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 }
 .feedback button { color: var(--focus); }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
+main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
+  max-height: max(50px, 100vh - 226px);
+  overflow-y: auto;
+}
 @media (max-width: 1360px) {
   .topbar .tabs button { max-width: 75px; }
   .topbar:lang(en) nav button span { display: none; }
@@ -342,6 +346,8 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
   .actions-bar { bottom: 88px; }
   .feedback { bottom: 142px; max-height: calc(100vh - 270px); overflow-y: auto; }
   main:not(:has(.actions-bar)) .feedback { bottom: 80px; max-height: calc(100vh - 204px); }
+  main:has(.card-tools:not([hidden]), .title-anchor) .feedback { max-height: max(50px, 100vh - 328px); }
+  main:not(:has(.actions-bar)):has(.card-tools:not([hidden]), .title-anchor) .feedback { max-height: max(50px, 100vh - 266px); }
   .feedback button { white-space: normal; }
   .placement { top: 124px; }
 }

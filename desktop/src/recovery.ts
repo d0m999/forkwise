@@ -1,4 +1,4 @@
-import { openDB } from "idb";
+import { openDB, type IDBPObjectStore } from "idb";
 import type { Command, Upload } from "./commands";
 
 export interface Draft {
@@ -25,6 +25,9 @@ export interface Pending {
 export interface SavedCopy {
   draft: Draft;
   saved: string;
+  hasSaved?: boolean;
+  request?: Command;
+  originalDraft?: Draft;
   time: number;
 }
 
@@ -62,19 +65,25 @@ export class Recovery {
     return { drafts, copies, pending, images };
   }
 
-  async put(slot: string, data: Pending | SavedCopy | Draft | ImageImport) {
+  async put(slot: string, data: Pending | SavedCopy | Draft | ImageImport, settle?: { request?: Command; draft?: Draft }) {
     const tx = (await database).transaction("entries", "readwrite", { durability: "strict" });
     await tx.store.put(data, this.key(slot));
+    // 留副本和结清原槽同成同败。期间产生的更新一代输入独立保留。
+    if (settle?.request) await tx.store.delete(this.key(pendingSlot(settle.request)));
+    if (settle?.draft) await this.removeDraft(tx.store, settle.draft);
     await tx.done;
+  }
+
+  private async removeDraft(store: IDBPObjectStore<unknown, ["entries"], "entries", "readwrite">, draft: Draft) {
+    const key = this.key(draftSlot(draft));
+    const current = await store.get(key) as Draft | undefined;
+    if (current?.generation === draft.generation && current.group === draft.group) await store.delete(key);
   }
 
   async remove(slot: string, draft?: Draft) {
     const tx = (await database).transaction("entries", "readwrite", { durability: "strict" });
-    const key = this.key(slot);
-    const current = draft ? await tx.store.get(key) as Draft | undefined : undefined;
-    if (!draft || (current?.generation === draft.generation && current.group === draft.group)) {
-      await tx.store.delete(key);
-    }
+    if (draft) await this.removeDraft(tx.store, draft);
+    else await tx.store.delete(this.key(slot));
     await tx.done;
   }
 }

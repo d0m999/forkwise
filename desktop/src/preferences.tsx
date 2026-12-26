@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Sun, Moon, Monitor, X } from "lucide-react";
 
 export type Language = "zh-CN" | "en";
@@ -53,11 +53,15 @@ export function PreferenceControls({ value: p }: { value: Preferences }) {
 }
 
 export function Modal({ title, close, children, t }: { title: string; close(): void; children: ReactNode; t: Translate }) {
-  return <dialog className="modal" aria-label={title} ref={node => {
-    if (!node || node.open) return;
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
     node.showModal();
     node.querySelector("input")?.select();
-  }} onCancel={event => { event.preventDefault(); close(); }}>
+    // 卸载前交还原生模态焦点，不能直接移除仍处于顶层的 dialog。
+    return () => node.close();
+  }, []);
+  return <dialog className="modal" aria-label={title} ref={dialog} onCancel={event => { event.preventDefault(); close(); }}>
     <header><h2>{title}</h2><button aria-label={t("关闭", "Close")} onClick={close}><X /></button></header>
     {children}
   </dialog>;

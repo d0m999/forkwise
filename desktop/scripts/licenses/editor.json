@@ -1,0 +1,77 @@
+{
+  "banner": "/*! Adobe Core 14 AFM metrics were converted to JSON, compressed and Base64-encoded upstream by @pdf-lib/standard-fonts. Forkwise bundles these data and encoding maps here. See licenses/afm/MustRead.html and licenses/afm/NOTICES.txt. */",
+  "files": {
+    "afm/LICENSE.txt": "c0c21b553e02a36f9a28508ebe87056da3b6650e24b67801e5ac78725b740bc2",
+    "afm/MustRead.html": "b226bfc00e1b8b8a80c7b3cfbbc322d13b4b0401f94cdeafdd93b2210ad802eb",
+    "afm/NOTICES.txt": "35078c72c29fdd59c2f2be65a97aafe79cd268e7cfd13b595cf966779c274b3b",
+    "theme/SOURCE.txt": "175c2281d4edc21686e63f9002ef316c26e8a8a2eadce4834b2c09023df9aa89",
+    "theme/src/index.css.ts": "7642d21993133baf0c3fd57583f4696f53ba1a9b0bf2112c25ba70f471c5ff4e",
+    "theme/src/presets/typography.css.ts": "3626e18b6253b04fa0351d806a41a96ee2c8b97b0a7f0803ed68f8b86609ba4d",
+    "vscode-oniguruma/LICENSE.txt": "ddde8aba8fe72b4830e27901fc78733eb6db7b6c653161075de213a6adeda3fd",
+    "vscode-oniguruma/NOTICES.txt": "615d94d89eacc046241518c247f6650a5df80d1adf4b284a756f500867620b35"
+  },
+  "afm": {
+    "name": "afm",
+    "version": "0.2.2",
+    "source": "https://registry.npmjs.org/afm/-/afm-0.2.2.tgz",
+    "integrity": "sha512-fWuniy9Qw67hMmSwSHd2K/g89ZSMC6731s2+yjQDOX6yY93PuAh4eyHFV8buX2H+mlIYo+ciL8GFmkz3fbIdog==",
+    "license": [
+      "afm/LICENSE.txt",
+      "afm/MustRead.html",
+      "afm/NOTICES.txt"
+    ],
+    "reference": "vendor/Adobe/Core14/",
+    "embeddedBy": "@pdf-lib/standard-fonts",
+    "packageVersion": "1.0.0",
+    "compressedSha256": {
+      "Courier-Bold.compressed.json": "f5442ebb7840c397b045b494dc68b27923709f06bdf50b183cd4ccd13b08b487",
+      "Courier-BoldOblique.compressed.json": "6e97d15ea917f6bb7b11d068c1114ed2e526febca3578f1f1569d0415816ac2b",
+      "Courier-Oblique.compressed.json": "3c11bb2d1ac1e72e79d88a0be73f5199c06a9209e105c8c8f6e8408c34a692ae",
+      "Courier.compressed.json": "a0bb5ae5ea3220dfa9dae86ac0ea4beec1ea3bb818b41e046666b67d4db83cdb",
+      "Helvetica-Bold.compressed.json": "b47b228b9ee057f010fdbbf2985a8fc4f98b8342899096cbaa1472bef0c4db95",
+      "Helvetica-BoldOblique.compressed.json": "883f4c6817a7baa2c013366db12c3881d246a396f23f539b2cc54e98ac24f5a9",
+      "Helvetica-Oblique.compressed.json": "8eaef05535dd2e5fd1b7fc199818b693b02a90ba9225c3e32452bcd2fd6f8d9e",
+      "Helvetica.compressed.json": "285359bafcd16062b062ef3c8cedaa9268c284dd8602fd246e95d80785076cb2",
+      "Symbol.compressed.json": "911bd10285b12a15ba21a8cede66d7dc793da434246125ff0434acc785b69d3d",
+      "Times-Bold.compressed.json": "a288226dd2480a45ee7ae31917474ffdc89fb00590ce3a1f0c521ae25b728dc7",
+      "Times-BoldItalic.compressed.json": "2fd7e87d3960df465d89820cd7d51988e5bb70d6faf46b687666dd8318477ea5",
+      "Times-Italic.compressed.json": "90b5109576f56abbea63883b3b33691699c7acfa35ec9a92ef04eaf398f1bd4d",
+      "Times-Roman.compressed.json": "2b9c51ab36b1fdf19d36bd823da62ba3fd7e85b7ce4875566e71d057947ca318",
+      "ZapfDingbats.compressed.json": "b5fa048fe8fc65d6e6d7ad3859b6421089f27545631d5140d4aae904b2ca4324",
+      "all-encodings.compressed.json": "fca9a316754761683673ef9c6792ea67f04b3a6568c94149388520804ae0c108"
+    }
+  },
+  "wasm": {
+    "name": "vscode-oniguruma",
+    "version": "1.7.0",
+    "source": "https://registry.npmjs.org/vscode-oniguruma/-/vscode-oniguruma-1.7.0.tgz",
+    "integrity": "sha512-L9WMGRfrjOhgHSdOYgCt/yRMsXzLDJSL7BPrOZt73gU0iWO4mpqzqQzOz5srxqTvMBaR0XZTSrVWo4j55Rc6cA==",
+    "license": [
+      "vscode-oniguruma/LICENSE.txt",
+      "vscode-oniguruma/NOTICES.txt"
+    ],
+    "reference": "release/onig.wasm",
+    "embeddedBy": "@shikijs/engine-oniguruma",
+    "packageVersion": "3.23.0",
+    "sha256": "fd885c2d12e5951e59d761ebd4a006e06254b1491fd6f530c92b69fb4d8d77d9"
+  },
+  "oniguruma": {
+    "name": "oniguruma",
+    "version": "6.9.5_rev1",
+    "source": "https://github.com/kkos/oniguruma/tree/v6.9.5_rev1",
+    "license": "vscode-oniguruma/NOTICES.txt",
+    "embeddedBy": "vscode-oniguruma"
+  },
+  "theme": {
+    "version": "1.1.23",
+    "license": "theme/LICENSE",
+    "location": "theme/src/",
+    "instructions": "theme/SOURCE.txt",
+    "upstream": "https://github.com/toeverything/design/tree/2ce2dfa5d9c207e270d874275b3b3d2dd5cfaf91/packages/theme/src",
+    "gitBlobs": {
+      "index.css.ts": "237d586bb3e7077b91d9fbb95c7e232224493d02",
+      "presets/typography.css.ts": "f8f930fbd611d2cb4e34ff7a70335cf10fa54be0"
+    },
+    "styleSha256": "f606bcda1e97f64950e4cecf2328c6087f0102463f95b891fa4e82f81c4f3491"
+  }
+}

@@ -45,9 +45,14 @@ function fixture(t, apply) {
   } };
   t.after(() => { delete globalThis.window; });
   const queue = new SaveQueue("a".repeat(64), structuredClone(scene), async () => {}, state => states.push(state));
-  queue.journal.put = async (key, value) => { journal.set(key, value); };
+  queue.journal.put = async (key, value, settle) => {
+    journal.set(key, value);
+    if (settle?.request) journal.delete("pending:" + settle.request.commandId);
+    if (settle?.draft) await queue.journal.remove("draft:" + settle.draft.kind + ":" + settle.draft.card, settle.draft);
+  };
   queue.journal.remove = async (key, draft) => {
-    if (!draft || journal.get(key)?.generation === draft.generation) journal.delete(key);
+    const saved = journal.get(key);
+    if (!draft || (saved?.generation === draft.generation && saved.group === draft.group)) journal.delete(key);
   };
   const title = (card, text) => { queue.type(card, "title", text, []); queue.boundary(); };
   return { queue, scene, states, writes, journal, title };
@@ -109,6 +114,103 @@ test("恢复时第一张卡已超出删除历史，保留其原稿并继续第�
   assert.equal(scene.cards[0].title, "草稿b");
   assert.equal(queue.recovering("b", "title"), false);
   assert.equal(states.at(-1).status, "saved");
+  assert.equal(queue.copy(0).hasSaved, false);
+  await queue.compareCopy(0, false);
+  assert.equal(states.at(-1).status, "saved");
+});
+
+test("冲突副本中真实的空标题可恢复，旧稿无法证明有已保存版时禁止恢复为空", async t => {
+  const { queue, scene, title, states } = fixture(t, async (req, db) => {
+    if (req.expected !== "a0") return;
+    db.cards[0].versionId = "a1";
+    db.project.revision++;
+    throw new Error("CONFLICT");
+  });
+  title("a", "新标题");
+  assert.equal(await queue.drain(), false);
+  await queue.resolve(true);
+  assert.equal(scene.cards[0].title, "新标题");
+  assert.equal(queue.copy(0).hasSaved, true);
+  assert.equal(queue.copy(0).original, "");
+  await queue.compareCopy(0, false);
+  assert.equal(states.at(-1).status, "conflict");
+  await queue.resolve(true);
+  assert.equal(scene.cards[0].title, "");
+  queue.initialize({ drafts: [], pending: [], images: [], copies: [
+    { draft: { card: "a", kind: "title", state: "历史副本" }, saved: "", time: 1 },
+  ] });
+  assert.equal(queue.copy(0).hasSaved, false);
+});
+
+for (const interrupt of [false, true]) {
+  test("甲卡在途删除，乙一、乙二按边界写入" + (interrupt ? "，乙一断线重建后保留乙二" : ""), async t => {
+    const started = Promise.withResolvers(), gate = Promise.withResolvers();
+    let offline = interrupt;
+    const { queue, scene, journal, writes, states, title } = fixture(t, async (request, db) => {
+      if (request.id === "a") {
+        started.resolve();
+        await gate.promise;
+        db.cards.shift();
+        db.project.revision++;
+        throw new Error("DELETED");
+      }
+      if (offline && request.title === "乙一") { offline = false; throw new Error("OFFLINE"); }
+    });
+    title("a", "甲");
+    await started.promise;
+    title("a", "甲新");
+    title("b", "乙一");
+    title("b", "乙二");
+    gate.resolve();
+    assert.equal(await queue.drain(), !interrupt);
+    assert.equal(queue.copyCount, 1);
+    assert.equal(queue.copy(0).draft, "甲新");
+    if (interrupt) {
+      assert.equal(journal.get("draft:title:b").state, "乙二");
+      const restored = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state));
+      restored.journal.put = queue.journal.put;
+      restored.journal.remove = queue.journal.remove;
+      const load = prefix => structuredClone([...journal].filter(([k]) => k.startsWith(prefix)).map(([, v]) => v));
+      restored.initialize({ drafts: load("draft:"), pending: load("pending:"), copies: load("copy:"), images: [] });
+      await restored.retry();
+      assert.ok(await restored.drain());
+      assert.deepEqual(writes[2], writes[1]);
+    }
+    assert.deepEqual(writes.map(w => w.title), interrupt ? ["甲", "乙一", "乙一", "乙二"] : ["甲", "乙一", "乙二"]);
+    assert.equal(scene.cards[0].title, "乙二");
+    assert.equal(states.at(-1).status, "saved");
+    assert.equal(journal.size, 1);
+  });
+}
+
+test("按输入代次回查多个原号，首个回查断线后仍处理其余原号", async t => {
+  const { queue, scene, journal, writes } = fixture(t);
+  const drafts = ["a", "b"].map((card, i) => ({
+    kind: "title", card, generation: i + 1, state: "草稿" + card, expected: card + "0", group: card, uploads: [],
+  }));
+  const pending = drafts.map(draft => ({ draft, request: { ...queue.scope, commandId: draft.card === "a" ? "z" : "c",
+    type: "card.title", id: draft.card, expected: draft.expected, title: draft.state, group: draft.group } }));
+  for (const p of pending) {
+    journal.set("draft:title:" + p.draft.card, p.draft);
+    journal.set("pending:" + p.request.commandId, p);
+  }
+  const queries = [];
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async q => {
+    if (q.type !== "receipt") return read(q);
+    queries.push(q.request);
+    if (queries.length === 1) throw new Error("OFFLINE");
+    return null;
+  };
+  queue.initialize({ drafts, pending: [pending[1], pending[0]], copies: [], images: [] });
+  await queue.retry();
+  assert.equal(journal.size, 4);
+  await queue.retry();
+  assert.ok(await queue.drain());
+  assert.deepEqual(queries, [pending[0].request, pending[0].request, pending[1].request]);
+  assert.deepEqual(writes, pending.map(p => p.request));
+  assert.deepEqual(scene.cards.map(c => c.title), ["草稿a", "草稿b"]);
+  assert.equal(journal.size, 0);
 });
 
 test("未发出的损坏正文可以原样留副本，查看不抛异常，也不改写主库", async t => {
@@ -194,6 +296,72 @@ test("写入本身未超限但完整 UTF-8 回查信封超限，原请求不能�
   assert.equal(writes.length, 1);
   assert.equal(Buffer.byteLength(JSON.stringify({ ...lookup, request: writes[0] })), MAX_COMMAND);
   assert.ok(await queue.drain());
+});
+
+test("旧命令本体超限时，副本写失败保持原号与草稿，成功后原号原参与最新稿一起留存", async t => {
+  const { queue, journal, states, writes } = fixture(t);
+  const draft = { kind: "body", card: "a", generation: 3, group: "g", expected: "v", state: "旧稿", uploads: [] };
+  const request = { ...queue.scope, type: "body.edit", commandId: "old", id: "a", group: draft.group,
+    expected: "v", previous: "a".repeat(64), blocks: [{}], update: "x".repeat(MAX_COMMAND), uploads: [], followers: [] };
+  const latest = { ...draft, generation: 4, state: "新稿" };
+  const pending = { request, draft };
+  journal.set("pending:old", pending);
+  journal.set("draft:body:a", latest);
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async query => {
+    assert.notEqual(query.type, "receipt");
+    return query.type === "body" ? { version: "v", state: "保存稿" } : read(query);
+  };
+  queue.initialize({ drafts: [latest], pending: [pending], copies: [], images: [] });
+  await queue.retry();
+  assert.equal(queue.canKeepDraft, true);
+  const put = queue.journal.put;
+  queue.journal.put = async () => { throw new Error("RECOVERY_FAILED"); };
+  await queue.cancelCommand();
+  assert.equal(states.at(-1).status, "failed");
+  assert.equal(journal.get("pending:old"), pending);
+  assert.equal(journal.get("draft:body:a"), latest);
+  assert.equal(queue.copyCount, 0);
+  queue.journal.put = put;
+  await queue.cancelCommand();
+  assert.ok(await queue.drain());
+  assert.equal(queue.recovering("a", "body"), false);
+  assert.equal(journal.size, 1);
+  const [copy] = journal.values();
+  assert.deepEqual(copy.request, request);
+  assert.deepEqual(copy.originalDraft, draft);
+  assert.deepEqual(copy.draft, latest);
+  assert.equal(writes.length, 0);
+});
+
+test("旧 pending 只有回查信封超限时，先按原号原参回查，断线不取消，已提交不重发", async t => {
+  const { queue, scene, journal, writes } = fixture(t);
+  const request = { ...queue.scope, type: "canvas.draw", commandId: "old", previous: "b".repeat(64),
+    update: "", drawings: [{ id: "one", value: { caption: "转义\"、表情📌" } }] };
+  request.update = "A".repeat(MAX_COMMAND - Buffer.byteLength(JSON.stringify(request)));
+  const pending = { request };
+  journal.set("pending:old", pending);
+  queue.initialize({ pending: [pending], drafts: [], copies: [], images: [] });
+  const read = window.forkwise.readResearch;
+  let checked = 0;
+  window.forkwise.readResearch = async query => {
+    if (query.type !== "receipt") return read(query);
+    assert.equal(query.legacyReceipt, true);
+    assert.deepEqual(query.request, request);
+    if (!checked++) throw new Error("OFFLINE");
+    return { commandId: "old", projectId: "p", revision: ++scene.project.revision };
+  };
+  await queue.retry();
+  assert.ok(queue.paused);
+  assert.equal(queue.canCancelCommand, false);
+  assert.equal(queue.canKeepDraft, false);
+  await queue.cancelCommand();
+  assert.deepEqual(journal.get("pending:old"), pending);
+  await queue.retry();
+  assert.ok(await queue.drain());
+  assert.equal(checked, 2);
+  assert.equal(journal.size, 0);
+  assert.equal(writes.length, 0);
 });
 
 test("恢复对比保留同文异格式、表格内容和无图注图片身份", t => {

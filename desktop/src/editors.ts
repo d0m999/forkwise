@@ -42,7 +42,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
     const id = this.model.props.pageId;
     const data = cardViews.get(this.store)?.get(id);
     if (!data) return null;
-    return html`<article class="reference-card" data-card=${id.slice(5)}>
+    return html`<article class="reference-card" data-card=${id.slice(5)} tabindex="-1">
       <strong>${data.title || (english() ? "Untitled card" : "未命名卡片")}</strong>
       <p>${data.excerpt}</p>
     </article>`;
@@ -376,6 +376,8 @@ export class Editors {
     const p = card.item.pose;
     this.gfx.viewport.setCenter(p.x + p.width / 2, p.y + p.height / 2);
     this.choose(card.id);
+    const view = this.gfx.view.get(card.item.id);
+    if (view instanceof ReferenceCard) view.querySelector("article")?.focus({ preventScroll: true });
   }
 
   redraw() {

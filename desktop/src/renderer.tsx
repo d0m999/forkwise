@@ -42,6 +42,7 @@ function Workbench() {
   const [placement, setPlacement] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [writing, setWriting] = useState<string>();
+  const [openFromCard, setOpenFromCard] = useState(0);
   const [title, setTitle] = useState<{ id: string; group: string }>();
   const [primary, setPrimary] = useState<"canvas" | "page">("canvas");
   const [together, setTogether] = useState(false);
@@ -105,11 +106,11 @@ function Workbench() {
     requestAnimationFrame(() => document.getElementById("brand")?.focus());
   }
 
-  async function reveal(id: string) {
+  async function reveal(id: string, fromCard = false) {
     const editor = host.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
-    if (!latest.current.showPage && paper.current) paper.current.scrollTop = 0;
+    if (fromCard) setOpenFromCard(n => n + 1);
     setWriting(id);
     setPrimary("page");
     setChatActive(false);
@@ -187,7 +188,7 @@ function Workbench() {
         setSelected(id);
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id);
       },
-      open: id => void reveal(id),
+      open: id => void reveal(id, true),
       title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
       create: (x, y) => void create(x, y), remove: id => void remove(id),
       travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
@@ -333,6 +334,10 @@ function Workbench() {
     return () => { clearTimeout(timer); cancelled = true; };
   }, [denied]);
   useLayoutEffect(() => { host.current?.redraw(); }, [prefs.language]);
+  // 等隐藏的视口真正显示再从头阅读。顶栏切换、重复选中和保存不重置阅读位置。
+  useLayoutEffect(() => {
+    if (writing && paper.current) paper.current.scrollTop = 0;
+  }, [writing, openFromCard]);
   useEffect(() => {
     if (directory && scene?.project.id) {
       const key = "page:" + directory.activation + ":" + scene.project.id;
@@ -574,7 +579,7 @@ function Workbench() {
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
         done={() => { queue.current?.boundary(); setTitle(undefined); }}
         composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
-        open={() => void reveal(current.id)} attach={() => void attach()} remove={() => void remove(current.id)} />}
+        open={() => void reveal(current.id, true)} attach={() => void attach()} remove={() => void remove(current.id)} />}
     </>}
     {lookup && <Modal t={t} title={lookup === "page" ? t("选择卡片", "Choose a card") : t("搜索卡片", "Search cards")}
       close={() => { setLookup(undefined); setText(""); }}>
@@ -626,7 +631,8 @@ function Workbench() {
         <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
       </div>}
       <h3>{t("我的草稿", "My draft")}</h3><pre>{copy.draft ?? unreadable}</pre>
-      <h3>{t("已保存的内容", "Saved version")}</h3><pre>{copy.original ?? unreadable}</pre>
+      <h3>{t("已保存的内容", "Saved version")}</h3>
+      <pre>{copy.hasSaved ? copy.original ?? unreadable : t("没有可确认的已保存版本。", "No confirmed saved version.")}</pre>
       {scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
         {copy.draft !== undefined && <button onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
         {copy.hasSaved && copy.original !== undefined && <button onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}

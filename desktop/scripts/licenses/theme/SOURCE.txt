@@ -1,0 +1,11 @@
+@toeverything/theme 1.1.23 源码获取说明
+
+本组件受 Mozilla Public License 2.0 许可，条款见同目录 LICENSE。
+无需联网即可在本目录的 src/ 中获取应用使用的主题源码。
+style.css 是发布包中的生成文件。对应的可编辑源码包括
+src/index.css.ts 和 src/presets/typography.css.ts。
+
+五个 TypeScript 文件来自 npm 包随附的 source map。
+上述两个样式源文件按原目录取自同版本的上游提交。
+https://github.com/toeverything/design/tree/2ce2dfa5d9c207e270d874275b3b3d2dd5cfaf91/packages/theme/src
+https://registry.npmjs.org/@toeverything/theme/-/theme-1.1.23.tgz

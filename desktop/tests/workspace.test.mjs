@@ -97,6 +97,32 @@ function entries(root) {
   });
 }
 
+for (const size of [8 * 1024 * 1024, 8 * 1024 * 1024 + 1, 24 * 1024 * 1024]) {
+  test(`回执中含引号、转义和表情的单个 JSON 字符串为 ${size} 字节，完整重开不丢字节`, t => {
+    const { profile, file } = setup(t);
+    const set = writeSet(1);
+    const head = '观察📌"\\\n\\\\';
+    const request = JSON.stringify({ title: head, data: "" });
+    const padding = size - Buffer.byteLength(JSON.stringify(request));
+    set.request = JSON.stringify({ title: head, data: "A".repeat(padding) });
+    const original = JSON.stringify(set.request);
+    assert.equal(Buffer.byteLength(original), size);
+    const store = openWorkspace(profile);
+    try { store.commit(set); } finally { store.close(); }
+    inspect(file, db => {
+      const parts = db.prepare("SELECT k,n FROM fw_part WHERE p='p'").all();
+      assert.deepEqual(parts, size > 8 * 1024 * 1024 ? [] : [{ k: createHash("sha256").update(original).digest("hex"), n: size }]);
+    });
+    writeFileSync(join(profile, "Workspace Verified.json"), "[]");
+    const restored = openWorkspace(profile);
+    try {
+      assert.equal(restored.admission, "full");
+      assert.equal(JSON.parse(restored.readReceipt("p", "cmd1").request)[0], set.request);
+      assert.deepEqual(restored.commit(set), set.receipt);
+    } finally { restored.close(); }
+  });
+}
+
 test("W3 真实事务、不可变正文、原生增量、配方与回执重开", t => {
   const { profile, file } = setup(t);
   const store = openWorkspace(profile);

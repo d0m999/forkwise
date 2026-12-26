@@ -17,12 +17,14 @@ export class SaveQueue {
   readonly journal: Recovery;
   readonly scope: { projectId: string; activation: string };
   private readonly drafts = new Map<string, Draft>();
+  private readonly queued = new Set<Draft>();
+  private remaining: Pending[] = [];
   private readonly accepted = new Map<string, string>();
   private readonly recoverySlots = new Set<string>();
   private continuousFrom: number;
   private readonly protected = new Set<Promise<void>>();
   private tail = Promise.resolve();
-  private stopped: { command?: Pending; draft?: Draft; error: string; unsent?: boolean } | undefined;
+  private stopped: { command?: Pending; draft?: Draft; error: string; unsent?: boolean; legacy?: boolean } | undefined;
   private timer = 0;
   private batchStart: number | undefined;
   private editing: Draft | undefined;
@@ -36,7 +38,7 @@ export class SaveQueue {
   private outstanding = 0;
   private copies: SavedCopy[] = [];
   private conflict: { version: string; state: string } | undefined;
-  private unrecovered: Awaited<ReturnType<Recovery["entries"]>> | undefined;
+  private unrecovered = false;
 
   constructor(activation: string, public scene: Research,
     readonly publish: (data: Research, command?: Command, settled?: Draft) => Promise<void>,
@@ -59,7 +61,9 @@ export class SaveQueue {
         this.drafts.set(cardKey(draft.card, draft.kind), draft);
         this.generation = Math.max(this.generation, draft.generation);
       }
-      this.unrecovered = entries;
+      // IndexedDB 按槽名遍历，随机命令号不是输入顺序。中途失败时还要逐个查完未处理的原请求。
+      this.remaining = [...entries.pending].sort((a, b) => (a.draft?.generation ?? Infinity) - (b.draft?.generation ?? Infinity));
+      this.unrecovered = true;
       this.report({ status: "recover", error: "RECOVERY" });
     } else this.status();
     return entries.images;
@@ -74,7 +78,7 @@ export class SaveQueue {
       catch { return undefined; }
     };
     return { card: value.draft.card, kind: value.draft.kind, time: value.time,
-      hasSaved: !!value.saved || value.draft.kind === "title", draft: preview(value.draft.state),
+      hasSaved: value.hasSaved ?? !!value.saved, draft: preview(value.draft.state),
       original: value.saved ? preview(value.saved) : "" };
   }
   recovering(card: string, kind: Draft["kind"]) {
@@ -118,17 +122,15 @@ export class SaveQueue {
     await this.enqueue(async () => {
       try {
         // 只有在本地编码或大小检查阶段失败的草稿可以免回查保留副本。
-        const receipt = original && !failure.unsent &&
-          await window.forkwise.readResearch({ ...this.scope, type: "receipt", request: original.request });
+        const receipt = original && !failure.unsent && await window.forkwise.readResearch(this.lookup(original.request));
         if (receipt && original) await this.send(original, true);
         else {
           await this.refresh();
           const draft = unsent || (failure.error === "NATIVE_MISMATCH" && original?.draft);
           if (draft) {
             const local = this.drafts.get(cardKey(draft.card, draft.kind)) ?? draft;
-            const saved = this.scene.cards.some(c => c.id === draft.card) ? (await this.saved(draft)).state : "";
-            await this.keepCopy(local, saved, unsent ? undefined : original);
-            await this.clearDraft(local);
+            const saved = this.scene.cards.some(c => c.id === draft.card) ? (await this.saved(draft)).state : undefined;
+            await this.keepCopy(local, saved, failure.unsent && !failure.legacy ? undefined : original, true);
             if (local.kind === "body") resetBody = local.card;
           } else if (original) await this.journal.remove(pendingSlot(original.request));
         }
@@ -137,7 +139,7 @@ export class SaveQueue {
         throw error;
       }
       await this.resumeDrafts();
-    });
+    }, true);
     return resetBody;
   }
   get busy() { return !!this.outstanding || !!this.editing || this.composing || !!this.drafts.size; }
@@ -207,7 +209,12 @@ export class SaveQueue {
     const draft = this.editing;
     this.editing = undefined;
     this.batchStart = undefined;
-    void this.enqueue(() => this.submitDraft(draft));
+    if (this.paused) return;
+    this.queued.add(draft);
+    void this.enqueue(async () => {
+      // 同卡的最新稿已因删除而留存副本时，不再处理它之前的排队输入。
+      if (this.drafts.has(cardKey(draft.card, draft.kind))) await this.submitDraft(draft);
+    }).finally(() => this.queued.delete(draft));
   }
   boundary() {
     if (this.composing) return;
@@ -216,7 +223,7 @@ export class SaveQueue {
     this.kind = "";
     this.block = "";
   }
-  private enqueue(operation: () => Promise<void>) {
+  private enqueue(operation: () => Promise<void>, recovering = false) {
     if (this.paused) return Promise.resolve();
     this.outstanding++;
     this.status();
@@ -234,9 +241,11 @@ export class SaveQueue {
                 await this.refresh();
                 // 撤销建卡、删除超出 40 步都没有可撤销的删除项，以当前研究的卡片为准。
                 if (!this.scene.cards.some(c => c.id === draft.card)) {
-                  await this.keepCopy(draft, "", this.stopped.command);
-                  await this.clearDraft(draft);
+                  const local = this.drafts.get(cardKey(draft.card, draft.kind)) ?? draft;
+                  await this.keepCopy(local, undefined, this.stopped.command, true);
                   this.stopped = undefined;
+                  // 普通在途删除只结清本卡。其他输入已在 tail 中，不能越过早一代先发最新稿。
+                  if (!recovering) return;
                   operation = () => this.resumeDrafts();
                   continue;
                 }
@@ -333,8 +342,9 @@ export class SaveQueue {
   }
 
   private async resumeDrafts() {
-    for (const draft of [...this.drafts.values()]) {
-      if (this.drafts.get(cardKey(draft.card, draft.kind)) === draft && draft !== this.editing) {
+    while (this.remaining.length) await this.send(this.remaining.shift()!, true);
+    for (const draft of [...this.drafts.values()].sort((a, b) => a.generation - b.generation)) {
+      if (this.drafts.get(cardKey(draft.card, draft.kind)) === draft && draft !== this.editing && !this.queued.has(draft)) {
         await this.submitDraft(draft, true);
       }
     }
@@ -383,19 +393,28 @@ export class SaveQueue {
   }
 
   private async clearDraft(draft: Draft) {
-    const key = cardKey(draft.card, draft.kind);
     await this.journal.remove(draftSlot(draft), draft);
-    if (this.drafts.get(key)?.generation === draft.generation) this.drafts.delete(key);
+    this.forgetDraft(draft);
+  }
+
+  private forgetDraft(draft: Draft) {
+    const key = cardKey(draft.card, draft.kind);
+    const current = this.drafts.get(key);
+    if (current?.generation === draft.generation && current.group === draft.group) this.drafts.delete(key);
     if (!this.drafts.has(key)) this.recoverySlots.delete(key);
+  }
+
+  private lookup(request: Command) {
+    const query = { ...this.scope, type: "receipt" as const, request };
+    return new Blob([JSON.stringify(query)]).size > MAX_COMMAND ? { ...query, legacyReceipt: true } : query;
   }
 
   private async send(pending: Pending, retry = false, reload = retry) {
     const { request, draft } = pending;
-    const lookup = { ...this.scope, type: "receipt" as const, request };
-    // 回查比写入多一层信封。发出前连同 UTF-8 编码和 JSON 转义一起计入，超限不登记在途请求。
-    if (new Blob([JSON.stringify(lookup)]).size > MAX_COMMAND) {
-      const unsent = !retry || new Blob([JSON.stringify(request)]).size > MAX_COMMAND;
-      this.stopped = { command: pending, error: "INVALID_SIZE", unsent };
+    const lookup = this.lookup(request);
+    // 新请求须能在普通信封内回查。旧 pending 只有原命令本身也超限，才可确定从未发出。
+    if ("legacyReceipt" in lookup && (!retry || new Blob([JSON.stringify(request)]).size > MAX_COMMAND)) {
+      this.stopped = { command: pending, error: "INVALID_SIZE", unsent: true, legacy: retry };
       throw new Error("INVALID_SIZE");
     }
     try {
@@ -438,22 +457,31 @@ export class SaveQueue {
     if (!this.paused || !this.canRetry) return;
     this.boundary();
     const failure = this.stopped;
-    const restore = this.unrecovered;
     this.stopped = undefined;
-    this.unrecovered = undefined;
+    this.unrecovered = false;
     return this.enqueue(async () => {
-      const pending = restore?.pending ?? (failure?.command && !failure.unsent ? [failure.command] : []);
-      for (const original of pending) await this.send(original, true, failure?.error !== "DENIED_HIDDEN");
+      if (failure?.command && (!failure.unsent || failure.legacy)) {
+        await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
+      }
       await this.resumeDrafts();
       await this.refresh();
-    });
+    }, true);
   }
 
-  private async keepCopy(draft: Draft, saved: string, pending?: Pending) {
-    const copy = { draft, saved, time: Date.now(), request: pending?.request };
-    await this.journal.put("copy:" + crypto.randomUUID(), copy);
+  private async keepCopy(draft: Draft, saved: string | undefined, pending?: Pending, clear = false) {
+    // 只有登记过 pending 的旧请求才随副本存原号原参。其原稿与最新输入不同时两代都保留。
+    const copy: SavedCopy = { draft, saved: saved ?? "", hasSaved: saved !== undefined, time: Date.now() };
+    if (pending) {
+      copy.request = pending.request;
+      if (pending.draft && (pending.draft.generation !== draft.generation || pending.draft.group !== draft.group)) {
+        copy.originalDraft = pending.draft;
+      }
+    }
+    await this.journal.put("copy:" + crypto.randomUUID(), copy, {
+      ...(pending ? { request: pending.request } : {}), ...(clear ? { draft } : {}),
+    });
     this.copies.unshift(copy);
-    if (pending) await this.journal.remove(pendingSlot(pending.request));
+    if (clear) this.forgetDraft(draft);
   }
 
   // 从当前已提交版重新生成候选。失败手势的 Yjs 时钟和已移除的原件不沿用。
@@ -491,7 +519,7 @@ export class SaveQueue {
     if (!pending?.draft || !removed.length) return;
     const { request, draft } = pending;
     this.boundary();
-    const prior = !this.stopped?.unsent && await window.forkwise.readResearch({ ...this.scope, type: "receipt", request });
+    const prior = !this.stopped?.unsent && await window.forkwise.readResearch(this.lookup(request));
     if (prior) { await this.retry(); return; }
     const current = await this.body(draft.card);
     const key = cardKey(draft.card, "body");
@@ -501,7 +529,7 @@ export class SaveQueue {
       state: this.replaceBody(current.state, local.state, removed) };
     await this.journal.put(draftSlot(replacement), replacement);
     this.drafts.set(key, replacement);
-    await this.keepCopy(local, current.state, pending);
+    await this.keepCopy(local, current.state, this.stopped?.unsent && !this.stopped.legacy ? undefined : pending);
     this.stopped = { draft: replacement, error: "RECOVERY" };
     await this.retry();
     return { card: draft.card, removed };
@@ -509,7 +537,7 @@ export class SaveQueue {
 
   async compareCopy(index: number, mine: boolean) {
     const copy = this.copies[index];
-    if (!copy || !await this.drain()) return;
+    if (!copy || (!mine && !(copy.hasSaved ?? !!copy.saved)) || !await this.drain()) return;
     const draft: Draft = { ...copy.draft, state: mine ? copy.draft.state : copy.saved,
       generation: ++this.generation, group: crypto.randomUUID(), uploads: [] };
     const current = await this.saved(draft);
@@ -543,13 +571,12 @@ export class SaveQueue {
         if (!card) throw new Error("DELETED");
         const version = draft.kind === "title" ? card.versionId : card.body.versionId;
         if (version !== seen.version) throw new Error("CONFLICT");
-        await this.keepCopy(draft, seen.state, pending);
+        await this.keepCopy(draft, seen.state, pending, !keepMine);
       } catch (error) {
         this.stopped = pending ? { command: pending, error: errorCode(error) } : { draft, error: errorCode(error) };
         throw error;
       }
-      if (!keepMine) await this.clearDraft(draft);
-      else {
+      if (keepMine) {
         const replacement = { ...draft, expected: seen.version, group: crypto.randomUUID() };
         if (draft.kind === "body") replacement.state = this.replaceBody(seen.state, draft.state);
         this.drafts.set(cardKey(draft.card, draft.kind), replacement);
@@ -557,6 +584,6 @@ export class SaveQueue {
         await this.submitDraft(replacement, true);
       }
       await this.resumeDrafts();
-    });
+    }, true);
   }
 }

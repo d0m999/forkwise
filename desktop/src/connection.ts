@@ -75,9 +75,20 @@ export class LocalService {
     if (!session?.endpoint) throw new Error("OFFLINE");
     if (operation === "write" && !this.grant) throw new Error("DENIED_HIDDEN");
     const { port, token } = session.endpoint;
+    let route: "read" | "write" | "receipt" = operation;
+    // 旧版可能已发出接近上限的命令。仅兼容回查可把原命令本身作为 HTTP 正文，
+    // 不放宽普通读写的大小上限，也不允许借此丢掉外层作用域或附加字段。
+    if (operation === "read" && input && typeof input === "object" && "legacyReceipt" in input && input.legacyReceipt === true) {
+      const { type, projectId, activation, request, legacyReceipt, ...extra } = input as Record<string, unknown>;
+      if (type !== "receipt" || Object.keys(extra).length || !request || typeof request !== "object") throw new Error("INVALID_QUERY");
+      if (!("projectId" in request) || request.projectId !== projectId ||
+          !("activation" in request) || request.activation !== activation) throw new Error("DENIED");
+      route = "receipt";
+      input = request;
+    }
     const body = JSON.stringify(input);
     if (!body || Buffer.byteLength(body) > MAX_COMMAND) throw new Error("INVALID_SIZE");
-    const reply = await fetch("http://127.0.0.1:" + port + "/research/" + operation, {
+    const reply = await fetch("http://127.0.0.1:" + port + "/research/" + route, {
       method: "POST", body, redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Window": this.grant },
     }).catch(() => { throw new Error("OFFLINE"); });

@@ -45,7 +45,9 @@ const serve = getRequestListener(async (request, { incoming }) => {
   }
   if (headers.authorization !== "Bearer " + token) return new Response(null, { status: 401 });
   if (method === "GET" && url === "/status") return new Response(null, { status: 204 });
-  if (method !== "POST" || (url !== "/research/read" && url !== "/research/write")) return new Response(null, { status: 404 });
+  if (method !== "POST" || (url !== "/research/read" && url !== "/research/write" && url !== "/research/receipt")) {
+    return new Response(null, { status: 404 });
+  }
   const size = Number(headers["content-length"]);
   if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_COMMAND || headers["content-type"] !== "application/json") {
     return new Response("INVALID_SIZE", { status: 413, headers: { Connection: "close" } });
@@ -59,7 +61,11 @@ const serve = getRequestListener(async (request, { incoming }) => {
   try {
     access.validate();
     const value = await request.json();
-    if (!write) return Response.json(workspace.read(value, access));
+    if (!write) {
+      const query = url === "/research/receipt" ?
+        { type: "receipt", projectId: value?.projectId, activation: value?.activation, request: value } : value;
+      return Response.json(workspace.read(query, access));
+    }
     const receipt = await workspace.execute(value, access);
     return Response.json(receipt);
   } catch (error) {

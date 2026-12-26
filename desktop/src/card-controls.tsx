@@ -33,11 +33,22 @@ export function CardControls({ card, editing, titleLocked, paused, bounds, begin
         const visible = rect.right >= pane.left && rect.left <= pane.right && rect.bottom >= pane.top && rect.top < pane.bottom;
         box.hidden = !visible && !editing;
         box.style.width = editing ? Math.max(96, Math.min(rect.width, pane.width - 12)) + "px" : "";
-        const left = editing ? rect.left : rect.left + (rect.width - box.offsetWidth) / 2;
-        const top = editing ? rect.top : rect.top < 132 ? rect.top + card.item.pose.height * rect.width / card.item.pose.width + 6
-          : rect.top - box.offsetHeight - 6;
-        box.style.left = Math.max(pane.left + 4, Math.min(pane.right - box.offsetWidth - 4, left)) + "px";
-        box.style.top = Math.max(4, Math.min(window.innerHeight - box.offsetHeight - 4, top)) + "px";
+        const anchor = editing ? rect.left : rect.left + (rect.width - box.offsetWidth) / 2;
+        const left = Math.max(pane.left + 4, Math.min(pane.right - box.offsetWidth - 4, anchor));
+        // 只避让横向相交的控件。移动浮栏或收窄标题可视高度，不移动画布和卡片。
+        let ceiling = pane.top + 4, floor = pane.bottom - 4;
+        for (const control of document.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .service, .feedback")) {
+          const bounds = control.getBoundingClientRect();
+          if (!bounds.width || bounds.right <= left - 4 || bounds.left >= left + box.offsetWidth + 4) continue;
+          if (control.closest(".topbar")) ceiling = Math.max(ceiling, bounds.bottom + 6);
+          else floor = Math.min(floor, bounds.top - 6);
+        }
+        if (title.current) title.current.style.maxHeight = Math.min(window.innerHeight * .6, floor - ceiling) + "px";
+        const above = rect.top - box.offsetHeight - 6;
+        const top = editing ? rect.top : above >= ceiling ? above
+          : rect.top + card.item.pose.height * rect.width / card.item.pose.width + 6;
+        box.style.left = left + "px";
+        box.style.top = Math.max(ceiling, Math.min(floor - box.offsetHeight, top)) + "px";
         if (!ready) setReady(true);
       }
       id = requestAnimationFrame(place);
