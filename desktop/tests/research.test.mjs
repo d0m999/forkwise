@@ -278,6 +278,76 @@ function edit(f, text, picture = false, transferId) {
   return f.command("body.edit", { ...input, id: page.id, expected: page.version, previous: page.digest, group: randomUUID(), followers }, projectId);
 }
 
+test("旧表格改为平铺后重开、撤销、重做和完整准入均保留旧版与富文本", async t => {
+  const f = fixture(t);
+  await f.create();
+  const write = nested => {
+    const page = f.body();
+    const data = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import { readFileSync } from "node:fs";
+      import * as Y from "yjs";
+      const { page, nested } = JSON.parse(readFileSync(0, "utf8"));
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, Buffer.from(page.state, "base64"));
+      const vector = Y.encodeStateVector(doc);
+      const map = doc.getMap("blocks");
+      const text = new Y.Text();
+      const table = map.get("t") ?? new Y.Map([["sys:id", "t"], ["sys:flavour", "affine:table"],
+        ["sys:version", 1], ["sys:children", new Y.Array()]]);
+      if (nested) {
+        map.set("t", table);
+        [...map.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children").push(["t"]);
+        table.set("prop:rows", new Y.Map([["r", new Y.Map([["order", "a0"]])]]));
+        table.set("prop:columns", new Y.Map([["c", new Y.Map([["order", "a0"]])]]));
+        table.set("prop:cells", new Y.Map([["r:c", new Y.Map([["text", text]])]]));
+      } else {
+        for (const key of ["rows", "columns", "cells"]) table.delete("prop:" + key);
+        for (const [key, value] of Object.entries({ "rows.r.rowId": "r", "rows.r.order": "a0",
+          "columns.c.columnId": "c", "columns.c.order": "a0", "cells.r:c.text": text, "columns.c.width": undefined })) {
+          table.set("prop:" + key, value);
+        }
+      }
+      text.insert(0, nested ? "旧值" : "新值", { bold: true });
+      const plain = value => value instanceof Y.Text ? { delta: value.toDelta() } : value instanceof Y.Map
+        ? Object.fromEntries([...value].map(([k, v]) => [k, plain(v)])) : value;
+      const props = Object.fromEntries([...table].filter(([k]) => k.startsWith("prop:")).map(([k, v]) => [k.slice(5), plain(v)]));
+      const blocks = [page.blocks[0], { id: "t", type: "table", native: { flavour: "affine:table", props },
+        rows: [[{ text: text.toString() }]] }];
+      console.log(JSON.stringify({ blocks, update: Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") }));
+    `], { input: JSON.stringify({ page, nested }), encoding: "utf8" }));
+    return f.command("body.edit", { ...data, id: page.id, expected: page.version, previous: page.digest,
+      group: randomUUID(), followers: [], uploads: [] });
+  };
+  await f.run(write(true));
+  const original = f.body();
+  const oldTip = f.store.readDocument("first", "body:one");
+  assert.equal(f.card().excerpt, "旧值");
+  f.reopen();
+  assert.deepEqual(f.body(), original);
+  const command = write(false);
+  const forged = structuredClone(command);
+  forged.blocks[1].rows[0][0].text = "伪造";
+  await assert.rejects(f.run(forged), /NATIVE_MISMATCH/);
+  assert.deepEqual(f.body(), original);
+  const receipt = await f.run(command);
+  const edited = f.body();
+  assert.equal(f.card().excerpt, "新值");
+  assert.deepEqual(edited.blocks[1].native.props["cells.r:c.text"].delta, [{ insert: "新值", attributes: { bold: true } }]);
+  f.reopen();
+  assert.deepEqual(await f.run(command), receipt);
+  assert.deepEqual(f.body(), edited);
+  await f.history("undo");
+  f.reopen();
+  assert.deepEqual(f.body().blocks, original.blocks);
+  await f.history("redo");
+  f.close();
+  writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.body().blocks, edited.blocks);
+  assert.deepEqual(f.store.readDocument("first", "body:one", oldTip.seq), oldTip);
+});
+
 for (const titleFirst of [true, false]) {
   test(titleFirst ? "长标题后首写正文只改预览下限，撤销重做不产生空画布增量" :
     "预览撑开后标题测量仍进版本，清空正文恢复标题必要高度", async t => {

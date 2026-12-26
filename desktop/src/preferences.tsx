@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Sun, Moon, Monitor, X } from "lucide-react";
+import { ColorScheme } from "@blocksuite/affine-model";
+import { signal } from "@preact/signals-core";
 
 export type Language = "zh-CN" | "en";
 export type Translate = (zh: string, en: string) => string;
+export const editorScheme = signal(ColorScheme.Light);
 export function usePreferences() {
   const [language, setLanguage] = useState<Language>(() => {
     const preferred = localStorage.getItem("language");
@@ -22,7 +25,9 @@ export function usePreferences() {
     const root = document.documentElement;
     root.lang = language;
     root.dataset.theme = theme;
-    root.dataset.scheme = mode === "system" ? (dark ? "dark" : "light") : mode;
+    const useDark = mode === "system" ? dark : mode === "dark";
+    editorScheme.value = useDark ? ColorScheme.Dark : ColorScheme.Light;
+    root.dataset.scheme = editorScheme.value;
     root.dataset.dots = String(dots);
     for (const [key, value] of Object.entries({ theme, mode, language, dots })) localStorage.setItem(key, String(value));
   }, [theme, mode, dark, dots, language]);

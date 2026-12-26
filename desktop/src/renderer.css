@@ -174,7 +174,9 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
 .project-list button svg, #project-navigation section button svg:last-child:not(:only-child) { margin-left: auto; }
 .project-list p, #project-navigation p { margin: 8px 10px; color: var(--muted); }
 #project-navigation section { border-top: 1px solid var(--edge); padding-top: 6px; }
-.full-name { padding: 8px 10px; max-height: 18vh; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
+/* 列表中有长名时预留同一块空间，焦点切换不能让按下的行在抬手前被裁掉。 */
+.project-detail { flex: 0 0 min(13vh, 80px); min-height: 0; }
+.full-name { padding: 4px 10px; height: 100%; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
 .modal { width: min(490px, 100vw - 24px); max-height: calc(100vh - 24px); padding: 14px; color: var(--ink); }
 .modal::backdrop { background: #10191838; }
 .modal form, .preferences { padding: 8px 10px; }
@@ -197,10 +199,13 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
 .search { gap: 6px; padding-left: 12px; }
 .modal .project-list { max-height: 50vh; }
 .modal pre { max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.panes {
+.panes, .paper .page-editor-container[data-theme=dark] {
   --affine-background-primary-color: var(--surface);
   --affine-text-primary-color: var(--ink);
   --affine-text-secondary-color: var(--muted);
+}
+.paper .affine-paragraph-placeholder { --affine-black-30: var(--muted); }
+.panes {
   display: flex;
   height: 100%;
   overflow: hidden;

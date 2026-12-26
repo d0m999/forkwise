@@ -39,6 +39,7 @@ export function Navigation(props: NavigationProps) {
   // 点击导航操作时，焦点先离开列表再触发 click。保留最近聚焦的项目名，避免按钮在两者之间移位。
   const [focusedId, setFocusedId] = useState("");
   const focused = projects.find(p => p.id === focusedId);
+  const hasLongName = projects.some(p => p.name.length > 24);
   const projectFocus = useRef<HTMLButtonElement | null>(null);
   const rememberProjectFocus = (button: HTMLButtonElement) => {
     projectFocus.current = button;
@@ -90,6 +91,10 @@ export function Navigation(props: NavigationProps) {
       returnFocus.current = null;
     }
   }, [panel, mobile]);
+  useLayoutEffect(() => {
+    // 错误提示也会改变列表可见高度。键盘焦点应露出整行，不在指针按压时挪动目标。
+    nav.current?.querySelector(".project-list button:focus-visible")?.scrollIntoView({ block: "nearest" });
+  }, [focusedId, error, hasLongName]);
   useLayoutEffect(() => {
     // 页签和更多按钮可能随窗口宽度隐藏或卸载。仅在原焦点失效时回退，保留已转入的编辑器或弹窗焦点。
     const button = projectFocus.current;
@@ -210,7 +215,9 @@ export function Navigation(props: NavigationProps) {
           {duplicates(p) && <small>{shortId(p.id, projects)}</small>}{p.id === active?.id && <Check />}</button>)}
         {!projects.length && <p>{t("还没有研究项目", "No research projects yet")}</p>}
       </div>
-      {focused && focused.name.length > 24 && <div className="full-name">{description(focused)}</div>}
+      {hasLongName && <div className="project-detail">
+        {focused && focused.name.length > 24 && <div key={focused.id} className="full-name">{description(focused)}</div>}
+      </div>}
       {error && <p role="alert">{error}</p>}
       <button className="new-project" disabled={props.creationBlocked} onClick={() => setModal("new")}><Plus />{create}</button>
       <section aria-label={t("工作台", "Workbench")}>

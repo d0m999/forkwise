@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import { MAX_COMMAND } from "./bridge";
-import { children, decodeBytes, encodeBytes, projectBody, tree } from "./blocks";
+import { children, decodeBytes, editorPage, encodeBytes, projectBody, tree } from "./blocks";
 import { followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
   type Revisions, type SavedCopy } from "./recovery";
@@ -468,8 +468,13 @@ export class SaveQueue {
           }
           catch { throw new Error("NATIVE_MISMATCH"); }
           if (original.version !== expected) throw new Error("CONFLICT");
-          if (JSON.stringify(blocks) === JSON.stringify(original.blocks)) return this.clearDraft(draft);
-          const vector = Y.encodeStateVectorFromUpdate(decodeBytes(original.state));
+          const projected = JSON.stringify(blocks);
+          if (projected === JSON.stringify(original.blocks)) return this.clearDraft(draft);
+          const bytes = decodeBytes(original.state);
+          // 旧表格的显示适配只用于比较。首笔真正的编辑仍基于持久原稿的时钟生成增量。
+          const base = editorPage(bytes, original.blocks);
+          if (base.bytes !== bytes && projected === JSON.stringify(base.blocks)) return this.clearDraft(draft);
+          const vector = Y.encodeStateVectorFromUpdate(bytes);
           const update = encodeBytes(Y.encodeStateAsUpdate(doc, vector));
           const uploads = draft.uploads.filter(a => blocks.some(b => b.id === a.block && b.assetId === a.id) &&
             !original.blocks.some(b => b.assetId === a.id));

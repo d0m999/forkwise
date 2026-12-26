@@ -15,6 +15,7 @@ await build({
     export { SaveQueue } from "./src/save-queue";
     export { MAX_COMMAND } from "./src/bridge";
     export { pageUpdate } from "./src/documents";
+    export { editorPage, projectBody } from "./src/blocks";
     export * as Y from "yjs";
   `, resolveDir: process.cwd() },
   outfile: entry, platform: "node", format: "cjs", bundle: true,
@@ -23,7 +24,7 @@ await build({
     context.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export function openDB() {}" }));
   } }],
 });
-const { SaveQueue, MAX_COMMAND, pageUpdate, Y } = createRequire(import.meta.url)(entry);
+const { SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
   const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
@@ -751,6 +752,183 @@ test("旧 pending 只有回查信封超限时，先按原号原参回查，断�
   assert.equal(journal.size, 0);
   assert.equal(writes.length, 0);
 });
+
+function tablePage(t, nested = false) {
+  const card = { body: { id: "body:a" } };
+  const base = { state: pageUpdate(card).native.bytes, seq: 1, digest: "a".repeat(64) };
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  Y.applyUpdate(doc, base.state);
+  const vector = Y.encodeStateVector(doc);
+  const blocks = doc.getMap("blocks");
+  const table = new Y.Map([["sys:id", "t"], ["sys:flavour", "affine:table"], ["sys:version", 1], ["sys:children", new Y.Array()]]);
+  blocks.set("t", table);
+  [...blocks.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children").push(["t"]);
+  const text = new Y.Text();
+  if (nested) {
+    table.set("prop:rows", new Y.Map([["r", new Y.Map([["order", "a0a"]])], ["b", new Y.Map([["order", "a0Z"]])]]));
+    table.set("prop:columns", new Y.Map([["c", new Y.Map([["order", "a0a"], ["width", 180]])],
+      ["d", new Y.Map([["order", "a0Z"]])]]));
+    table.set("prop:cells", new Y.Map([["r:c", new Y.Map([["text", text]])], ["r:d", new Y.Map([["text", new Y.Text("乙")]])],
+      ["b:c", new Y.Map([["text", new Y.Text("丙")]])], ["b:d", new Y.Map([["text", new Y.Text("丁")]])]]));
+  } else {
+    for (const [key, id, prop, order] of [["rows", "b", "rowId", "a0a"], ["rows", "r", "rowId", "a0Z"],
+      ["columns", "d", "columnId", "a0a"], ["columns", "c", "columnId", "a0Z"]]) {
+      table.set("prop:" + key + "." + id + "." + prop, id);
+      table.set("prop:" + key + "." + id + ".order", order);
+    }
+    table.set("prop:columns.c.width", 180);
+    table.set("prop:rows.b.backgroundColor", undefined);
+    table.set("prop:cells.r:c.text", text);
+    table.set("prop:cells.r:d.text", new Y.Text(" "));
+    table.set("prop:cells.b:d.text", new Y.Text());
+  }
+  text.insert(0, "甲", { bold: true });
+  return { card, base, doc, table, state: () => Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"),
+    input: () => JSON.parse(JSON.stringify({ blocks: projectBody(doc), update: Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") })) };
+}
+
+test("表格平铺键按上游顺序投影，保留空格、惰性空格和富文本，拒绝伪造正文", t => {
+  const { card, base, input } = tablePage(t);
+  const command = input();
+  const table = command.blocks.at(-1);
+  assert.deepEqual(table.rows, [[{ text: "甲" }, { text: " " }], [{ text: "" }, { text: "" }]]);
+  assert.deepEqual(table.native.props["cells.r:c.text"], { delta: [{ insert: "甲", attributes: { bold: true } }] });
+  assert.equal(table.native.props["columns.c.width"], 180);
+  assert.deepEqual(pageUpdate(card, base, command).blocks, command.blocks);
+  table.rows[0][0].text = "伪造";
+  assert.throws(() => pageUpdate(card, base, command), /NATIVE_MISMATCH/);
+});
+
+test("表格不接受新旧结构混搭、行列身份错位、非法顺序、孤格或非原生文本", t => {
+  for (const [key, value] of [["rows", new Y.Map()], ["rows.r.rowId", "b"], ["columns.c.columnId", "other"],
+    ["columns.c.order", 1], ["rows.b.order", ""], ["cells.x:c.text", new Y.Text("孤格")],
+    ["cells.r:c.text", "伪造"], ["cells.r:d.text", undefined], ["cells.r:d.html", "伪造"], ["columns.c.width", "180"]]) {
+    const { table, doc } = tablePage(t);
+    table.set("prop:" + key, value);
+    assert.throws(() => projectBody(doc), /NATIVE_MISMATCH/, key);
+  }
+});
+
+test("旧表格行列按原显示顺序展平，编辑其他段落不颠倒表格也不改写旧稿", t => {
+  const { card, input, state } = tablePage(t, true);
+  const original = input().blocks;
+  const rows = [[{ text: "甲" }, { text: "乙" }], [{ text: "丙" }, { text: "丁" }]];
+  assert.deepEqual(original.at(-1).rows, rows);
+  const saved = Buffer.from(state(), "base64");
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  Y.applyUpdate(doc, editorPage(saved, original).bytes);
+  assert.deepEqual(projectBody(doc).at(-1).rows, rows);
+  doc.getMap("blocks").get(original[0].id).get("prop:text").insert(0, "无关段落");
+  const update = Buffer.from(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(saved))).toString("base64");
+  const changed = pageUpdate(card, { state: saved }, { update, blocks: projectBody(doc) });
+  assert.equal(changed.blocks[0].text, "无关段落");
+  assert.deepEqual(changed.blocks.at(-1).rows, rows);
+  assert.deepEqual(input().blocks, original);
+  assert.equal(saved.toString("base64"), state());
+});
+
+test("旧表格重复排序键按旧顺序分配可插入的新键，缺格和旧字符串可编辑", t => {
+  const { table, input, state } = tablePage(t, true);
+  for (const group of ["rows", "columns"]) {
+    table.set("prop:" + group, new Y.Map(["b", "a", "m"].map(id =>
+      [id, new Y.Map([["order", id === "b" ? "a0Z" : "a0a"]])])));
+  }
+  table.set("prop:cells", new Y.Map([["a:m", new Y.Map([["text", "原文"]])], ["m:b", new Y.Map()]]));
+  const original = input().blocks;
+  const page = editorPage(Buffer.from(state(), "base64"), original);
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  Y.applyUpdate(doc, page.bytes);
+  const flat = doc.getMap("blocks").get("t");
+  for (const group of ["rows", "columns"]) {
+    assert.deepEqual(["a", "m", "b"].map(id => flat.get("prop:" + group + "." + id + ".order")), ["a0", "a1", "a2"]);
+  }
+  assert.deepEqual(page.blocks.at(-1).rows, original.at(-1).rows);
+  for (const key of ["a:m", "m:b", "b:b"]) {
+    const text = flat.get("prop:cells." + key + ".text");
+    assert.ok(text instanceof Y.Text);
+    assert.equal(text.toString(), key === "a:m" ? "原文" : "");
+  }
+});
+
+test("旧表格缺顺序、空轴和空格可原样准入，显示补齐不写回", async t => {
+  const { queue, scene, writes, journal } = fixture(t);
+  const { table, input, state } = tablePage(t, true);
+  const read = window.forkwise.readResearch;
+  scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: "v1" };
+  for (const [row, cell] of [[new Y.Map(), new Y.Map()], [new Y.Map([["rowId", "r"]]), new Y.Map([["text", "值"]])],
+    [null, null], [null, new Y.Map([["text", "保留"]])]]) {
+    table.set("prop:rows", new Y.Map(row ? [["r", row]] : []));
+    table.set("prop:columns", new Y.Map([["c", new Y.Map()]]));
+    table.set("prop:cells", new Y.Map(cell ? [["r:c", cell]] : []));
+    const stored = { version: "v1", state: state(), blocks: input().blocks };
+    assert.deepEqual(stored.blocks.at(-1).rows, row ? [[{ text: cell.get("text") ?? "" }]] : []);
+    window.forkwise.readResearch = async query => query.type === "body" ? structuredClone(stored) : read(query);
+    const page = editorPage(Buffer.from(stored.state, "base64"), stored.blocks);
+    assert.deepEqual(page.blocks.at(-1).rows, [[{ text: cell?.get("text") ?? "" }]]);
+    queue.type("a", "body", Buffer.from(page.bytes).toString("base64"), []);
+    assert.ok(await queue.drain());
+    assert.equal(writes.length, 0);
+    assert.equal(journal.size, 0);
+    assert.equal(state(), stored.state);
+  }
+});
+
+for (const nested of [true, false]) {
+  test((nested ? "旧嵌套" : "新平铺") + "表格打开和编辑后改回原文不提交，格式变化基于原时钟提交并可对比冲突", async t => {
+    const { queue, scene, writes, journal, states } = fixture(t);
+    const { card, input, state } = tablePage(t, nested);
+    const stored = { version: "v1", digest: "a".repeat(64), state: state(), blocks: input().blocks };
+    const bytes = Buffer.from(stored.state, "base64");
+    const page = editorPage(bytes, stored.blocks);
+    assert.equal(bytes.toString("base64"), stored.state);
+    assert.equal(page.bytes === bytes, !nested);
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    Y.applyUpdate(doc, page.bytes);
+    const table = doc.getMap("blocks").get("t");
+    assert.equal(table.has("prop:rows"), false);
+    assert.equal(table.get("prop:rows.r.rowId"), "r");
+    assert.equal(table.get("prop:columns.c.columnId"), "c");
+    assert.equal(table.get("prop:columns.c.width"), 180);
+    const text = table.get("prop:cells.r:c.text");
+    assert.deepEqual(text.toDelta(), [{ insert: "甲", attributes: { bold: true } }]);
+    const read = window.forkwise.readResearch;
+    window.forkwise.readResearch = async query => query.type === "body" ? structuredClone(stored) : read(query);
+    window.forkwise.applyCommand = async request => {
+      writes.push(request);
+      return { projectId: "p", commandId: request.commandId, revision: ++scene.project.revision, versions: { body: "v2" } };
+    };
+    scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: "v1" };
+    const edit = () => queue.type("a", "body", Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"), []);
+    edit();
+    assert.ok(await queue.drain());
+    text.insert(1, "临时");
+    text.delete(1, 2);
+    edit();
+    assert.ok(await queue.drain());
+    assert.equal(writes.length, 0);
+    assert.equal(journal.size, 0);
+    text.format(0, 1, { bold: null, italic: true });
+    edit();
+    assert.ok(await queue.drain());
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].previous, stored.digest);
+    const written = pageUpdate(card, { state: bytes, digest: stored.digest }, JSON.parse(JSON.stringify(writes[0])));
+    assert.deepEqual(written.blocks.at(-1).native.props["cells.r:c.text"].delta, [{ insert: "甲", attributes: { italic: true } }]);
+    assert.equal(stored.state, state());
+    stored.version = "other";
+    text.insert(1, "乙");
+    edit();
+    assert.equal(await queue.drain(), false);
+    assert.equal(states.at(-1).status, "conflict");
+    assert.match(states.at(-1).draft, /甲乙/);
+    assert.match(states.at(-1).original, /甲/);
+    assert.equal(writes.length, 1);
+  });
+}
 
 test("恢复对比保留同文异格式、表格内容和无图注图片身份", t => {
   const { queue } = fixture(t);

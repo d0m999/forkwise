@@ -1,3 +1,4 @@
+import { generateNKeysBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import type { Block } from "../../backend/src/mapping/contracts";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
@@ -55,6 +56,102 @@ export function plain(value: unknown): unknown {
   return value;
 }
 
+// 旧投影的字段、次序和空值处理参与不可变历史哈希。只在显示时转换，不追改旧版本。
+function nestedTable(block: NativeBlock) {
+  if (!["rows", "columns", "cells"].some(group => block.has("prop:" + group))) return;
+  requireNative(![...block.keys()].some(key => /^prop:(rows|columns|cells)\./.test(key)));
+  const cells = block.get("prop:cells");
+  requireNative(cells instanceof Y.Map);
+  const ordered = (what: string) => {
+    const entries = block.get("prop:" + what);
+    requireNative(entries instanceof Y.Map);
+    return Array.from(entries.keys()).sort((a, b) =>
+      String(entries.get(a).get("order")).localeCompare(String(entries.get(b).get("order"))));
+  };
+  return { rows: ordered("rows"), columns: ordered("columns"), cells };
+}
+
+// TableBlockSchema.isFlatData 将每个叶子存成 prop:rows.<id>.order 等独立键。
+function flatTableRows(block: NativeBlock) {
+  const rows = new Map<string, string>(), columns = new Map<string, string>();
+  const cells = new Map<string, Y.Text>();
+  for (const [key, value] of block) {
+    if (!key.startsWith("prop:")) continue;
+    requireNative(!(value instanceof Y.Map));
+    const parts = key.slice(5).split(".");
+    const [group, id, field] = parts;
+    if (group === "rows" || group === "columns") {
+      requireNative(parts.length === 3 && id && !id.includes(":") && field);
+      const prefix = "prop:" + group + "." + id + ".";
+      const identity = group === "rows" ? "rowId" : "columnId";
+      const order = block.get(prefix + "order");
+      requireNative(block.get(prefix + identity) === id && typeof order === "string" && order);
+      if (field === "backgroundColor") requireNative(value === undefined || typeof value === "string");
+      else if (group === "columns" && field === "width") requireNative(value === undefined || Number.isFinite(value));
+      else requireNative(field === identity || field === "order");
+      (group === "rows" ? rows : columns).set(id, order);
+    } else if (group === "cells") {
+      requireNative(parts.length === 3 && id && field === "text" && value instanceof Y.Text);
+      cells.set(id, value);
+    }
+  }
+  requireNative(rows.size && columns.size);
+  for (const key of cells.keys()) {
+    const [row, column, extra] = key.split(":");
+    requireNative(row && column && extra === undefined && rows.has(row) && columns.has(column));
+  }
+  const ordered = (axis: Map<string, string>) => [...axis].sort(([, a], [, b]) => a === b ? 0 : a > b ? 1 : -1);
+  const cols = ordered(columns);
+  return ordered(rows).map(([row]) => cols.map(([col]) => ({ text: cells.get(row + ":" + col)?.toString() ?? "" })));
+}
+
+export function editorPage(bytes: Uint8Array, blocks?: Block[]) {
+  if (blocks && !blocks.some(b => b.type === "table" && Object.hasOwn((b.native as { props: object }).props, "rows"))) {
+    return { bytes, blocks };
+  }
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, bytes);
+    let changed = false;
+    for (const block of tree(doc).blocks.values()) {
+      if (block.get("sys:flavour") !== "affine:table") continue;
+      const table = nestedTable(block);
+      if (!table) continue;
+      const { rows, columns, cells } = table;
+      // 旧表可能缺轴。先找回仍有内容的格子，只给完全空的轴补一个可编辑位置。
+      for (const key of cells.keys()) {
+        const [row, column, extra] = key.split(":");
+        requireNative(row && column && extra === undefined);
+        if (!rows.includes(row)) rows.push(row);
+        if (!columns.includes(column)) columns.push(column);
+      }
+      for (const [group, axis, identity] of [["rows", rows, "rowId"], ["columns", columns, "columnId"]] as const) {
+        if (!axis.length) axis.push("empty");
+        const entries = block.get("prop:" + group) as Y.Map<NativeBlock>;
+        // 旧键允许缺失、重复，且 localeCompare 与上游顺序不同。按旧显示顺序确定性重排。
+        const keys = generateNKeysBetween(null, null, axis.length);
+        axis.forEach((id, i) => {
+          const prefix = "prop:" + group + "." + id + ".";
+          block.set(prefix + identity, id);
+          block.set(prefix + "order", keys[i]);
+          for (const [field, value] of entries.get(id) ?? []) {
+            if (field !== identity && field !== "order") block.set(prefix + field, value);
+          }
+        });
+        block.delete("prop:" + group);
+      }
+      for (const row of rows) for (const column of columns) {
+        const id = row + ":" + column;
+        const text = cells.get(id)?.get("text");
+        block.set("prop:cells." + id + ".text", text instanceof Y.Text ? text.clone() : new Y.Text(text?.toString() ?? ""));
+      }
+      block.delete("prop:cells");
+      changed = true;
+    }
+    return { bytes: changed ? Y.encodeStateAsUpdate(doc) : bytes, blocks: projectBody(doc) };
+  } finally { doc.destroy(); }
+}
+
 export function projectBody(doc: Y.Doc) {
   const { blocks, root, note, surface } = tree(doc);
   requireNative(note && note.get("sys:flavour") === "affine:note" && children(root).length === 2 &&
@@ -68,8 +165,13 @@ export function projectBody(doc: Y.Doc) {
       visited.add(block);
       const flavour = block.get("sys:flavour");
       requireNative(typeof flavour === "string" && /^affine:(paragraph|list|code|divider|table|image)$/.test(flavour));
-      const props = Object.fromEntries([...block].filter(([key]) => key.startsWith("prop:"))
-        .map(([key, value]) => [key.slice(5), plain(value)]));
+      const nested = flavour === "affine:table" ? nestedTable(block) : undefined;
+      let entries = [...block].filter(([key]) => key.startsWith("prop:"));
+      if (flavour === "affine:table" && !nested) {
+        // 可选样式清空后为 undefined，JSON 命令也会略去这个键。固定键序便于比较同一内容。
+        entries = entries.filter(([, value]) => value !== undefined).sort(([a], [b]) => a === b ? 0 : a > b ? 1 : -1);
+      }
+      const props = Object.fromEntries(entries.map(([key, value]) => [key.slice(5), plain(value)]));
       const text = block.get("prop:text");
       const type = flavour === "affine:paragraph" ? (props.type === "text" ? "text" : String(props.type))
         : flavour === "affine:list" ? "listItem" : flavour.slice(7);
@@ -85,16 +187,8 @@ export function projectBody(doc: Y.Doc) {
         mapped.caption = props.caption;
       }
       if (flavour === "affine:table") {
-        const cells = block.get("prop:cells");
-        requireNative(cells instanceof Y.Map);
-        const ordered = (what: string) => {
-          const entries = block.get("prop:" + what);
-          requireNative(entries instanceof Y.Map);
-          return Array.from(entries.keys()).sort((a, b) =>
-            String(entries.get(a).get("order")).localeCompare(String(entries.get(b).get("order"))));
-        };
-        const cols = ordered("columns");
-        mapped.rows = ordered("rows").map(row => cols.map(col => ({ text: cells.get(row + ":" + col)?.get("text")?.toString() ?? "" })));
+        mapped.rows = nested ? nested.rows.map(row => nested.columns.map(col =>
+          ({ text: nested.cells.get(row + ":" + col)?.get("text")?.toString() ?? "" }))) : flatTableRows(block);
       }
       result.push(mapped);
       walk(block, id);

@@ -10,7 +10,7 @@ import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view"
 import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, UIEventState, UIEventStateContext } from "@blocksuite/std";
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
-import { Text, type Store } from "@blocksuite/store";
+import { Text, type ExtensionType, type Store } from "@blocksuite/store";
 import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
@@ -20,15 +20,16 @@ import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/b
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
 import { isSingleMindMapNode } from "@blocksuite/affine-gfx-mindmap";
 import { PanTool } from "@blocksuite/affine-gfx-pointer";
-import { FeatureFlagService } from "@blocksuite/affine-shared/services";
+import { FeatureFlagService, ThemeExtensionIdentifier } from "@blocksuite/affine-shared/services";
 import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
-import { cardExcerpt, decodeBytes, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
+import { cardExcerpt, decodeBytes, editorPage, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
 import { followerVersions, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import type { SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
+import { editorScheme } from "./preferences";
 import { WorkspaceImpl } from "../.upstream/affine/packages/frontend/core/src/modules/workspace/impls/workspace";
 
 customElements.define("page-editor", PageEditor);
@@ -39,6 +40,13 @@ const views = new ViewExtensionManager(getInternalViewExtensions().filter(
 ));
 
 const english = () => document.documentElement.lang === "en";
+// data-theme 是见岔的配色名。BlockSuite 的工具栏和画布分别读取应用、画布明暗信号。
+const editorTheme: ExtensionType = {
+  setup: di => di.addImpl(ThemeExtensionIdentifier, {
+    getAppTheme: () => editorScheme,
+    getEdgelessTheme: () => editorScheme,
+  }),
+};
 views.configure(ParagraphViewExtension, { getPlaceholder: () => english() ? "Start writing…" : "在这里写正文…" });
 interface CardView { title: string; excerpt: string }
 interface Pan { id: number; x: number; y: number }
@@ -206,7 +214,7 @@ export class Editors {
         }
       };
     }
-    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer,
+    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer, editorTheme,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
@@ -697,13 +705,14 @@ export class Editors {
       const draft = this.queue.protectedBody(id);
       const local = draft && draft !== settled ? draft : undefined;
       if (local) for (const image of local.uploads) this.uploads.set(image.id, image);
-      Y.applyUpdate(store.spaceDoc, decodeBytes(local?.state ?? body.state), remote);
+      const page = editorPage(decodeBytes(local?.state ?? body.state), local ? undefined : body.blocks);
+      Y.applyUpdate(store.spaceDoc, page.bytes, remote);
       store.load();
       this.routeHistory(store);
       this.stores.set(card.body.id, store);
       // 本地稿仍基于原版本。外部已提交新版时，选择保留它必须重新挂载真实正文。
       this.versions.set(card.body.id, local?.expected ?? body.version);
-      this.views.get(card.body.id)!.excerpt = cardExcerpt(local ? projectBody(store.spaceDoc) : body.blocks);
+      this.views.get(card.body.id)!.excerpt = cardExcerpt(page.blocks);
       this.redraw();
       store.spaceDoc.on("update", this.onBody);
     }
@@ -715,7 +724,7 @@ export class Editors {
     this.page = store;
     const page = document.createElement("page-editor");
     page.doc = store;
-    page.specs = views.get("page");
+    page.specs = [...views.get("page"), editorTheme];
     this.paper.replaceChildren(page);
     this.paper.scrollTop = 0;
     await page.updateComplete;
