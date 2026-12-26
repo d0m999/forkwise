@@ -46,6 +46,7 @@ export function Navigation(props: NavigationProps) {
   };
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
   const search = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string>();
@@ -60,8 +61,9 @@ export function Navigation(props: NavigationProps) {
   const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
   const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
   const close = (restore: boolean) => {
+    returnFocus.current = restore && panel ? (panel === "project" ? project : brand).current : null;
     setPanel(null);
-    if (restore) requestAnimationFrame(() => (panel === "project" ? project : brand).current?.focus());
+    if (restore && !panel) requestAnimationFrame(() => brand.current?.focus());
   };
   const choose = async (id: string) => {
     if (id !== active?.id && !await props.select(id)) return;
@@ -80,7 +82,14 @@ export function Navigation(props: NavigationProps) {
       (document.querySelector<HTMLButtonElement>("#project-menu button:enabled") ?? project.current)?.focus();
     }
   };
-  useLayoutEffect(focusPanel, [panel, mobile]);
+  // 面板卸载并解除背景 inert 后，在画布收到下一次指针进入前归还焦点。
+  useLayoutEffect(() => {
+    if (panel) focusPanel();
+    else if (returnFocus.current) {
+      returnFocus.current.focus();
+      returnFocus.current = null;
+    }
+  }, [panel, mobile]);
   useLayoutEffect(() => {
     // 页签和更多按钮可能随窗口宽度隐藏或卸载。仅在原焦点失效时回退，保留已转入的编辑器或弹窗焦点。
     const button = projectFocus.current;

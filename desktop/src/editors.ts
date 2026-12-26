@@ -208,9 +208,9 @@ export class Editors {
     const options = { capture: true, signal: this.abort.signal };
     canvas.addEventListener("pointerdown", this.pointerDown, options);
     canvas.addEventListener("pointermove", this.pointerMove, options);
-    // 欢迎页改变尺寸时也会触发 pointerenter，激活只读画布会让协作光标取回按钮焦点。
+    // 窗口改宽或关掉面板也会触发 pointerenter，不能让悬停的画布接管外部控件的焦点。
     canvas.addEventListener("pointerenter", event => {
-      if (!this.scene && event.target === this.editor.host && this.keepControlOnHover(event)) event.stopPropagation();
+      if (event.target === this.editor.host && this.keepControlOnHover(event)) event.stopPropagation();
     }, options);
     window.addEventListener("pointerup", this.pointerUp, options);
     window.addEventListener("pointercancel", this.pointerUp, options);
@@ -234,7 +234,7 @@ export class Editors {
       const page = this.paper.querySelector("page-editor");
       if (page) page.std.event.active = false;
     };
-    for (const type of ["keydown", "keypress", "keyup", "copy", "cut", "paste"]) {
+    for (const type of ["focusin", "keydown", "keypress", "keyup", "copy", "cut", "paste"]) {
       document.addEventListener(type, keepControlFocus, options);
     }
     canvas.addEventListener("wheel", event => {
@@ -402,10 +402,11 @@ export class Editors {
     port.setCenter(port.centerX - dx / port.zoom, port.centerY - dy / port.zoom);
   }
   private keepControlOnHover(event: PointerEvent) {
-    return !event.buttons && !this.held && !this.gfx.selection.selectedSet.size && externalControl(document.activeElement);
+    return (!this.scene || this.gfx.tool.currentToolName$.value === "default") &&
+      !event.buttons && !this.held && !this.gfx.selection.selectedSet.size && externalControl(document.activeElement);
   }
   private pointerMove = (event: PointerEvent) => {
-    if ((!this.scene || this.gfx.tool.currentToolName$.value === "default") && this.keepControlOnHover(event)) {
+    if (this.keepControlOnHover(event)) {
       event.stopPropagation();
       return;
     }

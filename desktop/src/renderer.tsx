@@ -42,6 +42,7 @@ function Workbench() {
   const canvas = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
+  const feedbackFocus = useRef<HTMLButtonElement | null>(null);
   const host = useRef<Editors | undefined>(undefined);
   const queue = useRef<SaveQueue | undefined>(undefined);
   // 空闲状态也换一个标识，避免一次完整切换前发出的旧目录在切换失败后重新显示失权研究。
@@ -502,6 +503,17 @@ function Workbench() {
   useLayoutEffect(() => {
     if (denied) document.getElementById("brand")?.focus();
   }, [denied]);
+  // 查回、重开或关闭提示时，原按钮可能先被禁用或卸载。只在焦点没有转到别处时交还导航。
+  useLayoutEffect(() => {
+    const button = feedbackFocus.current;
+    if (!button) return;
+    const lost = !button.isConnected || button.disabled;
+    if (!lost && document.activeElement === button) return;
+    feedbackFocus.current = null;
+    if (lost && (document.activeElement === button || document.activeElement === document.body)) {
+      document.getElementById("brand")?.focus();
+    }
+  });
   // 等隐藏的视口真正显示再从头阅读。顶栏切换、重复选中和保存不重置阅读位置。
   useLayoutEffect(() => {
     if (writing && paper.current) paper.current.scrollTop = 0;
@@ -778,7 +790,9 @@ function Workbench() {
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
     {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted) &&
-      <div className="island feedback" role="alert">
+      <div className="island feedback" role="alert" onFocusCapture={event => {
+        if (event.target instanceof HTMLButtonElement) feedbackFocus.current = event.target;
+      }}>
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
           <button disabled={loadingImage || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
