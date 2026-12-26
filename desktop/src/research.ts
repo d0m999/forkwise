@@ -61,10 +61,11 @@ function drawing(id: string, native: Record<string, unknown>, order: number, pre
   requireNative(Array.isArray(coords) && coords.length === 4 && coords.every(Number.isFinite));
   const [x, y, width, height] = coords;
   requireNative(width > 0 && height > 0 && (!previous || previous.native.type === native.type));
-  if (native.type === "brush") requireNative(Array.isArray(native.points) && native.points.length &&
+  const stroke = native.type === "brush" || native.type === "highlighter";
+  if (stroke) requireNative(Array.isArray(native.points) && native.points.length &&
     native.points.every(p => Array.isArray(p) && p.length >= 2 && p.every(Number.isFinite)));
   const item = { id, createdOrder: previous?.item.createdOrder ?? order, versionId: randomUUID(), pose: { x, y, width, height } };
-  return { ...previous, id, kind: native.type === "brush" ? "stroke" : "shape", versionId: randomUUID(), item, native };
+  return { ...previous, id, kind: stroke ? "stroke" : "shape", versionId: randomUUID(), item, native };
 }
 
 export function research(db: Database.Database, store: ReturnType<typeof records>, activation: string, active: () => boolean) {

@@ -427,22 +427,78 @@ test("锁内再次核实独立随动表，第二条原生插入失败时整笔�
   assert.equal(f.body().blocks[0].text, "后续成功");
 });
 
-test("原生绘图在写锁内撤权后可用原号重试，切换同序号画布不串写", async t => {
-  const f = fixture(t);
-  await f.create();
-  const first = f.read();
-  const value = { id: "drawing", type: "shape", index: "a1", xywh: "[1,2,80,55]" };
-  const update = execFileSync(process.execPath, ["--input-type=module", "-e", `
+function drawingUpdate(state, value, unset = []) {
+  return execFileSync(process.execPath, ["--input-type=module", "-e", `
     import * as Y from "yjs";
     import { readFileSync } from "node:fs";
-    const { state, value } = JSON.parse(readFileSync(0, "utf8"));
+    const { state, value, unset } = JSON.parse(readFileSync(0, "utf8"));
+    for (const key of unset) value[key] = undefined;
     const doc = new Y.Doc();
     Y.applyUpdate(doc, Buffer.from(state, "base64"));
     const vector = Y.encodeStateVector(doc);
     const surface = [...doc.getMap("blocks").values()].find(b => b.get("sys:flavour") === "affine:surface");
     surface.get("prop:elements").get("value").set(value.id, new Y.Map(Object.entries(value)));
     process.stdout.write(Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64"));
-  `], { input: JSON.stringify({ state: first.canvas.state, value }), encoding: "utf8" });
+  `], { input: JSON.stringify({ state, value, unset }), encoding: "utf8" });
+}
+
+test("图形仅省略原生未设的三个文字属性，已设的值必须与画布一致", async t => {
+  const f = fixture(t);
+  await f.create();
+  const first = f.read();
+  const value = { id: "rect", type: "shape", index: "a1", xywh: "[1,2,80,55]" };
+  const keys = ["text", "textHorizontalAlign", "textVerticalAlign"];
+  const draw = (update, expected) => f.command("canvas.draw", {
+    previous: first.canvas.digest, update, drawings: [{ id: value.id, value: expected }],
+  });
+  for (const fields of [{ text: "标题" }, { textHorizontalAlign: "left" }, { textVerticalAlign: "top" }, { text: null }]) {
+    const mismatched = draw(drawingUpdate(first.canvas.state, { ...value, ...fields }), value);
+    await assert.rejects(f.run(mismatched), /NATIVE_MISMATCH/);
+    assert.equal(f.store.readReceipt("first", mismatched.commandId), undefined);
+  }
+  await assert.rejects(f.run(draw(drawingUpdate(first.canvas.state, value, ["strokeColor"]), value)), /NATIVE_MISMATCH/);
+  assert.deepEqual(f.read(), first);
+  await f.run(draw(drawingUpdate(first.canvas.state, value, keys), value));
+  assert.deepEqual(f.read().drawings[0].native, value);
+  f.reopen();
+  assert.deepEqual(f.read().drawings[0].native, value);
+});
+
+test("荧光笔按笔迹保存、撤销、重做和重开，拒绝不完整或非数值的点", async t => {
+  const f = fixture(t);
+  await f.create();
+  const first = f.read();
+  const draw = points => {
+    const value = { id: "mark", type: "highlighter", index: "a1", xywh: "[1,2,80,55]", points };
+    return f.command("canvas.draw", { previous: first.canvas.digest,
+      update: drawingUpdate(first.canvas.state, value), drawings: [{ id: value.id, value }] });
+  };
+  for (const points of [[], [[1]], [[1, 2], [3, "4"]]]) {
+    const invalid = draw(points);
+    await assert.rejects(f.run(invalid), /NATIVE_MISMATCH/);
+    assert.equal(f.store.readReceipt("first", invalid.commandId), undefined);
+    assert.deepEqual(f.read(), first);
+  }
+  const valid = draw([[1, 2], [80, 55]]);
+  await f.run(valid);
+  const [stroke] = f.read().drawings;
+  assert.equal(stroke.kind, "stroke");
+  assert.deepEqual(stroke.native, valid.drawings[0].value);
+  await f.history("undo");
+  assert.deepEqual(f.read().drawings, []);
+  await f.history("redo");
+  f.reopen();
+  const [restored] = f.read().drawings;
+  assert.equal(restored.kind, "stroke");
+  assert.deepEqual(restored.native, stroke.native);
+});
+
+test("原生绘图在写锁内撤权后可用原号重试，切换同序号画布不串写", async t => {
+  const f = fixture(t);
+  await f.create();
+  const first = f.read();
+  const value = { id: "drawing", type: "shape", index: "a1", xywh: "[1,2,80,55]" };
+  const update = drawingUpdate(first.canvas.state, value);
   const draw = f.command("canvas.draw", { previous: first.canvas.digest, update, drawings: [{ id: value.id, value }] });
   let checks = 0;
   await assert.rejects(f.store.execute(draw, { id: f.actor.id, validate() {

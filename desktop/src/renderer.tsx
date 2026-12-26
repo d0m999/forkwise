@@ -76,6 +76,7 @@ function Workbench() {
   const [copyIndex, setCopyIndex] = useState<number>();
   const [closed, setClosed] = useState(false);
   const [notice, setNotice] = useState("");
+  const [toolBlocked, setToolBlocked] = useState(false);
   const [creation, setCreation] = useState<CreationState>();
   const [creationFailure, setCreationFailure] = useState("");
   const newRequest = creation?.stage === "pending" ? creation.request : undefined;
@@ -122,6 +123,7 @@ function Workbench() {
     track();
     setError("");
     setNotice("");
+    setToolBlocked(false);
   }
   function revoke() {
     if (revoked.current) return;
@@ -225,7 +227,8 @@ function Workbench() {
       title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
       create: (x, y) => void create(x, y), remove: id => void remove(id),
       travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
-      restoreCanvas,
+      restoreCanvas, cancelPlacement: () => setPlacement(false),
+      unavailableTool: () => { setPlacement(false); setToolBlocked(true); },
       command: (cmd: Operation, base: Research) => {
         if (!q || q !== queue.current) return;
         void q.command(cmd, base).then(() => { if (q.paused) restoreCanvas(); });
@@ -573,6 +576,7 @@ function Workbench() {
   const begin = () => {
     host.current?.resetTool();
     setPlacement(true);
+    setToolBlocked(false);
     setSelected(null);
     setNotice("");
   };
@@ -688,6 +692,8 @@ function Workbench() {
   const retryCreation = t("先查回原请求，只有未提交时才会按原名称继续创建。",
     "Check the original request. Create with the original name only if it was not committed.");
   const creationError = creationFailure && t("创建结果尚未确认。", "Creation is unconfirmed.") + " (" + creationFailure + ")";
+  const feedback = media || error || notice || denied || closed ||
+    ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted;
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
     failed: t("保存失败", "Save failed"), conflict: t("版本冲突", "Version conflict"),
@@ -716,7 +722,7 @@ function Workbench() {
       if ((event.target as Element).closest(".paper")) for (const file of event.clipboardData.files) upload(file);
     }}>
       <div className="canvas" ref={canvas} id="project-canvas" aria-label={t("画布", "Canvas")} hidden={!showCanvas}
-        data-placement={placement} data-empty={!scene} onPointerDownCapture={() => { setPrimary("canvas"); setChatActive(false); }}/>
+        data-placement={placement} data-empty={!scene} onPointerDownCapture={() => { setPrimary("canvas"); setChatActive(false); setToolBlocked(false); }}/>
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage}
         onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
         <header>
@@ -789,17 +795,21 @@ function Workbench() {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
-    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted) &&
+    {(feedback || toolBlocked) &&
       <div className="island feedback" role="alert" onFocusCapture={event => {
         if (event.target instanceof HTMLButtonElement) feedbackFocus.current = event.target;
       }}>
+        {toolBlocked && <>
+          <span>{t("当前版本暂不支持此工具，未添加内容。请选择其他工具。", "This tool is unavailable in this version. Nothing was added. Choose another tool.")}</span>
+          <button aria-label={t("关闭工具提示", "Dismiss tool notice")} onClick={() => setToolBlocked(false)}><X /></button>
+        </>}
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
           <button disabled={loadingImage || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
-        {denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
-          : newRequest || unopened || restricted ? null : notice || saveCaption[indicator])}
+        {feedback && (denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
+          : newRequest || unopened || restricted ? null : notice || saveCaption[indicator]))}
         {restricted && <span>{t("暂时无法访问创建请求，已隐藏相关内容。", "Creation details are hidden until access is verified.")}</span>}
         {newRequest && <>
           <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>

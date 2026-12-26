@@ -1,4 +1,4 @@
-import { canvasTools } from "./canvas-tools";
+import { canvasTools, guardToolPlacement } from "./canvas-tools";
 import { ViewExtensionManager } from "@blocksuite/affine/ext-loader";
 import { getInternalViewExtensions } from "@blocksuite/affine/extensions/view";
 import { EmbedDocViewExtension } from "@blocksuite/affine-block-embed-doc/view";
@@ -18,6 +18,8 @@ import * as Y from "yjs";
 import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/edgeless-editor";
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
 import { isSingleMindMapNode } from "@blocksuite/affine-gfx-mindmap";
+import { PanTool } from "@blocksuite/affine-gfx-pointer";
+import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { cardExcerpt, decodeBytes, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
@@ -93,6 +95,8 @@ type EditHost = {
   travel(direction: Travel): void;
   command(command: Operation, base: Research): void;
   fault(error: string): void;
+  unavailableTool(): void;
+  cancelPlacement(): void;
   restoreCanvas(): void;
   placement(): boolean;
 };
@@ -136,6 +140,7 @@ export class Editors {
   private boardTimer = 0;
   private previewTimer = 0;
   private held = false;
+  private blockedPointer: number | undefined;
   private changed = false;
   private recentHit = "";
   private doubleTarget = "";
@@ -183,6 +188,14 @@ export class Editors {
     this.editor.specs = [...canvasTools(views.get("edgeless")), BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
+    // 工具预览仍需收到悬停事件。只略过会让选区绑定把外部焦点拉回画布的协作光标更新。
+    const { selection, tool } = this.gfx;
+    const setCursor = selection.setCursor.bind(selection);
+    selection.setCursor = cursor => {
+      if (this.scene && tool.currentToolName$.value !== "default" && !this.held && !tool.dragging$.value &&
+          !selection.editing && !selection.selectedSet.size && externalControl(document.activeElement)) return;
+      setCursor(cursor);
+    };
     // 上游会合并连续的尺寸变化，用首帧左上角和末帧尺寸重新算中心。
     // 在本次通知结束后按实时中心结清，只有从 0×0 恢复时才沿用隐藏前的中心。
     const viewport = this.gfx.viewport;
@@ -205,8 +218,30 @@ export class Editors {
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
       this.events.select(current ? current.id : null);
     });
+    if (this.scene) {
+      guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
+      // 显式换工具取消待放置的卡片。空格和中键只是临时平移，松开后仍可放置。
+      const stop = effect(() => {
+        const { toolType, options } = tool.currentToolOption$.value;
+        if (!toolType || toolType === DefaultTool || !this.events.placement()) return;
+        if (toolType === PanTool && (this.gfx.keyboard.spaceKey$.peek() || options?.panning)) return;
+        this.events.cancelPlacement();
+      });
+      this.abort.signal.addEventListener("abort", stop);
+    }
     const options = { capture: true, signal: this.abort.signal };
     canvas.addEventListener("pointerdown", this.pointerDown, options);
+    // 外部按钮上的按键会停用上游事件。鼠标还在画布里时，下一次移动或直接移出都没有 pointerenter。
+    const resumePreview = (event: PointerEvent) => {
+      const host = this.editor.host;
+      if (!this.scene || !host || tool.currentToolName$.value === "default" || event.buttons || this.held ||
+          tool.dragging$.value || selection.editing || selection.selectedSet.size ||
+          !(externalControl(document.activeElement) instanceof HTMLButtonElement) || toolHit(event)) return;
+      if (event.type === "pointerout" && event.relatedTarget instanceof Node && host.contains(event.relatedTarget)) return;
+      this.editor.std.event.active = true;
+    };
+    canvas.addEventListener("pointermove", resumePreview, options);
+    canvas.addEventListener("pointerout", resumePreview, options);
     canvas.addEventListener("pointermove", this.pointerMove, options);
     // 窗口改宽或关掉面板也会触发 pointerenter，不能让悬停的画布接管外部控件的焦点。
     canvas.addEventListener("pointerenter", event => {
@@ -367,7 +402,18 @@ export class Editors {
 
   private pointerDown = (event: PointerEvent) => {
     this.pressedSelection = undefined;
-    if (event.button !== 0 || toolHit(event)) return;
+    if (event.button !== 0) return;
+    const tool = this.gfx.tool.currentToolName$.value;
+    const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
+    const control = toolHit(event);
+    if (this.scene && (arrow || (!control && ["connector", "affine:note", "frame", "text"].includes(tool)))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.blockedPointer = event.pointerId;
+      this.events.unavailableTool();
+      return;
+    }
+    if (control) return;
     this.held = true;
     const hit = this.hit(event);
     this.doubleTarget = hit === this.recentHit ? hit : "";
@@ -381,12 +427,12 @@ export class Editors {
     if (model && !event.shiftKey && this.gfx.selection.selectedSet.size === 1 && this.gfx.selection.has(model.id)) {
       this.pressedSelection = model.id;
     }
-    if (this.events.placement() && blank) {
+    if (tool === "default" && this.events.placement() && blank) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
     }
-    if (blank && event.clientY < 78 && this.gfx.tool.currentToolName$.value === "default") {
+    if (blank && event.clientY < 78 && tool === "default") {
       this.pan = { id: event.pointerId, x: event.clientX, y: event.clientY };
       this.canvas.setPointerCapture(event.pointerId);
       event.preventDefault();
@@ -420,6 +466,12 @@ export class Editors {
     event.stopImmediatePropagation();
   };
   private pointerUp = (event: PointerEvent) => {
+    if (this.blockedPointer === event.pointerId) {
+      // 上游在 pointerup 合成 click，不能把这次抬手配到上一次按下。
+      this.blockedPointer = undefined;
+      event.stopImmediatePropagation();
+      return;
+    }
     const pan = this.pan;
     if (pan && pan.id !== event.pointerId) return;
     if (pan && event.type === "pointerup" && event.button === 0) this.panTo(pan, event);
@@ -431,9 +483,15 @@ export class Editors {
   private click = (event: MouseEvent) => {
     const pressed = this.pressedSelection;
     this.pressedSelection = undefined;
-    if (this.discardClick || toolHit(event)) return;
+    if (this.scene && event.composedPath().some(e => e instanceof Element && e.matches('[data-testid="draw-connector"]'))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.events.unavailableTool();
+      return;
+    }
+    if (this.discardClick || toolHit(event) || this.gfx.tool.currentToolName$.value !== "default") return;
     const placement = this.events.placement();
-    if (!placement && (!pressed || event.detail !== 1 || event.shiftKey || this.gfx.tool.currentToolName$.value !== "default")) return;
+    if (!placement && (!pressed || event.detail !== 1 || event.shiftKey)) return;
     const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
     const model = this.gfx.getElementByPoint(x, y);
     if (!placement) {
@@ -448,6 +506,14 @@ export class Editors {
     this.events.create(x, y);
   };
   private doubleClick = (event: MouseEvent) => {
+    if (this.scene && !this.discardClick && !this.events.placement() && !toolHit(event) &&
+        this.gfx.tool.currentToolName$.value === "default") {
+      const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
+      if (!this.gfx.getElementByPoint(x, y)) {
+        this.events.unavailableTool();
+        return;
+      }
+    }
     const hit = this.hit(event);
     if (!hit || hit !== this.doubleTarget || this.discardClick) return;
     event.preventDefault();

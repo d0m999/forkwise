@@ -1,3 +1,7 @@
+import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
+import { DefaultTool } from "@blocksuite/affine-block-surface";
+import type { GfxController } from "@blocksuite/std/gfx";
+import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
@@ -33,7 +37,30 @@ const toolbar = ToolbarModuleExtension({
 });
 
 export function canvasTools(extensions: ExtensionType[]) {
-  return extensions.filter(ext => ext !== EraserTool && !EdgelessElementToolbarExtension.includes(ext))
+  return extensions.filter(ext => ext !== EraserTool && ext !== DblClickAddEdgelessText && !EdgelessElementToolbarExtension.includes(ext))
     .map(ext => ext === penSeniorTool ? pen : ext)
     .concat(toolbar);
+}
+
+// 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
+export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
+  const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
+  frames.createFrameOnViewportCenter = unavailable;
+  frames.createFrameOnElements = () => { unavailable(); return undefined; };
+
+  const cancelDrop = () => {
+    const basket = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
+    const menu = basket?.shadowRoot?.querySelector("edgeless-mindmap-menu");
+    for (const drag of [basket?.draggableController, menu?.draggableController]) {
+      const data = drag?.states.draggingElement?.data;
+      if (!drag || !data || !drag.info.validMoved || !drag.states.dragOut || drag.states.cancelled) continue;
+      const kind = "name" in data ? data.name : data.type;
+      if (kind !== "mindmap" && kind !== "text" && kind !== "import") continue;
+      drag.cancel();
+      if (gfx.tool.currentToolName$.value === "empty") gfx.tool.setTool(DefaultTool);
+      unavailable();
+    }
+  };
+  window.addEventListener("mouseup", cancelDrop, { capture: true, signal });
+  window.addEventListener("touchend", cancelDrop, { capture: true, signal });
 }

@@ -121,7 +121,14 @@ export function cardExcerpt(blocks: Block[]) {
 
 export function projectDrawing(id: string, shape: NativeBlock) {
   const data = plain(shape) as Record<string, unknown>;
-  requireNative(shape instanceof Y.Map && data.id === id && (data.type === "shape" || data.type === "brush"));
+  requireNative(shape instanceof Y.Map && data.id === id &&
+    (data.type === "shape" || data.type === "brush" || data.type === "highlighter"));
+  // 新图形的这三个可选属性在原生图中可能为 undefined，命令经过 JSON 时会省略它们。
+  if (data.type === "shape") {
+    for (const key of ["text", "textHorizontalAlign", "textVerticalAlign"]) {
+      if (data[key] === undefined) delete data[key];
+    }
+  }
   return data;
 }
 
