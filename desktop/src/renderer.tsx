@@ -4,7 +4,7 @@ import { FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-re
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { followerVersions, type Command, type Directory, type Operation, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState } from "./save-queue";
-import { Recovery, pendingSlot, type ImageImport, type Pending } from "./recovery";
+import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { CardControls } from "./card-controls";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
@@ -14,6 +14,7 @@ import "@toeverything/theme/style.css";
 import "./renderer.css";
 
 declare global { interface Window { forkwise: DesktopBridge } }
+type Creation = Extract<Command, { type: "project.create" }>;
 const blank: SaveState = { status: "saved", error: "" };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,#project-menu");
 
@@ -55,7 +56,9 @@ function Workbench() {
   const [copyIndex, setCopyIndex] = useState<number>();
   const [closed, setClosed] = useState(false);
   const [notice, setNotice] = useState("");
-  const [newRequest, setNewRequest] = useState<Pending>();
+  const [newRequest, setNewRequest] = useState<Creation>();
+  const [creationFailure, setCreationFailure] = useState("");
+  const [unopened, setUnopened] = useState<Creation>();
   const split = together && width >= 960;
   const chatVisible = chat && (width >= 800 || chatActive);
   const mainVisible = !chatVisible || width >= 800;
@@ -88,6 +91,8 @@ function Workbench() {
     setMedia(undefined);
     setLoadingImage(false);
     setNewRequest(undefined);
+    setCreationFailure("");
+    setUnopened(undefined);
     setError("");
     setNotice("");
   }
@@ -252,7 +257,8 @@ function Workbench() {
       if (id && !dir.projects.some(p => p.id === id)) throw new Error("ACCESS_CHANGED");
       const data = id ? await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }) : undefined;
       const journal = new Recovery(dir.activation, "_workspace");
-      const pending = (await journal.entries()).pending[0];
+      const pending = (await journal.entries()).pending[0]?.request;
+      if (pending && pending.type !== "project.create") throw new Error("INVALID_PENDING");
       if (revoked.current) return false;
       await activate(dir, data);
       if (revoked.current) return false;
@@ -261,9 +267,17 @@ function Workbench() {
       return true;
     } catch (failure) {
       if (errorCode(failure) === "DENIED") revoke();
-      else setError(switchFailed);
+      else setError(host.current ? switchFailed :
+        t("读取研究列表失败，正在重试。", "Could not load the research list. Retrying…"));
       return false;
     } finally { switching.current = false; setBusy(false); }
+  }
+
+  async function openCreated(request: Creation) {
+    if (!await load(request.projectId) && !revoked.current) {
+      setError("");
+      setUnopened(request);
+    }
   }
 
   async function change(name: string, rename: boolean) {
@@ -278,25 +292,35 @@ function Workbench() {
         return !q.paused;
       }
       creating.current = true;
-      const journal = new Recovery(directory.activation, "_workspace");
-      const request: Command = newRequest?.request ?? { type: "project.create", commandId: crypto.randomUUID(),
+      setCreationFailure("");
+      const request: Creation = newRequest ?? { type: "project.create", commandId: crypto.randomUUID(),
         projectId: crypto.randomUUID(), activation: directory.activation, name };
-      const pending = { request };
-      await journal.put(pendingSlot(request), pending);
+      const journal = new Recovery(request.activation, "_workspace");
+      if (!newRequest) await journal.put(pendingSlot(request), { request });
       if (revoked.current) return false;
       unconfirmed.current = true;
-      setNewRequest(pending);
-      const prior = newRequest && await window.forkwise.readResearch({ type: "receipt", request,
-        projectId: request.projectId, activation: request.activation });
-      const receipt = prior || await window.forkwise.applyCommand(request);
+      setNewRequest(request);
+      const prior = newRequest ? await window.forkwise.readResearch({ type: "receipt", request,
+        projectId: request.projectId, activation: request.activation }) : null;
+      const receipt = prior === null ? await window.forkwise.applyCommand(request) : prior;
       if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
       await journal.remove(pendingSlot(request));
       if (revoked.current) return false;
       unconfirmed.current = false;
       setNewRequest(undefined);
       creating.current = false;
-      return await load(request.projectId);
-    } catch (failure) { if (!revoked.current) fault(errorCode(failure)); return false; }
+      // 创建已确认。后续打开失败只能按这个 ID 重读，不能让表单再次创建。
+      await openCreated(request);
+      return true;
+    } catch (failure) {
+      const code = errorCode(failure);
+      if (!revoked.current) {
+        if (!rename && unconfirmed.current && code !== "DENIED") {
+          setCreationFailure(code);
+        } else fault(code);
+      }
+      return false;
+    }
     finally { creating.current = false; setBusy(false); }
   }
 
@@ -499,6 +523,15 @@ function Workbench() {
   const titleLocked = !!current && !!queue.current?.recovering(current.id, "title");
   const bodyLocked = !!written && !!queue.current?.recovering(written.id, "body");
   const isEditing = !!current && !titleLocked && title?.id === current.id;
+  let waiting: string | undefined;
+  if (denied) waiting = lost;
+  else if (!directory) waiting = status === "ready" ? t("正在读取研究列表…", "Loading research list…") : message[status];
+  else if (queue.current?.paused || media) {
+    waiting = t("请先处理当前研究中未保存的操作。", "Resolve unsaved changes in the current research first.");
+  }
+  const retryCreation = t("先查回原请求，只有未提交时才会按原名称继续创建。",
+    "Check the original request. Create with the original name only if it was not committed.");
+  const creationError = creationFailure && t("创建结果尚未确认。", "Creation is unconfirmed.") + " (" + creationFailure + ")";
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
     failed: t("保存失败", "Save failed"), conflict: t("版本冲突", "Version conflict"),
@@ -508,7 +541,8 @@ function Workbench() {
   return <>
     <Navigation key={String(denied)} projects={directory?.projects ?? []} active={scene?.project}
       prefs={prefs} width={width} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
-      chat={chatVisible} busy={busy} error={error} select={load} change={change} view={onView}
+      chat={chatVisible} busy={busy || !directory} error={error} select={load} change={change} view={onView}
+      waiting={waiting} pendingName={newRequest?.name} retryCreation={retryCreation} creationError={creationError}
       toggleChat={() => { setChat(!chatVisible); setChatActive(!chatVisible); }}
       search={() => setLookup("search")} />
     <div className="panes" data-split={split} onDragOverCapture={event => {
@@ -598,16 +632,23 @@ function Workbench() {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
-    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest) &&
+    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest || unopened) &&
       <div className="island feedback" role="alert">
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
           <button disabled={loadingImage || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
-        {denied ? lost : error || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
-          : newRequest ? t("创建研究结果待确认", "Research creation needs confirmation") : notice || saveCaption[indicator])}
-        {newRequest && <button onClick={() => void change("", false)}>{t("查回原请求", "Check original request")}</button>}
+        {denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
+          : newRequest || unopened ? null : notice || saveCaption[indicator])}
+        {newRequest && <>
+          <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
+          <button disabled={busy || !!waiting} onClick={() => void change(newRequest.name, false)}>{t("查回原请求", "Check original request")}</button>
+        </>}
+        {unopened && <>
+          <span>{t("研究已创建，但打开失败。", "Research created, but it could not be opened.")} {unopened.name}</span>
+          <button disabled={busy} onClick={() => void openCreated(unopened)}>{t("重新打开", "Open again")}</button>
+        </>}
         {!!queue.current?.rejectedImages.length && <>
           <span>{queue.current.rejectedImages.map(u => u.name).join("、")} · {saving.error === "INVALID_SIZE" ? t("图片过大", "Image too large") : t("原件无效", "Invalid image")}</span>
           <button onClick={() => void removeRejected()}>{t("移除失败图片", "Remove failed image")}</button>
@@ -622,7 +663,8 @@ function Workbench() {
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
-        {(error || notice) && <button aria-label={t("关闭", "Close")} onClick={() => { setNotice(""); setError(""); }}><X /></button>}
+        {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
+          onClick={() => { setNotice(""); setError(""); setCreationFailure(""); }}><X /></button>}
       </div>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>
       <p>{scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>

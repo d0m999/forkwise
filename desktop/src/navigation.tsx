@@ -12,6 +12,10 @@ interface NavigationProps {
   main: "canvas" | "page" | "split" | undefined;
   chat: boolean;
   busy: boolean;
+  waiting: string | undefined;
+  pendingName: string | undefined;
+  retryCreation: string;
+  creationError: string;
   error: string;
   select(id: string): Promise<boolean>;
   change(name: string, rename: boolean): Promise<boolean>;
@@ -30,6 +34,7 @@ export function Navigation(props: NavigationProps) {
   const [panel, setPanel] = useState<"navigation" | "project" | null>(null);
   const [pinned, setPinned] = useState(false);
   const [modal, setModal] = useState<"new" | "rename" | "preferences" | null>(null);
+  const [submitted, setSubmitted] = useState<string>();
   // 点击导航操作时，焦点先离开列表再触发 click。保留最近聚焦的项目名，避免按钮在两者之间移位。
   const [focusedId, setFocusedId] = useState("");
   const focused = projects.find(p => p.id === focusedId);
@@ -37,7 +42,8 @@ export function Navigation(props: NavigationProps) {
   const project = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
-  const name = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string>();
+  const closeModal = () => { setModal(null); setDraft(undefined); };
   const mobile = width <= 520;
   const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
   const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
@@ -91,6 +97,12 @@ export function Navigation(props: NavigationProps) {
   const openNavigation = () => setPanel(panel === "navigation" ? null : "navigation");
   const create = t("新建研究", "New research");
   const rename = t("重命名研究", "Rename research");
+  const pending = modal === "new" ? props.pendingName : undefined;
+  const fixed = modal === "new" ? submitted ?? pending : undefined;
+  const name = fixed ?? draft ?? (modal === "rename" ? active?.name ?? "" : t("未命名研究", "Untitled research"));
+  const waiting = modal === "new" ? props.waiting : undefined;
+  const formError = modal === "new" ? props.creationError || error : error;
+  const busy = props.busy || submitted !== undefined || !!waiting;
   const names = { canvas: t("画布", "Canvas"), page: t("写字板", "Writing board"), split: t("并排", "Side by side") };
   const navigation = t("项目导航", "Project navigation");
   const viewCount = active && width >= 1250 ? Math.min(2, projects.length) : active ? 1 : 0;
@@ -172,23 +184,29 @@ export function Navigation(props: NavigationProps) {
       </> : <button role="menuitem" onClick={() => setModal("new")}>{create}</button>}
     </div>}
     {modal && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :
-      modal === "rename" ? rename : t("创建研究", "Create research")} close={() => setModal(null)}>
+      modal === "rename" ? rename : t("创建研究", "Create research")} close={closeModal}>
       {modal === "preferences" ? <PreferenceControls value={prefs} /> :
         <form onSubmit={event => {
           event.preventDefault();
-          const value = name.current!.value.trim();
-          if (!value || props.busy) return;
+          const value = name.trim();
+          if (!value || busy) return;
+          if (modal === "new") setSubmitted(value);
           void props.change(value, modal === "rename").then(ok => {
-            if (ok) { setModal(null); if (!pinned || mobile || panel === "project") close(true); }
+            setSubmitted(undefined);
+            if (ok) { closeModal(); if (!pinned || mobile || panel === "project") close(true); }
           });
         }}>
           <label>{t("研究名称", "Research name")}
-            <input ref={name} required maxLength={240} defaultValue={modal === "rename" ? active?.name : t("未命名研究", "Untitled research")} />
+            <input required maxLength={240} value={name} readOnly={fixed !== undefined}
+              onChange={e => setDraft(e.currentTarget.value)} />
           </label>
-          {error && <p role="alert">{error}</p>}
+          {pending && !submitted && <p role="status">{props.retryCreation}</p>}
+          {!formError && waiting && <p role="status">{waiting}</p>}
+          {formError && <p role="alert">{formError}</p>}
           <div className="actions">
-            <button type="button" onClick={() => setModal(null)}>{t("取消", "Cancel")}</button>
-            <button className="primary" disabled={props.busy}>{modal === "rename" ? t("保存", "Save") : t("创建", "Create")}</button>
+            <button type="button" onClick={closeModal}>{t("取消", "Cancel")}</button>
+            <button className="primary" disabled={busy}>{modal === "rename" ? t("保存", "Save")
+              : submitted ? t("处理中…", "Working…") : pending ? t("查回原请求", "Check original request") : t("创建", "Create")}</button>
           </div>
         </form>}
     </Modal>}
