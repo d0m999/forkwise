@@ -1,0 +1,99 @@
+import { randomBytes } from "node:crypto";
+import { clearAdmission } from "./admission-files";
+import { app } from "electron";
+import { fork, type ChildProcess } from "node:child_process";
+import { join } from "node:path";
+import type { ServiceStatus } from "./bridge";
+
+interface Session {
+  child: ChildProcess;
+  endpoint?: { port: number; token: string };
+}
+
+export class LocalService {
+  private failed: ServiceStatus = "offline";
+  private current: Session | undefined;
+
+  private closing: Promise<void> = Promise.resolve();
+
+  async start(): Promise<ServiceStatus> {
+    await this.closing;
+    if (this.current) return this.status();
+    this.failed = "offline";
+    const profile = app.getPath("userData");
+    const attempt = randomBytes(16).toString("hex");
+    const child = fork(join(__dirname, "service.cjs"), [profile, attempt], {
+      execPath: join(__dirname, "node"),
+      execArgv: [],
+      env: { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    const session: Session = { child };
+    this.current = session;
+    // 核对完整历史不使用短连接超时。只在服务监听成功后探测回环状态。
+    const disconnected = () => {
+      this.stop(session);
+    };
+    child.once("error", disconnected);
+    child.once("exit", () => {
+      try { clearAdmission(join(profile, "Workspace Admission"), attempt); }
+      catch { this.failed = "unavailable"; }
+      disconnected();
+    });
+    child.once("disconnect", disconnected);
+    child.once("message", message => {
+      if (session !== this.current) return;
+      if (message && typeof message === "object" && "error" in message && message.error === "workspace") {
+        this.failed = "unavailable";
+        this.stop(session);
+        return;
+      }
+      if (!message || typeof message !== "object" || !("port" in message) || !("token" in message)) {
+        this.stop(session);
+        return;
+      }
+      const { port, token } = message;
+      if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
+          typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
+        this.stop(session);
+        return;
+      }
+      session.endpoint = { port, token };
+    });
+    return "starting";
+  }
+
+  async status(): Promise<ServiceStatus> {
+    const session = this.current;
+    if (!session) return this.failed;
+    if (!session.endpoint) return "starting";
+    const { port, token } = session.endpoint;
+    try {
+      const response = await fetch("http://127.0.0.1:" + port + "/status", {
+        headers: { Authorization: "Bearer " + token },
+        redirect: "error",
+        signal: AbortSignal.timeout(2000),
+      });
+      if (response.status === 204 && session === this.current) return "ready";
+    } catch {
+      // 进程尚在但请求失联时也必须作废会话。
+    }
+    await this.stop(session);
+    return "offline";
+  }
+
+  stop(session = this.current) {
+    if (!session || session !== this.current) return this.closing;
+    this.current = undefined;
+    const { child } = session;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      // 正常关窗先让服务关库。已失联的服务仍可能被冻结，重试必须等待旧进程退出。
+      this.closing = new Promise<void>(resolve => {
+        const deadline = setTimeout(() => child.kill("SIGKILL"), 2000);
+        child.once("exit", () => { clearTimeout(deadline); resolve(); });
+        if (child.connected) child.disconnect();
+      });
+    }
+    return this.closing;
+  }
+}

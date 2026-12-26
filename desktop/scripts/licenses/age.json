@@ -1,0 +1,50 @@
+[
+  {
+    "name": "golang/crypto",
+    "version": "v0.55.0",
+    "source": "https://github.com/golang/crypto/blob/v0.55.0/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "FiloSottile/edwards25519",
+    "version": "v1.2.0",
+    "source": "https://github.com/FiloSottile/edwards25519/blob/v1.2.0/LICENSE",
+    "license": "age-edwards25519.txt"
+  },
+  {
+    "name": "FiloSottile/nistec",
+    "version": "v0.0.4",
+    "source": "https://github.com/FiloSottile/nistec/blob/v0.0.4/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "golang/term",
+    "version": "v0.45.0",
+    "source": "https://github.com/golang/term/blob/v0.45.0/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "golang/sys",
+    "version": "v0.47.0",
+    "source": "https://github.com/golang/sys/blob/v0.47.0/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "FiloSottile/hpke",
+    "version": "v0.4.0",
+    "source": "https://github.com/FiloSottile/hpke/blob/v0.4.0/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "golang/go",
+    "version": "go1.27.0",
+    "source": "https://github.com/golang/go/blob/go1.27.0/LICENSE",
+    "license": "age-go.txt"
+  },
+  {
+    "name": "FiloSottile/age",
+    "version": "v1.4.0",
+    "source": "https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE",
+    "license": "age.txt"
+  }
+]
