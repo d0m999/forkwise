@@ -6,7 +6,21 @@ const { pathToFileURL } = require("node:url");
 const { setTimeout: delay } = require("node:timers/promises");
 
 let focused = false;
-app.on("browser-window-focus", () => { focused = true; });
+app.on("browser-window-focus", (_, win) => {
+  focused = true;
+  win.hide();
+  console.error("观察副本获取了系统焦点");
+  app.exit(94);
+});
+app.on("browser-window-created", (_, win) => {
+  assert.equal(win.isVisible(), false);
+  win.setFocusable(false);
+  win.setOpacity(0);
+  win.setIgnoreMouseEvents(true);
+  win.setSkipTaskbar(true);
+  assert.equal(win.isFocusable(), false);
+  assert.equal(win.getOpacity(), 0);
+});
 // 在主入口注册 whenReady 之前先同步配置默认 Session，保留 Chromium 自身沙箱。
 app.whenReady().then(() => {
   session.defaultSession.enableNetworkEmulation({ offline: true });
@@ -43,7 +57,9 @@ async function inspect(window) {
   assert.equal(window.isVisible(), false);
   const menu = Menu.getApplicationMenu().items.flatMap(item => item.submenu?.items.map(entry => entry.role) ?? []);
   assert.ok(!menu.includes("reload") && !menu.includes("forcereload"));
-  assert.ok(menu.includes("cut") && menu.includes("paste") && menu.includes("undo"));
+  assert.ok(menu.includes("cut") && menu.includes("paste") && !menu.includes("undo"));
+  const undo = Menu.getApplicationMenu().getMenuItemById("research.undo");
+  assert.ok(undo && Menu.getApplicationMenu().getMenuItemById("research.redo"));
   const contents = window.webContents;
   const run = code => contents.executeJavaScript(code);
   const waitState = async state => {
@@ -56,7 +72,38 @@ async function inspect(window) {
   await waitState("ready");
   const cdp = (name, args) => contents.debugger.sendCommand(name, args);
   assert.equal(await run("navigator.onLine"), false);
+  const wait = async (value, message) => {
+    for (let n = 0; n < 100; n++) {
+      if (await run(value)) return;
+      await delay(40);
+    }
+    await capture("inspect-error");
+    console.log("未达状态", await run(`(async () => {
+      const {projects, activation}=await window.forkwise.readResearch({type:"directory"});
+      const view=document.querySelector("affine-edgeless-root");
+      if(!projects[0]) return [null,document.activeElement.tagName];
+      const scene=await window.forkwise.readResearch({type:"project",projectId:projects[0].id,activation});
+      return [document.activeElement.tagName, scene.cards.map(c=>[c.title,c.item.pose]),scene.history.undo.map(x=>x.type),
+        view?.tagName,view?.store?.spaceDoc?.getMap("blocks")?.size, document.querySelector("fw-reference-card")?.innerHTML];
+    })()`));
+    assert.fail(message + " " + await run("document.body.innerText"));
+  };
+  await wait("!!document.querySelector('.welcome .primary')", "没有空白工作台");
+  await assert.rejects(run(`window.forkwise.readResearch({ type: 'directory' }).then(dir => window.forkwise.applyCommand({
+    type: 'project.create', projectId: 'hidden', name: '隐藏窗口', activation: dir.activation, commandId: 'denied'
+  }))`), /DENIED/);
+  assert.equal(await run("window.forkwise.readResearch({type:'directory'}).then(d => d.projects.length)"), 0);
+  window.showInactive();
+  assert.equal(window.isVisible(), true);
+  assert.equal(window.getOpacity(), 0);
+  assert.equal(window.isFocusable(), false);
+  assert.equal(window.isFocused(), false);
   await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
+  console.log("隐藏写入已拒绝，观察窗口透明且无系统焦点");
+  async function key(code, windowsVirtualKeyCode) {
+    for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: code, code, windowsVirtualKeyCode });
+    await delay(160);
+  }
   async function center(selector) {
     return run(`(() => {
       const element = document.querySelector(${JSON.stringify(selector)});
@@ -93,6 +140,17 @@ async function inspect(window) {
     assert.deepEqual(content, [body, body, draft]);
   }
 
+  await click(".welcome .primary");
+  await cdp("Input.insertText", { text: "合成研究" });
+  await click("dialog .primary");
+  await wait("!!document.querySelector('.create-card')", "没能创建研究");
+  await click(".create-card");
+  await click(".canvas");
+  await wait("document.activeElement.matches('.card-title-editor')", "没能放置卡片");
+  await cdp("Input.insertText", { text: "库存何时回落？" });
+  assert.equal(await run("document.querySelector('.card-title-editor').value"), "库存何时回落？");
+  await key("Enter", 13);
+  await wait("document.querySelector('.reference-card strong')?.innerText === '库存何时回落？' && !!document.querySelector('[data-save=saved]')", "标题未提交");
   await panels(["canvas"]);
   assert.equal(await run("!!document.querySelector('affine-edgeless-root edgeless-toolbar-widget')"), true);
   const registrations = ["dv-table-view-ui", "dv-table-view-ui-virtual", "affine-data-view-calendar", "affine-add-block-widget"];
@@ -120,7 +178,12 @@ async function inspect(window) {
     await delay(180);
   };
   await backspace();
+  await wait("!document.querySelector('.reference-card') && !!document.querySelector('[data-save=saved]')", "删除卡片未提交");
+  undo.click();
+  await wait("!!document.querySelector('.reference-card') && !!document.querySelector('[data-save=saved]')", "菜单撤销删除未成功");
   assert.deepEqual(await center(card), moved);
+  await click(card);
+  console.log("成功删除研究卡片，菜单撤销已恢复原位");
   const tool = () => run("document.querySelector('affine-edgeless-root').gfx.tool.currentToolName$.value");
   async function press(key, modifiers = 0, text = "") {
     for (const type of ["keyDown", "keyUp"]) {
@@ -134,6 +197,18 @@ async function inspect(window) {
   assert.equal(await tool(), "default");
   await press("p");
   assert.equal(await tool(), "brush");
+  const project = `(async () => {
+    const {projects, activation} = await window.forkwise.readResearch({type:"directory"});
+    return window.forkwise.readResearch({type:"project",projectId:projects[0].id,activation});
+  })()`;
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, x: 270, y: 290, clickCount: 1 });
+  for (let i = 1; i <= 10; i++) {
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: 270+5*i, y: 290+3*i });
+    await delay(20);
+  }
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", x: 320, y: 320, clickCount: 1 });
+  await wait(project + ".then(s => s.drawings.length === 1 && s.drawings[0].kind === 'stroke')", "画笔未提交");
+  console.log("画笔实际笔迹已提交");
   await press("P", 8);
   assert.equal(await tool(), "highlighter");
   await press("e");
@@ -154,14 +229,72 @@ async function inspect(window) {
   await delay(180);
   assert.equal(await tool(), "default");
   console.log("画布 E 未切换工具，普通画笔和荧光笔可用");
-  await click(card, 2);
+  await click(".reference-card strong", 2);
+  await wait("document.activeElement.matches('.card-title-editor')", "双击标题未命中");
+  await key("Enter", 13);
+  await click(".card-tools button:nth-child(2)");
   await panels(["paper"]);
   assert.equal(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
   await cdp("Input.insertText", { text: body });
   await press("e", 0, "e");
   assert.equal(await run("document.querySelector('affine-paragraph').innerText.trim()"), body + "e");
   await backspace();
-  await delay(200);
+  await wait("!!document.querySelector('[data-save=saved]') && document.querySelector('.reference-card p')?.innerText.trim() === " + JSON.stringify(body), "正文未保存或卡面未更新");
+  async function pasteImage(invalid) {
+    await run(`(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 96; canvas.height = 60;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ff3355"; ctx.fillRect(0,0,96,60);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve));
+      const file = new File([${invalid === "footer" ? "blob, new Uint8Array([0])" : invalid ? '"invalid"' : "blob"}], "test.png", {type:"image/png"});
+      const data = new DataTransfer();
+      data.items.add(file);
+      document.querySelector('affine-page-root').dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    })()`);
+  }
+  const beforeImage = await run(project + ".then(s => s.project.revision)");
+  await pasteImage(true);
+  await wait("document.querySelector('[data-save=failed]') && document.querySelector('.feedback')?.textContent.includes('test.png')", "坏图片没有可恢复的失败提示");
+  assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage);
+  await click(".feedback button:nth-of-type(1)");
+  await wait("!!document.querySelector('[data-save=failed]')", "坏图片重试状态错误");
+  await click(".feedback button:nth-of-type(2)");
+  await wait("!!document.querySelector('[data-save=saved]')", "移除失败任务后没有恢复");
+  assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage);
+  console.log("无效原件失败、重试与移除均未写主库");
+  // Chromium 能预览带多余尾字节的 PNG，服务端会拒绝这份不完整的原件。
+  await pasteImage("footer");
+  await wait("document.querySelector('[data-save=failed]') && document.querySelector('.feedback')?.textContent.includes('移除失败图片')", "服务拒收后无法移除图片");
+  await click(".feedback button:first-of-type");
+  await wait("document.querySelector('[data-save=saved]') && !document.querySelector('affine-image')", "服务拒收后没能重载原版");
+  assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage);
+  assert.equal(await run("document.querySelector('affine-paragraph').innerText.trim()"), body);
+  console.log("服务端拒绝原件后，移除失败图片会恢复正文且不产生修订");
+  await pasteImage(false);
+  await wait(project + ".then(s => s.history.undo.at(-1).type === 'body.edit' && document.querySelector('affine-image') && !!document.querySelector('[data-save=saved]'))", "图片未保存");
+  const asset = await run(`(async () => {
+    const {projects, activation} = await window.forkwise.readResearch({type:"directory"});
+    const scope = { projectId:projects[0].id, activation };
+    const scene = await window.forkwise.readResearch({type:"project", ...scope});
+    const body = await window.forkwise.readResearch({type:"body", ...scope, id:scene.cards[0].id});
+    const block = body.blocks.find(b => b.type === "image");
+    return block && window.forkwise.readResearch({type:"asset", ...scope, id:block.assetId});
+  })()`);
+  assert.equal(asset?.mime, "image/png");
+  assert.ok(asset.base64.length > 100);
+  assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage + 1);
+  undo.click();
+  await wait("!document.querySelector('affine-image') && !!document.querySelector('[data-save=saved]')", "撤销插图失败");
+  Menu.getApplicationMenu().getMenuItemById("research.redo").click();
+  await wait("document.querySelector('affine-image') && !!document.querySelector('[data-save=saved]')", "重做插图失败");
+  assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage + 3);
+  console.log("合成粘贴的正文图片与原件已提交，撤销重做通过");
+  await click("nav button:first-child");
+  await click(".reference-card p", 2);
+  await panels(["paper"]);
+  assert.equal(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
   await click("nav button:nth-child(3)");
   await panels(["canvas", "paper"]);
   await click(".codex-toggle");
@@ -197,7 +330,7 @@ async function inspect(window) {
   await cdp("Network.overrideNetworkState", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await delay(250);
   assert.equal(await run("navigator.onLine"), true);
-  assert.deepEqual(await run("Object.keys(window.forkwise).sort()"), ["getServiceStatus", "retryService"]);
+  assert.deepEqual(await run("Object.keys(window.forkwise).sort()"), ["applyCommand", "getServiceStatus", "onClosing", "onHistory", "readResearch", "retryService"]);
   assert.equal(await run("typeof process + '/' + typeof require"), "undefined/undefined");
   assert.equal(await run("window.forkwise.getServiceStatus()"), "ready");
   assert.equal(await run("window.open('https://example.invalid')"), null);
@@ -223,7 +356,7 @@ async function inspect(window) {
   await waitState("offline");
   writeFileSync(join(process.env.HOME, "offline"), "");
   while (!existsSync(join(process.env.HOME, "retry"))) await delay(100);
-  await run("document.querySelector('.service button').click()");
+  await run("[...document.querySelectorAll('.service button')].find(button => button.textContent === '重新连接').click()");
   await waitState("ready");
   await checkDrafts();
   await click("[data-native-chat-prompt-editor]");

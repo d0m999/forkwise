@@ -1,20 +1,27 @@
 import { isDeepStrictEqual } from "node:util";
+import type { VerifiedRows } from "./verified-rows";
 import type Database from "better-sqlite3";
-import type { Card, Change, Project, Receipt } from "../../backend/src/mapping/contracts";
+import type { Card, Change, MediaAsset, Project, Receipt } from "../../backend/src/mapping/contracts";
 import { decode, hash, prepareRecord, storeRecord } from "./history-codec";
-import { advance, nativeDigest, replay, type NativeInput } from "./native-chain";
+import { advance, nativeDigest, readNative, type NativeInput } from "./native-chain";
 
-// 仅接收后台已准备的 Mapping 结果。没有渲染器或 HTTP 写入口。
+import { cardIn, type DesktopChange } from "./actions";
+import { writeObjects } from "./objects";
+
+// 仅接收服务端 Mapping 已准备的结果。IPC 和 HTTP 都不接受此类型。
 export interface WriteSet {
   project: Project;
   request: string;
   receipt: Receipt;
-  change: Change;
+  change: Change | DesktopChange;
+  assets?: MediaAsset[];
+  authorize?: () => void;
+  check?: () => void;
   updates: NativeInput[];
   history: { undo: unknown[]; redo: unknown[] };
 }
 type Raw = string | Buffer;
-type Version = Card["body"] | Card["item"];
+type Version = { id: string; versionId: string };
 
 export function owners(body: Card["body"]) {
   const entries: string[][] = [];
@@ -25,8 +32,19 @@ export function owners(body: Card["body"]) {
   return entries;
 }
 
-// 当前存储入口只接收单卡或项目变更。正文必须与本次变更归属一致。
-export function checkDocuments(change: Change, docs: Set<string>) {
+// 标题独立于内容文档。只在正文、引用或几何实际变化时要求对应原生增量。
+export function checkDocuments(change: Change | DesktopChange, docs: Set<string>) {
+  if ("desktop" in change) {
+    const before = cardIn(change.before);
+    const after = cardIn(change.after);
+    const canvas = change.desktop.type === "project.create" || !isDeepStrictEqual(before?.item, after?.item) ||
+      change.desktop.drawings.some(pair => !isDeepStrictEqual(pair.before?.native, pair.after?.native));
+    const body = !!after && before?.body.versionId !== after.body.versionId;
+    if (canvas !== !!change.desktop.canvas || body !== !!change.desktop.page ||
+        canvas !== docs.has("canvas") || (body && !docs.has(after!.body.id)) ||
+        docs.size !== Number(canvas) + Number(body)) throw new Error("NATIVE_MISMATCH");
+    return;
+  }
   const card = change.after && "body" in change.after ? change.after : undefined;
   const before = change.before && "body" in change.before ? change.before : undefined;
   if (!docs.has("canvas") && (!card || !isDeepStrictEqual(before?.item, card.item))) {
@@ -39,16 +57,28 @@ export function checkDocuments(change: Change, docs: Set<string>) {
   }
 }
 
-export function records(db: Database.Database) {
-  const heads = new Map<string, ReturnType<typeof replay>>();
+export function changeAt(db: Database.Database, project: string, revision: number): DesktopChange {
+  const row = db.prepare<[string, number], string | Buffer>("SELECT receipt FROM mapping_changes WHERE project_id=? AND revision=?")
+    .pluck().get(project, revision);
+  if (!row) throw new Error("HISTORY_MISSING");
+  return JSON.parse(decode(db, project, row));
+}
+
+export function records(db: Database.Database, verified?: VerifiedRows) {
+  const heads = new Map<string, ReturnType<typeof readNative>>();
   function head(project: string, doc: string) {
     const key = JSON.stringify([project, doc]);
     const cached = heads.get(key);
     if (cached) return cached;
-    const loaded = replay(db, project, doc);
+    const loaded = readNative(db, project, doc);
     if (loaded.seq) heads.set(key, loaded);
     return loaded;
   }
+
+  const publishSnapshot = db.prepare(`INSERT INTO fw_snapshot(project,doc,seq,digest,bytes)
+    SELECT project,doc,seq,digest,? FROM fw_native WHERE project=? AND doc=? AND seq=? AND digest=?
+      AND seq=(SELECT max(seq) FROM fw_native WHERE project=? AND doc=?)
+    ON CONFLICT(project,doc) DO UPDATE SET seq=excluded.seq,digest=excluded.digest,bytes=excluded.bytes`);
 
   function readVersion(project: string, domain: string, id: string, version: string) {
     const raw = db.prepare("SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?")
@@ -63,30 +93,45 @@ export function records(db: Database.Database) {
     return { actor: row.actor_id, request: decode(db, project, row.request), receipt: JSON.parse(decode(db, project, row.receipt)) as Receipt };
   }
 
-  function commit({ project, request, receipt, change, updates, history }: WriteSet) {
+  function commit({ project, request, receipt, change, updates, history, authorize, check, assets = [] }: WriteSet) {
     const { id, revision } = project;
     const { commandId: cmd } = receipt;
     const actor = change.actor.id;
     const after = change.after;
-    const card = after && "body" in after ? after : undefined;
+    const card = cardIn(after);
+    const oldCard = cardIn(change.before);
+    const desktop = "desktop" in change ? change : undefined;
+    const travel = desktop?.desktop.type === "history.undo" || desktop?.desktop.type === "history.redo";
     const bound = JSON.stringify([request, updates.map(u => [u.doc, u.previous, hash(u.bytes)])]);
     function prior() {
       const saved = readReceipt(id, cmd);
       if (saved && (saved.actor !== actor || saved.request !== bound)) throw new Error("命令参数不符");
       return saved?.receipt;
     }
-    const previous = prior();
-    if (previous) return previous;
+    if (!authorize) {
+      const previous = prior();
+      if (previous) return previous;
+    }
     if (!cmd || !actor || !id || receipt.projectId !== id || change.projectId !== id || change.commandId !== cmd ||
-        change.revision !== revision || receipt.revision !== revision || !after || !updates.length ||
+        change.revision !== revision || receipt.revision !== revision || (!desktop && (!after || !updates.length)) ||
         JSON.stringify(receipt.changedIds) !== JSON.stringify(change.changedIds) ||
-        (!card && !isDeepStrictEqual(after, project))) throw new Error("写入对象不一致");
+        (!card && (!desktop || after) && !isDeepStrictEqual(after, project))) throw new Error("写入对象不一致");
     checkDocuments(change, new Set(updates.map(u => u.doc)));
-    const versions = card ? (["body", "pose"] as const).map(domain => {
-      const value = domain === "body" ? card.body : card.item;
+    const entries: [string, Version][] = [];
+    if (card) {
+      entries.push(["body", card.body], ["pose", card.item]);
+      if (desktop) entries.push(["thought", { id: card.id, versionId: card.versionId, title: card.title } as Version]);
+    }
+    for (const pair of desktop?.desktop.drawings ?? []) {
+      if (!pair.after) continue;
+      const { item, attachment, ...content } = pair.after;
+      entries.push([content.kind, content], ["pose", item]);
+      if (attachment) entries.push(["attachment", attachment]);
+    }
+    const versions = entries.map(([domain, value]) => {
       const text = JSON.stringify(value);
       return { domain, value, text, record: prepareRecord(id, text) };
-    }) : [];
+    });
     const receiptText = JSON.stringify(receipt);
     const changeText = JSON.stringify(change);
     const requestData = prepareRecord(id, bound);
@@ -102,19 +147,23 @@ export function records(db: Database.Database) {
         digest: nativeDigest(id, update.doc, seq + 1, cmd, update.previous, digest, update.bytes) };
     });
 
+    const batch = desktop && verified?.valid ? verified.batch() : undefined;
     const result = db.transaction(() => {
+      authorize?.();
       const existing = prior();
       if (existing) return existing;
+      check?.();
       const mark = (type: string, keys: (string | number)[], ...data: string[]) => {
         const value = hash(JSON.stringify([id, ...keys, ...data]));
         db.prepare("INSERT INTO fw_mark VALUES(?,?,?,?)").run(id, type, JSON.stringify(keys), value);
+        batch?.put("fw_mark", id, type, JSON.stringify(keys), value);
         return value;
       };
       if (revision === 1) {
         if (card || !updates.some(u => u.doc === "canvas")) throw new Error("新研究缺少画布");
         db.prepare("INSERT INTO mapping_projects VALUES(?,?,?,?)").run(id, project.name, project.versionId, revision);
       } else {
-        const updated = card
+        const updated = card || !after
           ? db.prepare("UPDATE mapping_projects SET revision=? WHERE id=? AND name=? AND version_id=? AND revision=?")
               .run(revision, id, project.name, project.versionId, revision - 1)
           : db.prepare("UPDATE mapping_projects SET name=?,version_id=?,revision=? WHERE id=? AND revision=?")
@@ -122,45 +171,68 @@ export function records(db: Database.Database) {
         if (!updated.changes) throw new Error("研究基版已变化");
       }
 
+      batch?.put("mapping_projects", id, project.name, project.versionId, revision);
+      if (oldCard && !card) {
+        const deleted = db.prepare("DELETE FROM mapping_cards WHERE project_id=? AND id=? AND value=?")
+          .run(id, oldCard.id, JSON.stringify(oldCard));
+        if (deleted.changes !== 1) throw new Error("CONFLICT");
+        batch?.remove("mapping_cards", oldCard.id);
+      }
       if (card) {
         const current = db.prepare("SELECT value FROM mapping_cards WHERE id=? AND project_id=?").pluck().get(card.id, id);
         const before: Card | null = typeof current === "string" ? JSON.parse(current) : null;
         if (!isDeepStrictEqual(before, change.before)) throw new Error("卡片基版不符");
         if (before && (before.body.id !== card.body.id || before.item.id !== card.item.id)) throw new Error("卡片身份不能更换");
-        if (!before && db.prepare(`SELECT 1 FROM mapping_versions WHERE project_id=? AND
+        if (!before && !travel && db.prepare(`SELECT 1 FROM mapping_versions WHERE project_id=? AND
           ((domain='body' AND id=?) OR (domain='pose' AND id=?))`).get(id, card.body.id, card.item.id)) {
           throw new Error("正文或画布项身份已使用");
         }
         const update = db.prepare("UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?");
         if (!update.run(JSON.stringify(card), card.id, id).changes) {
-          db.prepare("INSERT INTO mapping_card_ids VALUES(?,?)").run(card.id, id);
+          if (travel) {
+            if (!db.prepare("SELECT 1 FROM mapping_card_ids WHERE id=? AND project_id=?").get(card.id, id)) throw new Error("IDENTITY");
+          } else db.prepare("INSERT INTO mapping_card_ids VALUES(?,?)").run(card.id, id);
           db.prepare("INSERT INTO mapping_cards VALUES(?,?,?)").run(card.id, id, JSON.stringify(card));
+          batch?.put("mapping_card_ids", card.id, id);
         }
+        batch?.put("mapping_cards", card.id, id, JSON.stringify(card));
       }
+      if (desktop) writeObjects(db, desktop, assets, batch);
       for (const { domain, value, text, record } of versions) {
         const old = readVersion(id, domain, value.id, value.versionId);
         if (old) {
           if (JSON.stringify(old) !== text) throw new Error("不可变版本冲突");
           continue;
         }
-        db.prepare("INSERT INTO mapping_versions VALUES(?,?,?,?,?)")
-          .run(id, domain, value.id, value.versionId, storeRecord(db, record));
+        const raw = storeRecord(db, record, batch);
+        db.prepare("INSERT INTO mapping_versions VALUES(?,?,?,?,?)").run(id, domain, value.id, value.versionId, raw);
+        batch?.put("mapping_versions", id, domain, value.id, value.versionId, raw);
         mark("versions", [domain, value.id, value.versionId], text);
-        if ("blocks" in value) {
-          for (const [kind, key, owner, block] of owners(value)) {
-            const conflicts = db.prepare("SELECT 1 FROM fw_owners WHERE kind=? AND key=? AND (project<>? OR owner<>? OR block<>?)");
-            if (conflicts.get(kind, key, id, owner, block)) throw new Error("正文身份归属冲突");
+        if (domain === "body") {
+          for (const [kind, key, owner, block] of owners(value as Card["body"])) {
+            // 合法导入可能已有同号身份。只能在同研究中、按原五元组续写。
+            const conflicts = db.prepare(`SELECT 1 FROM fw_owners WHERE kind=? AND key=? AND
+              ((project=? AND (owner<>? OR block<>?)) OR (project<>? AND NOT EXISTS(
+                SELECT 1 FROM fw_owners WHERE kind=? AND key=? AND owner=? AND block=? AND project=?))) LIMIT 1`);
+            if (conflicts.get(kind, key, id, owner, block, id, kind, key, owner, block, id)) throw new Error("正文身份归属冲突");
             db.prepare("INSERT OR IGNORE INTO fw_owners VALUES(?,?,?,?,?)").run(kind, key, owner, block, id);
+            batch?.put("fw_owners", kind!, key!, owner!, block!, id);
           }
           db.prepare("DELETE FROM fw_pending WHERE project=? AND id=? AND version=?").run(id, value.id, value.versionId);
+          batch?.remove("fw_pending", id, value.id, value.versionId);
         }
       }
-      db.prepare("INSERT INTO mapping_history VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET value=excluded.value")
-        .run(id, storeRecord(db, historyData));
-      db.prepare("INSERT INTO mapping_changes VALUES(?,?,?)").run(id, revision, storeRecord(db, changeData));
+      const current = storeRecord(db, historyData, batch);
+      const changed = storeRecord(db, changeData, batch);
+      db.prepare("INSERT INTO mapping_history VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET value=excluded.value").run(id, current);
+      batch?.put("mapping_history", id, current);
+      db.prepare("INSERT INTO mapping_changes VALUES(?,?,?)").run(id, revision, changed);
+      batch?.put("mapping_changes", id, revision, changed);
       mark("changes", [revision], changeText);
-      db.prepare("INSERT INTO mapping_receipts VALUES(?,?,?,?,?)")
-        .run(id, cmd, actor, storeRecord(db, requestData), storeRecord(db, response));
+      const boundRaw = storeRecord(db, requestData, batch);
+      const receiptRaw = storeRecord(db, response, batch);
+      db.prepare("INSERT INTO mapping_receipts VALUES(?,?,?,?,?)").run(id, cmd, actor, boundRaw, receiptRaw);
+      batch?.put("mapping_receipts", id, cmd, actor, boundRaw, receiptRaw);
       const receiptDigest = mark("receipts", [cmd], actor, bound, receiptText);
       for (const u of prepared) {
         const prev = db.prepare("SELECT digest FROM fw_native WHERE project=? AND doc=? ORDER BY seq DESC LIMIT 1")
@@ -168,11 +240,17 @@ export function records(db: Database.Database) {
         if (prev !== u.previous) throw new Error("原生基版已变化");
         db.prepare("INSERT INTO fw_native VALUES(?,?,?,?,?,?,?,?)")
           .run(id, u.doc, u.seq, cmd, u.previous, u.bytes, u.digest, u.stateDigest);
+        batch?.put("fw_native", id, u.doc, u.seq, cmd, u.previous, Buffer.from(u.bytes), u.digest, u.stateDigest);
         mark("native", [u.doc, u.seq], cmd, u.digest, receiptDigest);
+        if (desktop && u.seq % 32 === 0) {
+          publishSnapshot.run(u.state, id, u.doc, u.seq, u.digest, id, u.doc);
+          batch?.put("fw_snapshot", id, u.doc, u.seq, u.digest, Buffer.from(u.state));
+        }
       }
       return receipt;
     }).immediate();
     if (result === receipt) {
+      batch?.publish();
       for (const { doc, seq, digest, state } of prepared) heads.set(JSON.stringify([id, doc]), { seq, digest, state });
     }
     return result;
@@ -180,8 +258,8 @@ export function records(db: Database.Database) {
 
   return {
     commit, readVersion, readReceipt,
-    readDocument(project: string, doc: string) {
-      const value = head(project, doc);
+    readDocument(project: string, doc: string, through?: number) {
+      const value = through === undefined ? head(project, doc) : readNative(db, project, doc, through);
       if (value.seq) return { ...value, state: value.state.slice() };
     },
     readHistory(project: string) {

@@ -49,7 +49,7 @@ try {
   }));
   await build({
     entryPoints: ["src/main.ts", "src/preload.ts", "src/service.ts", "src/workspace.ts"],
-    platform: "node", format: "cjs", bundle: true, external: ["electron"],
+    nodePaths: [join(process.cwd(), "node_modules")], platform: "node", format: "cjs", bundle: true, external: ["electron"],
     // 仅加载随包 macOS arm64 绑定，不在系统目录中搜索字体或替代模块。
     define: { "process.env.DISABLE_SYSTEM_FONTS_LOAD": "true" },
     plugins: [{ name: "canvas-darwin-arm64", setup(context) {

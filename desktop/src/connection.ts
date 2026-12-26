@@ -3,7 +3,7 @@ import { clearAdmission } from "./admission-files";
 import { app } from "electron";
 import { fork, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import type { ServiceStatus } from "./bridge";
+import { MAX_COMMAND, type ServiceStatus } from "./bridge";
 
 interface Session {
   child: ChildProcess;
@@ -11,6 +11,7 @@ interface Session {
 }
 
 export class LocalService {
+  private grant = "";
   private failed: ServiceStatus = "offline";
   private current: Session | undefined;
 
@@ -59,8 +60,30 @@ export class LocalService {
         return;
       }
       session.endpoint = { port, token };
+      child.send({ grant: this.grant });
     });
     return "starting";
+  }
+
+  setWritable(allowed: boolean) {
+    this.grant = allowed ? randomBytes(16).toString("hex") : "";
+    if (this.current?.child.connected) this.current.child.send({ grant: this.grant });
+  }
+
+  async request(operation: "read" | "write", input: unknown) {
+    const session = this.current;
+    if (!session?.endpoint) throw new Error("OFFLINE");
+    if (operation === "write" && !this.grant) throw new Error("DENIED");
+    const { port, token } = session.endpoint;
+    const body = JSON.stringify(input);
+    if (!body || Buffer.byteLength(body) > MAX_COMMAND) throw new Error("INVALID_SIZE");
+    const reply = await fetch("http://127.0.0.1:" + port + "/research/" + operation, {
+      method: "POST", body, redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Window": this.grant },
+    }).catch(() => { throw new Error("OFFLINE"); });
+    if (session !== this.current) throw new Error("OFFLINE");
+    if (!reply.ok) throw new Error(await reply.text());
+    return reply.json();
   }
 
   async status(): Promise<ServiceStatus> {

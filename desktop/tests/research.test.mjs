@@ -1,0 +1,473 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import Database from "better-sqlite3";
+
+const app = resolve("dist/Forkwise.app/Contents/Resources/app");
+const { openWorkspace } = createRequire(import.meta.url)(join(app, "workspace.cjs"));
+
+function fixture(t) {
+  const profile = mkdtempSync(join(tmpdir(), "fw-cards-"));
+  let store = openWorkspace(profile);
+  t.after(() => {
+    store?.close();
+    rmSync(profile, { recursive: true, force: true });
+  });
+  const projects = new Set(["first", "second"]);
+  const actor = { id: "local", validate(project) {
+    if (project && !projects.has(project)) throw new Error("DENIED");
+  } };
+  const command = (type, data = {}, projectId = "first") =>
+    ({ type, projectId, commandId: randomUUID(), activation: store.activation, ...data });
+  const run = input => store.execute(input, actor);
+  const read = (projectId = "first") => store.read({ type: "project", projectId, activation: store.activation }, actor);
+  const card = () => read().cards[0];
+  const history = async direction => {
+    const { project, history } = read();
+    return run(command("history." + direction, { expected: project.revision, action: history[direction].at(-1)?.id ?? "none" }));
+  };
+  return { run, read, history, command, card, projects, actor, profile,
+    get store() { return store; },
+    close() { store.close(); store = undefined; },
+    reopen() { store?.close(); store = openWorkspace(profile); },
+    body(id = "one") { return store.read({ type: "body", projectId: "first", activation: store.activation, id }, actor); },
+    inspect(fn) {
+      // 同进程的多个连接使用同一份 SQLite 原生绑定，共享 POSIX 文件锁跟踪。
+      const db = new Database(join(profile, "Workspace/workspace.sqlite"),
+        { nativeBinding: join(app, "better_sqlite3.node"), fileMustExist: true });
+      try { return fn(db); } finally { db.close(); }
+    },
+    async create() {
+      await run(command("project.create", { name: "同名研究" }));
+      const initial = command("card.create", { id: "one", x: 4, y: 6, group: "first-title" });
+      await run(initial);
+      return initial;
+    },
+  };
+}
+
+test("空研究、空卡、独立标题零增量、创建分组、删除与原身份恢复", async t => {
+  const f = fixture(t);
+  const initial = await f.create();
+  const original = f.card();
+  assert.equal(original.title, "");
+  assert.equal(original.body.id, "body:one");
+  const before = [f.store.readDocument("first", "canvas"), f.store.readDocument("first", "body:one")];
+  assert.deepEqual(before.map(d => d.seq), [2, 1]);
+  const edit = f.command("card.title", { id: original.id, title: "需求\n变化", expected: original.versionId, group: initial.group });
+  const receipt = await f.run(edit);
+  assert.equal(f.read().history.undo.length, 1);
+  assert.equal(f.card().title, edit.title);
+  assert.deepEqual([f.store.readDocument("first", "canvas"), f.store.readDocument("first", "body:one")], before);
+  f.reopen();
+  assert.deepEqual(await f.run(edit), receipt);
+  await assert.rejects(f.run({ ...edit, title: "异参" }), /IDEMPOTENCY/);
+  await f.history("undo");
+  assert.equal(f.read().cards.length, 0);
+  f.reopen();
+  await assert.rejects(f.run(f.command("card.create", { ...initial, commandId: randomUUID() })), /IDENTITY/);
+  await f.history("redo");
+  assert.equal(f.card().title, edit.title);
+  assert.equal(f.card().item.id, original.item.id);
+  const clear = f.command("card.title", { id: original.id, title: "", expected: f.card().versionId, group: "clear" });
+  await f.run(clear);
+  const remove = f.command("card.delete", { id: original.id, expected: f.card().versions, followers: [] });
+  await f.run(remove);
+  f.reopen();
+  assert.equal(f.read().deleted[0].id, original.id);
+  assert.equal(f.read().deleted[0].action, f.read().history.undo.at(-1).id);
+  assert.deepEqual(await f.run(edit), receipt);
+  assert.equal(f.read().cards.length, 0);
+  await assert.rejects(f.run({ ...edit, commandId: randomUUID() }), /DELETED/);
+  await f.history("undo");
+  f.reopen();
+  assert.equal(f.card().title, "");
+  assert.equal(f.card().body.id, original.body.id);
+  assert.equal(f.read().deleted.length, 0);
+});
+
+test("同轮标题跨保存改回原值不留空动作，首轮清空仍保留建卡，重开可回查中间版本", async t => {
+  const f = fixture(t);
+  const initial = await f.create();
+  const title = (value, group) => f.run(f.command("card.title", {
+    id: "one", title: value, group, expected: f.card().versionId,
+  }));
+  await title("临时首题", initial.group);
+  await title("", initial.group);
+  assert.equal(f.read().history.undo.length, 1);
+  assert.equal(f.read().history.undo[0].type, "card.create");
+  await title("已有标题", "edit");
+  const before = f.read();
+  const page = f.body();
+  const temporary = await title("临时修改", "revert");
+  await title("第二次保存", "revert");
+  f.reopen();
+  await title("已有标题", "revert");
+  assert.deepEqual(f.read().history, before.history);
+  assert.deepEqual(f.read().canvas, before.canvas);
+  assert.deepEqual(f.body(), page);
+  f.close();
+  writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.read().history, before.history);
+  assert.equal(f.store.readVersion("first", "thought", "one", temporary.versions.thought).title, "临时修改");
+  await f.history("undo");
+  assert.equal(f.card().title, "");
+  await f.history("undo");
+  assert.equal(f.read().cards.length, 0);
+});
+
+test("工作台启用批次、主体、项目权限与原号回查都复核，拒收客户端写集合", async t => {
+  const f = fixture(t);
+  const initial = await f.create();
+  await assert.rejects(f.run({ ...initial, activation: "0".repeat(64) }), /ACTIVATION/);
+  await assert.rejects(f.run({ ...initial, change: {}, history: {}, updates: [] }), /INVALID/);
+  await assert.rejects(f.store.execute(initial, { ...f.actor, id: "other" }), /IDEMPOTENCY/);
+  f.projects.delete("first");
+  await assert.rejects(f.run(initial), /DENIED/);
+  assert.throws(() => f.read(), /DENIED/);
+  await f.run(f.command("project.create", { name: "同名研究" }, "second"));
+  await assert.rejects(f.run({ ...initial, projectId: "second" }), /IDENTITY/);
+  assert.equal(f.read("second").cards.length, 0);
+  f.projects.add("first");
+  let validations = 0;
+  await assert.rejects(f.store.execute(initial, { id: "local", validate() {
+    if (++validations === 2) throw new Error("DENIED");
+  } }), /DENIED/);
+  assert.equal(f.read().project.revision, 2);
+});
+
+test("跨重启执行最近四十步，第 41 步拒绝，截断重做仍能读取早期版本", async t => {
+  const f = fixture(t);
+  await f.create();
+  const saved = [];
+  for (let i = 1; i <= 43; i++) {
+    const c = f.card();
+    await f.run(f.command("card.move", { id: c.id, expected: c.item.versionId, x: i, y: i + 1, followers: [] }));
+    saved.push(f.card().item);
+  }
+  f.reopen();
+  for (let i = 0; i < 40; i++) await f.history("undo");
+  assert.deepEqual(f.card().item.pose, saved[2].pose);
+  await assert.rejects(f.history("undo"), /HISTORY/);
+  f.reopen();
+  for (let i = 0; i < 40; i++) await f.history("redo");
+  assert.deepEqual(f.card().item.pose, saved.at(-1).pose);
+  await assert.rejects(f.history("redo"), /HISTORY/);
+  await f.history("undo");
+  const c = f.card();
+  await f.run(f.command("card.move", { id: c.id, expected: c.item.versionId, x: 240, y: 33, followers: [] }));
+  f.reopen();
+  await assert.rejects(f.history("redo"), /HISTORY/);
+  for (const value of saved) assert.deepEqual(f.store.readVersion("first", "pose", value.id, value.versionId), value);
+});
+
+// 在真实的 Page 首版上产生 Yjs 增量。独立进程避免同进程重复加载打包版 Yjs。
+function edit(f, text, picture = false, transferId) {
+  const projectId = transferId ? "second" : "first";
+  const page = transferId ? f.store.read({ type: "body", projectId, id: "two", activation: f.store.activation }, f.actor) : f.body();
+  const input = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import * as Y from "yjs";
+    import { createCanvas } from "@napi-rs/canvas";
+    const { page, text, picture, transferId } = JSON.parse(readFileSync(0, "utf8"));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(page.state, "base64"));
+    const vector = Y.encodeStateVector(doc);
+    const map = doc.getMap("blocks");
+    const blocks = page.blocks;
+    if (transferId && transferId !== blocks[0].id) {
+      const old = blocks[0].id, copy = map.get(old).clone();
+      map.delete(old);
+      copy.set("sys:id", transferId);
+      map.set(transferId, copy);
+      const children = [...map.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children");
+      children.delete(0);
+      children.insert(0, [transferId]);
+      blocks[0].id = blocks[0].inlineId = transferId;
+    }
+    const original = map.get(blocks[0].id).get("prop:text");
+    original.delete(0, original.length);
+    original.insert(0, text, { bold: true });
+    blocks[0].native.props.text.delta = original.toDelta();
+    blocks[0].text = text;
+    const uploads = [];
+    if (picture) {
+      const canvas = createCanvas(3, 2);
+      canvas.getContext("2d").fillRect(0, 0, 2, 2);
+      const data = canvas.toBuffer("image/png").toString("base64");
+      const props = { sourceId:"png", caption:"图注", width:3, height:2 };
+      const image = new Y.Map(Object.entries({ "sys:id":"image", "sys:flavour":"affine:image",
+        "sys:version":1, "sys:children": new Y.Array() }));
+      for (const [key, value] of Object.entries(props)) image.set("prop:" + key, value);
+      map.set("image", image);
+      [...map.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children").push(["image"]);
+      blocks.push({ id:"image", type:"image", native:{flavour:"affine:image",props}, assetId:"png", caption:"图注" });
+      uploads.push({ id:"png", ticket:"ticket", block:"image", name:"原始图.png", mime:"image/png", base64:data });
+    }
+    console.log(JSON.stringify({ blocks, uploads, update:Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") }));
+  `], { input: JSON.stringify({ page, text, picture, transferId }), encoding: "utf8" }));
+  const followers = f.read(projectId).drawings.map(d => ({ id: d.id, pose: d.item.versionId, attachment: d.attachment.versionId }));
+  return f.command("body.edit", { ...input, id: page.id, expected: page.version, previous: page.digest, group: randomUUID(), followers }, projectId);
+}
+
+test("混合正文核对原生投影、媒体与随动，失败后重试和连续撤销跨重开保持同一身份", async t => {
+  const f = fixture(t);
+  await f.create();
+  const card = f.card();
+  await f.run(f.command("annotation.add", { id: "note", target: card.id, expected: card.item.versionId }));
+  const before = f.read();
+  const empty = f.body();
+  const command = edit(f, "观察供需", true);
+  const mismatch = structuredClone(command);
+  mismatch.blocks[0].text = "另一份正文";
+  await assert.rejects(f.run(mismatch), /NATIVE_MISMATCH/);
+  await assert.rejects(f.run({ ...command, uploads: [] }), /MEDIA_MISSING/);
+  await assert.rejects(f.run({ ...command, uploads: [{ ...command.uploads[0], base64: "YQ==" }] }), /MEDIA_INVALID/);
+  await assert.rejects(f.run({ ...command, followers: [] }), /FOLLOWERS_CHANGED/);
+  assert.deepEqual(f.read(), before);
+  assert.deepEqual(f.body(), empty);
+  assert.equal(f.store.readReceipt("first", command.commandId), undefined);
+  const receipt = await f.run(command);
+  const written = f.read();
+  const asset = () => f.store.read({ type: "asset", id: "png", projectId: "first", activation: f.store.activation }, f.actor);
+  assert.equal(asset().base64, command.uploads[0].base64);
+  assert.deepEqual(f.body().blocks, command.blocks);
+  assert.equal(written.cards[0].excerpt, "观察供需 图注");
+  assert.equal(written.cards[0].item.pose.height, 160);
+  assert.equal(written.drawings[0].item.pose.y, before.drawings[0].item.pose.y + 54);
+  const note = written.drawings[0];
+  await f.run(f.command("card.move", { id: card.id, x: 25, y: 55, expected: f.card().item.versionId,
+    followers: [{ id: note.id, pose: note.item.versionId, attachment: note.attachment.versionId }] }));
+  assert.equal(f.read().drawings[0].item.pose.y, note.item.pose.y + 49);
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  assert.deepEqual(await f.run(command), receipt);
+  await assert.rejects(f.run({ ...command, update: command.update + "A" }), /IDEMPOTENCY_MISMATCH/);
+  await f.history("undo");
+  assert.deepEqual(f.card().item.pose, written.cards[0].item.pose);
+  assert.deepEqual(f.read().drawings[0].item.pose, note.item.pose);
+  await f.history("undo");
+  assert.deepEqual(f.card().item.pose, card.item.pose);
+  assert.deepEqual(f.read().drawings[0].item.pose, before.drawings[0].item.pose);
+  assert.deepEqual(f.body().blocks, empty.blocks);
+  assert.equal(asset().base64, command.uploads[0].base64);
+  f.reopen();
+  await f.history("redo");
+  assert.deepEqual(f.body().blocks, command.blocks);
+  assert.equal(f.store.readDocument("first", card.body.id, 1).digest, empty.digest);
+  assert.throws(() => f.store.readDocument("first", card.body.id, 999), /不存在/);
+});
+
+test("锁内再次核实独立随动表，第二条原生插入失败时整笔回滚", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("annotation.add", { id: "note", target: "one", expected: f.card().item.versionId }));
+  const first = edit(f, "不能残留", true);
+  const body = f.body(), scene = f.read();
+  const original = f.inspect(db => db.prepare("SELECT value FROM mapping_attachments").pluck().get());
+  f.inspect(db => db.prepare("UPDATE mapping_attachments SET value='{}'").run());
+  await assert.rejects(f.run(first), /FOLLOWERS_CHANGED/);
+  f.inspect(db => {
+    assert.equal(db.prepare("UPDATE mapping_attachments SET value=?").run(original).changes, 1);
+    assert.equal(db.prepare("SELECT value FROM mapping_attachments").pluck().get(), original);
+    db.exec(`CREATE TRIGGER synthetic_failure BEFORE INSERT ON fw_native WHEN NEW.doc='canvas'
+      BEGIN SELECT RAISE(ABORT,'原生画布插入失败'); END`);
+  });
+  await assert.rejects(f.run(first), /原生画布插入失败/);
+  assert.deepEqual(f.body(), body);
+  assert.deepEqual(f.read(), scene);
+  assert.equal(f.store.readReceipt("first", first.commandId), undefined);
+  f.inspect(db => {
+    for (const table of ["mapping_media_tickets", "mapping_assets", "fw_pending"])
+      assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+    db.exec("DROP TRIGGER synthetic_failure");
+  });
+  await f.run(edit(f, "后续成功"));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.equal(f.body().blocks[0].text, "后续成功");
+});
+
+test("外部同长修改原件时快开失效，拒绝且不改字节", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "照片", true));
+  f.close();
+  f.inspect(db => {
+    const raw = db.prepare("SELECT value FROM mapping_assets").pluck().get();
+    const data = JSON.parse(raw);
+    data.base64 = "A" + data.base64.slice(1);
+    db.prepare("UPDATE mapping_assets SET value=?").run(JSON.stringify(data));
+  });
+  const path = join(f.profile, "Workspace/workspace.sqlite");
+  const bad = readFileSync(path);
+  assert.throws(() => openWorkspace(f.profile), /MEDIA_CORRUPT/);
+  assert.deepEqual(readFileSync(path), bad);
+});
+
+test("关闭后重开复核助读点，外部更改旧原生行不因末版可读而放行", async t => {
+  const f = fixture(t);
+  await f.create();
+  const versions = [f.store.readDocument("first", "canvas")];
+  for (let i = 0; i < 34; i++) {
+    await f.run(f.command("card.move", { id: "one", expected: f.card().item.versionId, x: i, y: i + 10, followers: [] }));
+    versions.push(f.store.readDocument("first", "canvas"));
+  }
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  assert.equal(f.inspect(db => db.prepare("SELECT seq FROM fw_snapshot WHERE doc='canvas'").pluck().get()), 32);
+  for (const row of versions) assert.deepEqual(f.store.readDocument("first", "canvas", row.seq), row);
+  const owner = f.store.ownerSession();
+  const second = f.store.ownerSession();
+  owner.validate("first");
+  owner.close();
+  second.validate("first");
+  second.close();
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  f.close();
+  writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+  const full = openWorkspace(f.profile);
+  assert.equal(full.admission, "full");
+  full.close();
+  f.inspect(db => db.prepare("UPDATE fw_native SET state_digest=lower(hex(zeroblob(32))) WHERE doc='canvas' AND seq=2").run());
+  assert.throws(() => openWorkspace(f.profile), /原生版本链/);
+});
+
+test("跨研究同号块不得借用，已按本研究完整五元组登记的合法同号可以续写", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("project.create", { name: "同名研究" }, "second"));
+  await f.run(f.command("card.create", { id: "two", group: "other", x: 0, y: 0 }, "second"));
+  const key = f.body().blocks[0].id;
+  const input = edit(f, "独立内容", false, key);
+  await assert.rejects(f.run(input), /身份归属冲突/);
+  assert.equal(f.store.readReceipt("second", input.commandId), undefined);
+  // 用同一独立连接模拟已经从历史中重建的两项合法登记。只登记一种仍须拒绝。
+  const grant = kind => f.inspect(db => db.prepare("INSERT INTO fw_owners VALUES(?,?,?,?,?)")
+    .run(kind, key, "body:two", key, "second"));
+  grant("block");
+  await assert.rejects(f.run(input), /身份归属冲突/);
+  grant("inline");
+  await f.run(input);
+  await f.run(edit(f, "仅在第二个研究更新", false, key));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.equal(f.body().blocks[0].text, "");
+  assert.equal(f.store.read({ type: "body", projectId: "second", id: "two", activation: f.store.activation },
+    f.actor).blocks[0].text, "仅在第二个研究更新");
+});
+
+test("长中文和表情允许在字节中间分片，原文与各版摘要不变", async t => {
+  const f = fixture(t);
+  await f.create();
+  const text = "合成研究📌".repeat(1400);
+  const receipt = await f.run(edit(f, text));
+  const version = receipt.versions.body;
+  const value = f.store.readVersion("first", "body", "body:one", version);
+  const bytes = Buffer.from(JSON.stringify(value));
+  const split = bytes.indexOf(Buffer.from("📌")) + 2;
+  // 替换一份合成数据配方，逻辑记录不变。DDL 的不可变触发器在同一事务中复原。
+  f.inspect(db => db.transaction(() => {
+    const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE name='mapping_versions_no_update'").pluck().get();
+    db.exec("DROP TRIGGER mapping_versions_no_update");
+    const parts = [bytes.subarray(0, split), bytes.subarray(split)].map(buf => {
+      const k = createHash("sha256").update(buf).digest("hex");
+      db.prepare("INSERT INTO fw_part VALUES(?,?,?,'plain',?,NULL,0)").run("first", k, buf.length, buf);
+      return { k };
+    });
+    const sha = createHash("sha256").update(JSON.stringify(["first", bytes.length])).update(bytes).digest("hex");
+    db.prepare("UPDATE mapping_versions SET value=? WHERE version_id=?")
+      .run(Buffer.from(JSON.stringify({ v: 1, a: parts, sha })), version);
+    db.exec(trigger);
+  })());
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.store.readVersion("first", "body", "body:one", version), value);
+  assert.equal(f.body().blocks[0].text, text);
+});
+
+for (const afterCommit of [false, true]) {
+  test(afterCommit ? "真实 COMMIT 返回、回执返回前强杀写端" : "真实两份原生文档插入之间强杀写端", async t => {
+    const f = fixture(t);
+    await f.create();
+    await f.run(f.command("annotation.add", { id: "note", target: "one", expected: f.card().item.versionId }));
+    const before = f.read(), empty = f.body();
+    const cmd = edit(f, "事务内中断和恢复", true);
+    f.close();
+    // 仅在独立测试写端观察随包 SQLite 真实语句返回点。生产服务和提交路径没有测试开关。
+    const writer = spawnSync(join(app, "node"), ["-e", `
+      const assert = require("node:assert/strict");
+      const fs = require("node:fs");
+      const { join } = require("node:path");
+      const Database = require("better-sqlite3");
+      const { app, profile, cmd, afterCommit } = JSON.parse(fs.readFileSync(0, "utf8"));
+      const binding = { nativeBinding: join(app, "better_sqlite3.node") };
+      const store = require(join(app, "workspace.cjs")).openWorkspace(profile);
+      const probe = new Database(":memory:", binding);
+      const statements = Object.getPrototypeOf(probe.prepare("SELECT 1"));
+      probe.close();
+      const run = statements.run;
+      const docs = [];
+      statements.run = function(...args) {
+        const result = run.apply(this, args);
+        if (this.source.startsWith("INSERT INTO fw_native ") && args[3] === cmd.commandId) docs.push(args[1]);
+        if (afterCommit ? this.source === "COMMIT" && docs.length === 2 : docs.length === 1) {
+          const writer = this.database;
+          assert.equal(writer.inTransaction, !afterCommit);
+          const reader = new Database(join(profile, "Workspace/workspace.sqlite"), { ...binding, readonly: true });
+          const counts = db => [
+            db.prepare("SELECT revision FROM mapping_projects").pluck().get(),
+            db.prepare("SELECT count(*) FROM fw_native WHERE cmd=?").pluck().get(cmd.commandId),
+            db.prepare("SELECT count(*) FROM mapping_receipts WHERE command_id=?").pluck().get(cmd.commandId),
+            db.prepare("SELECT count(*) FROM mapping_media_tickets").pluck().get(),
+            db.prepare("SELECT count(*) FROM mapping_assets").pluck().get(),
+          ];
+          fs.writeSync(1, JSON.stringify({ transaction: writer.inTransaction, docs,
+            own: counts(writer), visible: counts(reader) }));
+          process.kill(process.pid, "SIGKILL");
+        }
+        return result;
+      };
+      store.execute(cmd, { id:"local", validate(){} }).then(() => { throw new Error("未捕获中断点"); });
+    `], { input: JSON.stringify({ app, profile: f.profile, cmd, afterCommit }), encoding: "utf8", timeout: 20_000 });
+    assert.equal(writer.signal, "SIGKILL", writer.stderr);
+    const trace = JSON.parse(writer.stdout);
+    console.log("随包写端中断", { pid: writer.pid, ...trace });
+    assert.deepEqual(trace, {
+      transaction: !afterCommit, docs: afterCommit ? ["body:one", "canvas"] : ["body:one"],
+      own: [4, afterCommit ? 2 : 1, 1, 1, 1], visible: afterCommit ? [4, 2, 1, 1, 1] : [3, 0, 0, 0, 0],
+    });
+    f.reopen();
+    assert.equal(f.store.admission, "full");
+    const prior = f.store.readReceipt("first", cmd.commandId);
+    if (!afterCommit) {
+      assert.equal(prior, undefined);
+      assert.deepEqual(f.read(), before);
+      assert.deepEqual(f.body(), empty);
+      f.inspect(db => {
+        for (const table of ["mapping_media_tickets", "mapping_assets", "fw_pending"])
+          assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+      });
+    } else {
+      assert.equal(prior.receipt.revision, 4);
+      assert.deepEqual(f.body().blocks, cmd.blocks);
+    }
+    const receipt = await f.run(cmd);
+    if (prior) assert.deepEqual(receipt, prior.receipt);
+    assert.equal(receipt.revision, 4);
+    f.reopen();
+    assert.deepEqual(await f.run(cmd), receipt);
+    await assert.rejects(f.run({ ...cmd, update: cmd.update + "A" }), { message: "IDEMPOTENCY_MISMATCH" });
+    assert.equal(f.read().project.revision, 4);
+    assert.deepEqual(f.body().blocks, cmd.blocks);
+    assert.equal(f.read().drawings[0].item.pose.y, before.drawings[0].item.pose.y + 54);
+  });
+}

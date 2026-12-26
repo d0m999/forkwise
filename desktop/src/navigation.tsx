@@ -1,0 +1,186 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Columns2, Ellipsis, Grid2X2, LayoutGrid, NotebookPen, PanelRight, Pin, Plus, Search, Settings2, X } from "lucide-react";
+import type { Project } from "../../backend/src/mapping/contracts";
+import logo from "../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg";
+import { Modal, PreferenceControls, type Preferences } from "./preferences";
+
+interface NavigationProps {
+  projects: Project[];
+  active: Project | undefined;
+  prefs: Preferences;
+  width: number;
+  main: "canvas" | "page" | "split" | undefined;
+  chat: boolean;
+  busy: boolean;
+  error: string;
+  select(id: string): Promise<boolean>;
+  change(name: string, rename: boolean): Promise<boolean>;
+  view(pane: "canvas" | "page" | "split"): void;
+  toggleChat(): void;
+  search(): void;
+}
+function shortId(id: string, projects: Project[]) {
+  let length = 6;
+  while (length < id.length && projects.some(other => other.id !== id && other.id.startsWith(id.slice(0, length)))) length++;
+  return id.slice(0, length);
+}
+export function Navigation(props: NavigationProps) {
+  const { projects, active, prefs, width, main, chat, error } = props;
+  const { t } = prefs;
+  const [panel, setPanel] = useState<"navigation" | "project" | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [modal, setModal] = useState<"new" | "rename" | "preferences" | null>(null);
+  const [focus, setFocus] = useState("");
+  const brand = useRef<HTMLButtonElement>(null);
+  const project = useRef<HTMLButtonElement>(null);
+  const nav = useRef<HTMLDivElement>(null);
+  const name = useRef<HTMLInputElement>(null);
+  const mobile = width <= 520;
+  const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
+  const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
+  const close = (restore: boolean) => {
+    setPanel(null);
+    if (restore) requestAnimationFrame(() => (panel === "project" ? project : brand).current?.focus());
+  };
+  const choose = async (id: string) => {
+    if (id !== active?.id && !await props.select(id)) return;
+    if (pinned && !mobile && panel === "navigation") return;
+    close(true);
+  };
+  useLayoutEffect(() => {
+    if (panel === "navigation") {
+      (nav.current?.querySelector<HTMLButtonElement>('[aria-current="true"]') ??
+        nav.current?.querySelector<HTMLButtonElement>(".new-project"))?.focus();
+    } else if (panel === "project") document.querySelector<HTMLElement>("#project-menu button")?.focus();
+  }, [panel, mobile]);
+  useEffect(() => {
+    if (!panel || modal) return;
+    const cancel = new AbortController();
+    const target = panel === "navigation" ? nav.current : document.querySelector("#project-menu");
+    const hide = (event: PointerEvent) => {
+      if (target?.contains(event.target as Node) || (event.target as Element)?.closest(".workspace-brand,.project-menu-trigger,.overflow")) return;
+      if (panel === "navigation" && pinned && !mobile) return;
+      close(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
+      if (event.key === "Tab" && mobile && panel === "navigation") {
+        const buttons = [...nav.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons.at(-1)?.focus(); }
+        if (!event.shiftKey && document.activeElement === buttons.at(-1)) { event.preventDefault(); buttons[0]?.focus(); }
+      }
+    };
+    document.addEventListener("pointerdown", hide, { capture: true, signal: cancel.signal });
+    document.addEventListener("keydown", key, { capture: true, signal: cancel.signal });
+    return () => cancel.abort();
+  }, [panel, modal, mobile, pinned]);
+  useLayoutEffect(() => {
+    if (!mobile || panel !== "navigation") return;
+    const background = [...document.querySelectorAll<HTMLElement>("main > :not(#project-navigation):not(dialog)")];
+    for (const region of background) region.inert = true;
+    return () => { for (const region of background) region.inert = false; };
+  }, [mobile, panel]);
+
+  const openNavigation = () => setPanel(panel === "navigation" ? null : "navigation");
+  const create = t("新建研究", "New research");
+  const rename = t("重命名研究", "Rename research");
+  const names = { canvas: t("画布", "Canvas"), page: t("写字板", "Writing board"), split: t("并排", "Side by side") };
+  const navigation = t("项目导航", "Project navigation");
+  const viewCount = active && width >= 1250 ? Math.min(2, projects.length) : active ? 1 : 0;
+  const tabs = active ? [active, ...projects.filter(p => p.id !== active.id)].slice(0, viewCount) : [];
+  return <>
+    <header className="topbar" data-floating="">
+      <div className="floating-start island">
+        <button className="workspace-brand" id="brand" ref={brand} aria-label={navigation} aria-controls="project-navigation"
+          aria-expanded={panel === "navigation"} onClick={openNavigation}><img src={logo} alt="" />
+          <span>{t("见岔", "Forkwise")}</span><ChevronDown /></button>
+        {active && <div className="tabs" role="tablist" aria-label={t("研究项目", "Research projects")}>
+          {tabs.map(p => <button key={p.id} role="tab" title={description(p)} data-project-id={p.id} aria-selected={active.id === p.id}
+            onKeyDown={e => {
+              if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+              const items = [...e.currentTarget.parentElement!.querySelectorAll("button")];
+              items[(items.indexOf(e.currentTarget) + 1) % items.length]?.focus();
+            }} onClick={() => void choose(p.id)}>
+            <span className="project-name">{description(p)}</span></button>)}
+        </div>}
+        {projects.length > tabs.length && <button className="overflow" aria-label={t("更多项目 ", "More projects ") + (projects.length - tabs.length)}
+          onClick={openNavigation}><Ellipsis /></button>}
+        <button className="new-project" title={create} aria-label={create} onClick={() => setModal("new")}><Plus /></button>
+        {active && <nav aria-label={t("工作区", "Workspace")}>
+          {([["canvas", LayoutGrid], ["page", NotebookPen], ["split", Columns2]] as const).map(([view, Icon]) =>
+            <button key={view} aria-label={names[view]} title={names[view]} aria-pressed={main === view}
+              onClick={() => props.view(view)}><Icon /><span>{names[view]}</span></button>)}
+        </nav>}
+      </div>
+      {active ? <button className="floating-center island" aria-label={t("搜索当前项目卡片", "Search cards in this project")}
+        onClick={props.search}><Search /><span>{t("搜索卡片", "Search cards")}</span></button>
+        : <button className="floating-center island" aria-label={create} onClick={() => setModal("new")}>
+          <Plus /><span>{create}</span></button>}
+      <div className="floating-end island">
+        <button className="project-menu-trigger" ref={project} aria-label={t("项目菜单", "Project menu")}
+          aria-expanded={panel === "project"} onClick={() => setPanel(panel === "project" ? null : "project")}>
+          <span>{t("项目", "Project")}</span><ChevronDown /></button>
+        {active && <button className="codex-toggle" aria-label="Codex" aria-pressed={chat} onClick={props.toggleChat}>
+          <PanelRight /><span>Codex</span></button>}
+      </div>
+    </header>
+    {panel === "navigation" && <div ref={nav} id="project-navigation" className="island" role={mobile ? "dialog" : "complementary"}
+      aria-label={navigation} aria-modal={mobile || undefined} data-pinned={pinned}>
+      <header><h2>{t("研究项目", "Research projects")}</h2>
+        {!mobile && <button aria-label={t("保持展开", "Keep open")} aria-pressed={pinned} onClick={() => setPinned(!pinned)}><Pin /></button>}
+        <button aria-label={t("关闭", "Close")} onClick={() => close(true)}><X /></button></header>
+      <div className="project-list" role="group" aria-label={t("项目列表", "Project list")} onKeyDown={event => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const items = [...event.currentTarget.querySelectorAll("button")];
+        const i = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : i + (event.key === "ArrowDown" ? 1 : -1);
+        items[(next + items.length) % items.length]?.focus();
+        event.preventDefault();
+      }}>
+        {projects.map(p => <button key={p.id} data-project-id={p.id} aria-current={active?.id === p.id} title={description(p)}
+          onFocus={() => setFocus(p.id)} onBlur={() => setFocus("")} onClick={() => void choose(p.id)}>
+          <span className="project-name">{p.name}</span>
+          {duplicates(p) && <small>{shortId(p.id, projects)}</small>}{p.id === active?.id && <Check />}</button>)}
+        {!projects.length && <p>{t("还没有研究项目", "No research projects yet")}</p>}
+      </div>
+      {focus && projects.find(p => p.id === focus)!.name.length > 24 &&
+        <div className="full-name">{description(projects.find(p => p.id === focus)!)}</div>}
+      {error && <p role="alert">{error}</p>}
+      <button className="new-project" onClick={() => setModal("new")}><Plus />{create}</button>
+      <section aria-label={t("工作台", "Workbench")}>
+        <button onClick={() => setModal("preferences")}><Settings2 />{t("偏好设置", "Preferences")}</button>
+        <button role="switch" aria-checked={prefs.dots} onClick={() => prefs.setDots(!prefs.dots)}>
+          <Grid2X2 />{t("点阵背景", "Dot grid")}{prefs.dots && <Check />}</button>
+      </section>
+    </div>}
+    {panel === "project" && <div className="island" id="project-menu" role="menu" aria-label={t("项目菜单", "Project menu")}>
+      {active ? <>
+        <h2>{description(active)}</h2>
+        <button role="menuitem" onClick={() => setModal("rename")}>{rename}</button>
+        <button role="menuitem" onClick={() => { props.search(); close(false); }}>{t("搜索卡片", "Search cards")}</button>
+      </> : <button role="menuitem" onClick={() => setModal("new")}>{create}</button>}
+    </div>}
+    {modal && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :
+      modal === "rename" ? rename : t("创建研究", "Create research")} close={() => setModal(null)}>
+      {modal === "preferences" ? <PreferenceControls value={prefs} /> :
+        <form onSubmit={event => {
+          event.preventDefault();
+          const value = name.current!.value.trim();
+          if (!value || props.busy) return;
+          void props.change(value, modal === "rename").then(ok => {
+            if (ok) { setModal(null); if (!pinned || mobile || panel === "project") close(true); }
+          });
+        }}>
+          <label>{t("研究名称", "Research name")}
+            <input ref={name} required maxLength={240} defaultValue={modal === "rename" ? active?.name : t("未命名研究", "Untitled research")} />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div className="actions">
+            <button type="button" onClick={() => setModal(null)}>{t("取消", "Cancel")}</button>
+            <button className="primary" disabled={props.busy}>{modal === "rename" ? t("保存", "Save") : t("创建", "Create")}</button>
+          </div>
+        </form>}
+    </Modal>}
+  </>;
+}

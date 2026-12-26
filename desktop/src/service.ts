@@ -4,6 +4,8 @@ import { createCanvas } from "@napi-rs/canvas";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { MAX_COMMAND } from "./bridge";
+import type { Authority } from "./research";
 import { openWorkspace } from "./workspace";
 
 if (!process.send || process.versions.node !== "24.4.1" || process.versions.modules !== "137") {
@@ -28,7 +30,13 @@ try {
 }
 
 const token = randomBytes(32).toString("hex");
-const serve = getRequestListener((_request, { incoming }) => {
+// 主进程只给当前可见且已获权的窗口发短期写凭据。服务端在事务内再次核验。
+let grant = "";
+process.on("message", value => {
+  if (value && typeof value === "object" && "grant" in value && typeof value.grant === "string") grant = value.grant;
+});
+const owner = workspace.ownerSession();
+const serve = getRequestListener(async (request, { incoming }) => {
   const { headers, method, url } = incoming;
   const address = server.address();
   if (!address || typeof address === "string" ||
@@ -36,12 +44,32 @@ const serve = getRequestListener((_request, { incoming }) => {
     return new Response(null, { status: 403 });
   }
   if (headers.authorization !== "Bearer " + token) return new Response(null, { status: 401 });
-  return new Response(null, { status: method === "GET" && url === "/status" ? 204 : 404 });
+  if (method === "GET" && url === "/status") return new Response(null, { status: 204 });
+  if (method !== "POST" || (url !== "/research/read" && url !== "/research/write")) return new Response(null, { status: 404 });
+  const size = Number(headers["content-length"]);
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_COMMAND || headers["content-type"] !== "application/json") {
+    return new Response("INVALID_SIZE", { status: 413, headers: { Connection: "close" } });
+  }
+  const write = url === "/research/write";
+  const access: Authority = { id: owner.id, validate(project) {
+    if (!process.connected || (write && (!grant || headers["x-window"] !== grant))) throw new Error("DENIED");
+    owner.validate(project);
+  } };
+  try {
+    access.validate();
+    const value = await request.json();
+    if (!write) return Response.json(workspace.read(value, access));
+    const receipt = await workspace.execute(value, access);
+    return Response.json(receipt);
+  } catch (error) {
+    const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "WRITE_FAILED";
+    return new Response(code, { status: code === "DENIED" ? 403 : 409 });
+  }
 }, { overrideGlobalObjects: false });
 const server = createServer(serve);
 
 process.once("disconnect", () => {
-  server.close(() => workspace.close());
+  server.close(() => { try { owner.close(); } finally { workspace.close(); } });
   server.closeAllConnections();
 });
 server.listen(0, "127.0.0.1", () => {

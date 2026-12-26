@@ -1,128 +1,615 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { DesktopBridge, ServiceStatus } from "./bridge";
-import { Columns2, LayoutGrid, NotebookPen, SquareTerminal } from "lucide-react";
+import { FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
+import { followerVersions, type Command, type Directory, type Operation, type Research } from "./commands";
+import { SaveQueue, errorCode, type SaveState } from "./save-queue";
+import { Recovery, pendingSlot, type ImageImport, type Pending } from "./recovery";
+import { CardControls } from "./card-controls";
+import { Navigation } from "./navigation";
+import { Modal, usePreferences } from "./preferences";
 import { Draft } from "./draft";
-import { mountEditors } from "./editors";
+import { Editors } from "./editors";
 import "@toeverything/theme/style.css";
 import "./renderer.css";
 
-declare global {
-  interface Window { forkwise: DesktopBridge }
-}
-
-const message = {
-  starting: "正在连接本机服务…",
-  ready: "本机服务已连接",
-  offline: "本机服务已断开",
-  unavailable: "无法打开工作台，请检查目录权限或关闭其他实例后重试",
-};
-
-function ServicePanel() {
-  const [status, setStatus] = useState<ServiceStatus>("starting");
-  useEffect(() => {
-    if (status === "offline" || status === "unavailable") return;
-    let cancelled = false;
-    let timer: number;
-    async function refresh() {
-      const next = await window.forkwise.getServiceStatus().catch(() => "offline" as const);
-      if (cancelled) return;
-      setStatus(next);
-      timer = window.setTimeout(refresh, 1500);
-    }
-    void refresh();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [status]);
-
-  return (
-    <div className="service">
-      <p role="status" data-state={status}>{message[status]}</p>
-      {(status === "offline" || status === "unavailable") && <button onClick={async () => {
-        setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
-      }}>重新连接</button>}
-    </div>
-  );
-}
+declare global { interface Window { forkwise: DesktopBridge } }
+const blank: SaveState = { status: "saved", error: "" };
+const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,#project-menu");
 
 function Workbench() {
+  const prefs = usePreferences();
+  const { t } = prefs;
   const canvas = useRef<HTMLDivElement>(null);
-  const page = useRef<HTMLDivElement>(null);
+  const paper = useRef<HTMLDivElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const host = useRef<Editors | undefined>(undefined);
+  const queue = useRef<SaveQueue | undefined>(undefined);
+  const switching = useRef(false);
+  const pendingImage = useRef<Promise<void> | undefined>(undefined);
+  const failedImages = useRef<ImageImport[]>([]);
+  const creating = useRef(false);
+  const unconfirmed = useRef(false);
+  const revoked = useRef(false);
+  const [loadingImage, setLoadingImage] = useState(false);
+  const [media, setMedia] = useState<ImageImport>();
+  const [directory, setDirectory] = useState<Directory>();
+  const [scene, setScene] = useState<Research>();
+  const [status, setStatus] = useState<ServiceStatus>("starting");
+  const [saving, setSaving] = useState<SaveState>(blank);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [placement, setPlacement] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [writing, setWriting] = useState<string>();
+  const [title, setTitle] = useState<{ id: string; group: string }>();
   const [primary, setPrimary] = useState<"canvas" | "page">("canvas");
   const [together, setTogether] = useState(false);
   const [chat, setChat] = useState(false);
   const [chatActive, setChatActive] = useState(false);
   const [width, setWidth] = useState(window.innerWidth);
-
-  useEffect(() => mountEditors(canvas.current!, page.current!), []);
-  useEffect(() => {
-    const measure = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  // 沿用 workbench-layout 的退让阈值。缩窗只改变可见区域，不重写并排意图。
+  const [lookup, setLookup] = useState<"search" | "page">();
+  const [text, setText] = useState("");
+  const [denied, setDenied] = useState(false);
+  const [copyIndex, setCopyIndex] = useState<number>();
+  const [closed, setClosed] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [newRequest, setNewRequest] = useState<Pending>();
   const split = together && width >= 960;
   const chatVisible = chat && (width >= 800 || chatActive);
   const mainVisible = !chatVisible || width >= 800;
   const showCanvas = mainVisible && (split || primary === "canvas");
   const showPage = mainVisible && (split || primary === "page");
-  const select = (pane: "canvas" | "page") => {
-    setPrimary(pane);
-    setChatActive(false);
-  };
+  const current = scene?.cards.find(c => c.id === selected);
+  const written = scene?.cards.find(c => c.id === writing);
+  const deleted = scene?.deleted.find(d => d.id === writing);
+  const name = t("未命名卡片", "Untitled card");
+  const createLabel = t("新建卡片", "New card");
+  const lost = t("授权已失效，请从本机启动入口重新打开；未确认草稿已保留", "Access expired. Reopen the app. Unconfirmed drafts are retained.");
+  const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
+  const latest = useRef({ placement, writing, selected, showPage, together });
+  latest.current = { placement, writing, selected, showPage, together };
 
-  function openPage() {
-    select("page");
-    requestAnimationFrame(() => {
-      const root = page.current?.querySelector("affine-page-root");
-      root?.focus();
-      root?.focusFirstParagraph();
-    });
+  function reset() {
+    setSelected(null);
+    setTitle(undefined);
+    setWriting(undefined);
+    setPlacement(false);
+    setPrimary("canvas");
+    setTogether(false);
+    setChatActive(false);
+    setChat(false);
+    setLookup(undefined);
+    setText("");
+    setClosed(false);
+    setCopyIndex(undefined);
+    failedImages.current = [];
+    setMedia(undefined);
+    setLoadingImage(false);
+    setNewRequest(undefined);
+    setError("");
+    setNotice("");
+  }
+  function revoke() {
+    if (revoked.current) return;
+    revoked.current = true;
+    setBusy(false);
+    host.current?.dispose();
+    host.current = undefined;
+    queue.current = undefined;
+    setDirectory(undefined);
+    setScene(undefined);
+    setDenied(true);
+    setSaving({ status: "denied", error: "DENIED" });
+    reset();
+    requestAnimationFrame(() => document.getElementById("brand")?.focus());
   }
 
+  async function reveal(id: string, focus = true) {
+    const editor = host.current;
+    await pendingImage.current;
+    if (!editor || host.current !== editor) return;
+    setWriting(id);
+    setPrimary("page");
+    setChatActive(false);
+    setLookup(undefined);
+    setText("");
+    try { await editor.show(id, focus); }
+    catch (failure) { if (host.current === editor) fault(errorCode(failure)); }
+  }
+
+  function fault(code: string) {
+    if (code === "DENIED") { revoke(); return; }
+    setError(code === "MEDIA_INVALID" ? t("图片无法读取，请检查原件后重试。", "Cannot read image. Check the original and try again.")
+      : t("操作未保存，请重试。", "Could not save. Try again.") + " (" + code + ")");
+  }
+  async function drain() {
+    host.current?.flushGesture();
+    await pendingImage.current;
+    const ready = !queue.current || await queue.current.drain();
+    return ready && !creating.current && !pendingImage.current && !failedImages.current.length;
+  }
+  async function travel(direction: Travel, action?: string) {
+    const q = queue.current;
+    if (!q || !await drain() || q !== queue.current) return;
+    const currentAction = q.scene.history[direction].at(-1);
+    if (!currentAction || action && currentAction.id !== action) return;
+    await q.command({ type: direction === "undo" ? "history.undo" : "history.redo",
+      expected: q.scene.project.revision, action: currentAction.id });
+    if (q.paused) return;
+    if (currentAction.target !== latest.current.writing && currentAction.type === "body.edit") {
+      setNotice((direction === "undo" ? t("已撤销 · ", "Undid · ") : t("已重做 · ", "Redid · ")) + (currentAction.title || name));
+    }
+    if (currentAction.type === "card.delete" && direction === "undo" && latest.current.writing === currentAction.target) {
+      await reveal(currentAction.target);
+    }
+    if (currentAction.type === "card.create" && direction === "undo" && latest.current.writing === currentAction.target) {
+      setWriting(undefined);
+    }
+  }
+
+  async function remove(id: string) {
+    const q = queue.current;
+    if (!q || !await drain() || q !== queue.current) return;
+    const item = q.scene.cards.find(c => c.id === id);
+    if (!item) return;
+    await q.command({ type: "card.delete", id, expected: item.versions, followers: followerVersions(q.scene.drawings, item.item.id) });
+  }
+
+  async function create(x: number, y: number) {
+    const q = queue.current;
+    if (!q || !await drain() || q !== queue.current) return;
+    setPlacement(false);
+    const id = crypto.randomUUID(), group = crypto.randomUUID();
+    await q.command({ type: "card.create", id, group, x, y });
+    if (q.paused || q !== queue.current) return;
+    host.current?.resetTool();
+    host.current?.choose(id);
+    setSelected(id);
+    setTitle({ id, group });
+  }
+
+  function makeEditor(q?: SaveQueue): Editors {
+    const restoreCanvas = () => {
+      if (!q || q !== queue.current) return;
+      // 不能用 Y.applyUpdate 将未提交的本地手势“倒退”。从已提交画布重建，
+      // 原卡草稿由队列独立保管，恢复时仍使用它自己的正文版本。
+      const { writing, selected } = latest.current;
+      host.current?.dispose();
+      const editor = makeEditor(q);
+      host.current = editor;
+      if (selected) editor.choose(selected);
+      if (writing) void editor.show(writing).catch(error => { if (editor === host.current) fault(errorCode(error)); });
+    };
+    return new Editors(canvas.current!, paper.current!, {
+      select(id) {
+        setSelected(id);
+        if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false);
+      },
+      open: id => void reveal(id), title: id => setTitle({ id, group: crypto.randomUUID() }),
+      create: (x, y) => void create(x, y), remove: id => void remove(id),
+      travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
+      restoreCanvas,
+      command: (cmd: Operation) => {
+        if (!q || q !== queue.current) return;
+        void q.command(cmd).then(() => { if (q.paused) restoreCanvas(); });
+      },
+    }, q);
+  }
+
+  async function activate(dir: Directory, next?: Research) {
+    const drafts = next && await new Recovery(dir.activation, next.project.id).entries();
+    if (revoked.current) return;
+    host.current?.dispose();
+    reset();
+    setSaving(blank);
+    setError("");
+    setDirectory(dir);
+    setScene(next);
+    queue.current = undefined;
+    if (!next) { host.current = makeEditor(); return; }
+    const q = new SaveQueue(dir.activation, next, async (data, cmd, settled) => {
+      if (queue.current !== q) return;
+      await host.current?.update(data, cmd, settled);
+      if (queue.current !== q) return;
+      setScene(data);
+      setDirectory(prev => prev && ({ ...prev, projects: prev.projects.map(p => p.id === data.project.id ? data.project : p) }));
+      if (!data.cards.some(c => c.id === latest.current.selected)) setSelected(null);
+    }, state => {
+      if (queue.current !== q) return;
+      setSaving(state);
+      if (state.status === "denied") revoke();
+    });
+    queue.current = q;
+    host.current = makeEditor(q);
+    localStorage.setItem("active:" + dir.activation, next.project.id);
+    // 读取并设置上次的删除面板要与 reset 同步完成，不能被空的中间态覆盖。
+    const last = localStorage.getItem("page:" + dir.activation + ":" + next.project.id);
+    if (last && next.deleted.some(d => d.id === last)) {
+      setWriting(last);
+      setPrimary("page");
+    } else if (last) {
+      localStorage.removeItem("page:" + dir.activation + ":" + next.project.id);
+    }
+    const images = q.initialize(drafts!);
+    failedImages.current = images;
+    setMedia(images[0]);
+  }
+
+  async function load(projectId?: string) {
+    if (switching.current) return false;
+    switching.current = true;
+    setBusy(true);
+    try {
+      if (!await drain()) return false;
+      const dir = await window.forkwise.readResearch({ type: "directory" });
+      const last = localStorage.getItem("active:" + dir.activation);
+      const id = projectId ?? dir.projects.find(p => p.id === last)?.id ?? dir.projects[0]?.id;
+      if (id && !dir.projects.some(p => p.id === id)) throw new Error("ACCESS_CHANGED");
+      const data = id ? await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }) : undefined;
+      const journal = new Recovery(dir.activation, "_workspace");
+      const pending = (await journal.entries()).pending[0];
+      if (revoked.current) return false;
+      await activate(dir, data);
+      if (revoked.current) return false;
+      unconfirmed.current = !!pending;
+      setNewRequest(pending);
+      return true;
+    } catch (failure) {
+      if (errorCode(failure) === "DENIED") revoke();
+      else setError(switchFailed);
+      return false;
+    } finally { switching.current = false; setBusy(false); }
+  }
+
+  async function change(name: string, rename: boolean) {
+    if (!directory || switching.current || !await drain() || revoked.current || creating.current) return false;
+    setBusy(true);
+    setError("");
+    try {
+      if (rename) {
+        const q = queue.current!;
+        await q.command({ type: "project.rename", expected: q.scene.project.versionId, name });
+        return !q.paused;
+      }
+      creating.current = true;
+      const journal = new Recovery(directory.activation, "_workspace");
+      const request: Command = newRequest?.request ?? { type: "project.create", commandId: crypto.randomUUID(),
+        projectId: crypto.randomUUID(), activation: directory.activation, name };
+      const pending = { request };
+      await journal.put(pendingSlot(request), pending);
+      if (revoked.current) return false;
+      unconfirmed.current = true;
+      setNewRequest(pending);
+      const prior = newRequest && await window.forkwise.readResearch({ type: "receipt", request,
+        projectId: request.projectId, activation: request.activation });
+      const receipt = prior || await window.forkwise.applyCommand(request);
+      if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
+      await journal.remove(pendingSlot(request));
+      if (revoked.current) return false;
+      unconfirmed.current = false;
+      setNewRequest(undefined);
+      creating.current = false;
+      return await load(request.projectId);
+    } catch (failure) { if (!revoked.current) fault(errorCode(failure)); return false; }
+    finally { creating.current = false; setBusy(false); }
+  }
+
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => { window.removeEventListener("resize", resize); host.current?.dispose(); };
+  }, []);
+  useEffect(() => {
+    if (denied) return;
+    let cancelled = false, timer = 0;
+    async function check() {
+      const state = await window.forkwise.getServiceStatus().catch(() => "offline" as const);
+      if (cancelled) return;
+      setStatus(state);
+      if (state === "ready") {
+        if (!host.current) await load();
+        else {
+          try {
+            const list = await window.forkwise.readResearch({ type: "directory" });
+            const active = queue.current?.scene.project.id;
+            if (active && (!list.projects.some(p => p.id === active) || list.activation !== queue.current?.scope.activation)) revoke();
+          } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(check, 1400);
+    }
+    void check();
+    return () => { clearTimeout(timer); cancelled = true; };
+  }, [denied]);
+  useLayoutEffect(() => { host.current?.redraw(); }, [prefs.language]);
+  useEffect(() => {
+    if (directory && scene?.project.id) {
+      const key = "page:" + directory.activation + ":" + scene.project.id;
+      if (writing && showPage) localStorage.setItem(key, writing);
+      else if (!switching.current) localStorage.removeItem(key);
+    }
+  }, [directory?.activation, writing, showPage, scene?.project.id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const route = (direction: Travel) => {
+      if (shortcutText(document.activeElement)) document.execCommand(direction);
+      else void travel(direction);
+    };
+    const menu = window.forkwise.onHistory(route);
+    const close = window.forkwise.onClosing(async () => {
+      const allowed = await drain() && !unconfirmed.current;
+      if (!allowed) setClosed(true);
+      return allowed;
+    });
+    window.addEventListener("keydown", event => {
+      if (event.isComposing || event.keyCode === 229 || shortcutText(event.target as Element)) return;
+      if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        route(event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo");
+      }
+      if (event.key === "Escape") setPlacement(false);
+    }, { capture: true, signal: controller.signal });
+    window.addEventListener("beforeinput", event => {
+      if (shortcutText(event.target as Element) || !["historyUndo", "historyRedo"].includes(event.inputType)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void travel(event.inputType === "historyUndo" ? "undo" : "redo");
+    }, { capture: true, signal: controller.signal });
+    return () => { controller.abort(); menu(); close(); };
+  }, []);
+  const message = {
+    starting: t("正在连接本机服务…", "Connecting…"), ready: t("本机服务已连接", "Connected locally"),
+    offline: t("本机服务已断开", "Local service offline"),
+    unavailable: t("无法打开工作台，请检查目录权限或关闭其他实例后重试", "Cannot open workspace. Check permissions or close other instances."),
+  };
+  const onView = (pane: "canvas" | "page" | "split") => {
+    queue.current?.boundary();
+    setChatActive(false);
+    if (pane === "canvas") { setTogether(false); setPrimary("canvas"); return; }
+    setTogether(pane === "split");
+    const id = written?.id ?? current?.id;
+    if (id) void reveal(id);
+    else if (deleted) setPrimary("page");
+    else setLookup("page");
+  };
+  const begin = () => {
+    host.current?.resetTool();
+    setPlacement(true);
+    setSelected(null);
+    setNotice("");
+  };
+  const go = (id: string) => {
+    const card = scene?.cards.find(c => c.id === id);
+    if (!card) return;
+    if (lookup === "page") void reveal(id);
+    else {
+      onView("canvas");
+      requestAnimationFrame(() => host.current?.locate(card));
+    }
+    setLookup(undefined);
+    setText("");
+  };
+  const attach = async () => {
+    const q = queue.current;
+    if (!q || !current || !await drain()) return;
+    const item = q.scene.cards.find(c => c.id === current.id);
+    if (item) await q.command({ type: "annotation.add", id: crypto.randomUUID(), target: item.id, expected: item.item.versionId });
+  };
+  const importImage = (entry: ImageImport, retry = false) => {
+    const editor = host.current, q = queue.current;
+    if (!editor || !q) return;
+    setLoadingImage(true);
+    setError("");
+    const prior = pendingImage.current;
+    const task = (async () => {
+      await prior;
+      if (host.current !== editor || queue.current !== q) return;
+      await q.journal.put("image:" + entry.ticket, entry);
+      if (retry) {
+        if (!q.scene.cards.some(c => c.id === entry.card)) throw new Error("DELETED");
+        setWriting(entry.card);
+        setPrimary("page");
+        setChatActive(false);
+        await editor.show(entry.card);
+      }
+      await editor.image(entry);
+      await q.journal.remove("image:" + entry.ticket);
+      if (queue.current !== q) return;
+      failedImages.current = failedImages.current.filter(img => img.ticket !== entry.ticket);
+      setMedia(failedImages.current[0]);
+    })().catch(() => {
+      if (queue.current !== q) return;
+      if (!failedImages.current.includes(entry)) failedImages.current.push(entry);
+      setMedia(failedImages.current[0]);
+    }).finally(() => {
+      if (pendingImage.current === task) {
+        pendingImage.current = undefined;
+        setLoadingImage(false);
+      }
+    });
+    pendingImage.current = task;
+  };
+  const upload = (file?: File) => {
+    if (!file || !written) return;
+    importImage({ file, card: written.id, id: crypto.randomUUID(), block: crypto.randomUUID(), ticket: crypto.randomUUID() });
+  };
+  const removeImage = async (entry: ImageImport) => {
+    const q = queue.current;
+    if (!q) return;
+    try { await q.journal.remove("image:" + entry.ticket); }
+    catch { fault("RECOVERY_FAILED"); return; }
+    if (q !== queue.current) return;
+    failedImages.current = failedImages.current.filter(img => img !== entry);
+    setMedia(failedImages.current[0]);
+    setClosed(false);
+  };
+  const retry = () => {
+    setError("");
+    void queue.current?.retry().then(() => { if (!queue.current?.paused) setClosed(false); });
+  };
+  const removeRejected = async () => {
+    const q = queue.current;
+    if (!q) return;
+    try {
+      const result = await q.removeRejectedImages();
+      if (q !== queue.current || !result) return;
+      await host.current?.reloadBody(result.card, result.removed);
+      if (!q.paused) setClosed(false);
+    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+  };
+  const compareCopy = async (mine: boolean) => {
+    if (copyIndex === undefined || !queue.current) return;
+    const q = queue.current;
+    try {
+      await q.compareCopy(copyIndex, mine);
+      if (q === queue.current) setCopyIndex(undefined);
+    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+  };
+  const copy = copyIndex !== undefined && queue.current?.copy(copyIndex);
+  const indicator = loadingImage ? "saving" : media ? "failed" : saving.status;
+  const isEditing = !!current && title?.id === current.id;
+  const saveCaption = {
+    saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
+    failed: t("保存失败", "Save failed"), conflict: t("版本冲突", "Version conflict"),
+    denied: lost, recover: t("有未确认的草稿或操作", "Unsaved drafts or operations found"),
+  };
+
   return <>
-    <header className="topbar">
-      <span className="brand">见岔</span>
-      <nav aria-label="工作区">
-        <button aria-pressed={showCanvas && !split} onClick={() => { setTogether(false); select("canvas"); }}><LayoutGrid />画布</button>
-        <button aria-pressed={showPage && !split} onClick={() => { setTogether(false); openPage(); }}><NotebookPen />写字板</button>
-        <button aria-pressed={split} onClick={() => { setTogether(true); openPage(); }}>
-          <Columns2 />并排
-        </button>
-      </nav>
-      <button className="codex-toggle" aria-pressed={chatVisible} onClick={() => {
-        setChat(!chatVisible);
-        setChatActive(!chatVisible);
-      }}><SquareTerminal />Codex</button>
-    </header>
-    <div className="panes" data-split={split}
-      onDragOverCapture={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-      onDropCapture={event => {
-        if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); }
-      }}
-      onPasteCapture={event => {
-        if (event.clipboardData.files.length) { event.preventDefault(); event.stopPropagation(); }
-      }}>
-      <div ref={canvas} className="canvas" aria-label="画布" hidden={!showCanvas}
-        onPointerDownCapture={() => select("canvas")}
-        onDoubleClickCapture={event => {
-          if ((event.target as HTMLElement).closest("fw-reference-card")) openPage();
-        }}/>
-      <section className="paper" aria-label="写字板" hidden={!showPage} onPointerDownCapture={() => select("page")}>
-        <h1>未命名卡片</h1>
-        <div className="affine-page-viewport" ref={page} />
+    <Navigation key={String(denied)} projects={directory?.projects ?? []} active={scene?.project}
+      prefs={prefs} width={width} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
+      chat={chatVisible} busy={busy} error={error} select={load} change={change} view={onView}
+      toggleChat={() => { setChat(!chatVisible); setChatActive(!chatVisible); }}
+      search={() => setLookup("search")} />
+    <div className="panes" data-split={split} onDragOverCapture={event => {
+      if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+    }} onDropCapture={event => {
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if ((event.target as Element).closest(".paper")) for (const file of event.dataTransfer.files) upload(file);
+    }} onPasteCapture={event => {
+      if (!event.clipboardData.files.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if ((event.target as Element).closest(".paper")) for (const file of event.clipboardData.files) upload(file);
+    }}>
+      <div className="canvas" ref={canvas} id="project-canvas" aria-label={t("画布", "Canvas")} hidden={!showCanvas}
+        data-placement={placement} data-empty={!scene} onPointerDownCapture={() => { setPrimary("canvas"); setChatActive(false); }}/>
+      <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage}
+        onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
+        <header>
+          <h1><span>{t("正在编辑", "Editing")}</span>{written?.title || name}</h1>
+          <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
+          <button disabled={!written} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
+          <input type="file" ref={file} hidden accept="image/png,image/jpeg,image/gif,image/webp"
+            onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
+          <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
+            await pendingImage.current;
+            host.current?.closePage();
+            setWriting(undefined);
+            onView("canvas");
+          }}><X /></button>
+        </header>
+        {deleted && <div className="deletion">
+          <p>{t("这张卡片已删除", "This card has been deleted")}</p>
+          <button disabled={scene?.history.undo.at(-1)?.id !== deleted.action}
+            onClick={() => void travel("undo", deleted.action)}>{t("撤销删除", "Undo deletion")}</button>
+        </div>}
+        <div className="affine-page-viewport" ref={paper} hidden={!written}/>
       </section>
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} onPointerDownCapture={() => setChatActive(true)}>
-        <Draft />
+        <Draft key={scene?.project.id ?? "welcome"} english={prefs.language === "en"} />
       </aside>
     </div>
-    <footer className="statusbar">
-      <span>临时工作台 · 关闭窗口后内容将丢失</span>
-      <ServicePanel />
-    </footer>
+    {directory && !scene && <section className="welcome" aria-label={t("尚无研究", "No research")}>
+      <h1>{t("从一个想法开始", "Start with an idea")}</h1>
+      <button className="primary" onClick={() => document.querySelector<HTMLButtonElement>("header .new-project")?.click()}>
+        <Plus />{t("创建研究", "Create research")}</button>
+    </section>}
+    {scene && showCanvas && <>
+      {!scene.cards.length && !scene.drawings.length && !placement && <section className="welcome" aria-label={t("从一个想法开始", "Start with an idea")}>
+        <h1>{t("从一个想法开始", "Start with an idea")}</h1>
+        <button className="primary" onClick={begin}><Plus />{createLabel}</button>
+      </section>}
+      <div className="island actions-bar">
+        <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}><Plus /></button>
+        <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
+          onClick={() => void travel("undo")}><Undo2 /></button>
+        <button aria-label={t("重做", "Redo")} disabled={!scene.history.redo.length}
+          onClick={() => void travel("redo")}><Redo2 /></button>
+      </div>
+      {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
+      {current && <CardControls key={current.id} card={current} t={t} editing={isEditing}
+        bounds={() => host.current?.rect(current.id)}
+        begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
+        type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
+        done={() => { queue.current?.boundary(); setTitle(undefined); }}
+        composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
+        open={() => void reveal(current.id)} attach={() => void attach()} remove={() => void remove(current.id)} />}
+    </>}
+    {lookup && <Modal t={t} title={lookup === "page" ? t("选择卡片", "Choose a card") : t("搜索卡片", "Search cards")}
+      close={() => { setLookup(undefined); setText(""); }}>
+      <label className="search"><Search /><input placeholder={t("搜索卡片标题", "Search card titles")} value={text}
+        onChange={e => setText(e.currentTarget.value)}/></label>
+      <div className="project-list">
+        {scene?.cards.filter(c => c.title.toLowerCase().includes(text.toLowerCase())).map(c =>
+          <button key={c.id} onClick={() => go(c.id)}>{c.title || name}</button>)}
+        {!scene?.cards.length && <p>{t("当前研究还没有卡片", "No cards in this project")}</p>}
+      </div>
+    </Modal>}
+    <div className="service" data-save={indicator}>
+      <p role="status" data-state={status} title={message[status]}>{status === "ready" && scene ? saveCaption[indicator] : message[status]}</p>
+      {!!queue.current?.copyCount && <button onClick={() => setCopyIndex(0)}>{t("恢复副本", "Recovery copy")}</button>}
+      {(status === "offline" || status === "unavailable") && <button onClick={async () => {
+        setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
+      }}>{t("重新连接", "Reconnect")}</button>}
+    </div>
+    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest) &&
+      <div className="island feedback" role="alert">
+        {media && <>
+          <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
+          <button disabled={loadingImage} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
+          <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
+        </>}
+        {denied ? lost : error || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
+          : newRequest ? t("创建研究结果待确认", "Research creation needs confirmation") : notice || saveCaption[indicator])}
+        {newRequest && <button onClick={() => void change("", false)}>{t("查回原请求", "Check original request")}</button>}
+        {!!queue.current?.rejectedImages.length && <>
+          <span>{queue.current.rejectedImages.map(u => u.name).join("、")} · {t("原件无效", "Invalid image")}</span>
+          <button onClick={() => void removeRejected()}>{t("移除失败图片", "Remove failed image")}</button>
+        </>}
+        {queue.current?.canReloadCanvas && <button onClick={() => void queue.current?.reloadCanvas()}>
+          {t("放弃这次手势并重载画布", "Discard gesture and reload")}</button>}
+        {["recover", "failed"].includes(saving.status) && <button onClick={retry}>
+          {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
+        {(error || notice) && <button aria-label={t("关闭", "Close")} onClick={() => { setNotice(""); setError(""); }}><X /></button>}
+      </div>}
+    {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>
+      <p>{scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
+      {(queue.current?.copyCount ?? 0) > 1 && <div className="actions">
+        <button disabled={!copyIndex} onClick={() => setCopyIndex(copyIndex! - 1)}>{t("上一份", "Previous")}</button>
+        <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
+      </div>}
+      <h3>{t("我的草稿", "My draft")}</h3><pre>{copy.draft}</pre>
+      <h3>{t("已保存的内容", "Saved version")}</h3><pre>{copy.original}</pre>
+      {scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
+        <button onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>
+        {copy.hasSaved && <button onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}
+      </div>}
+    </Modal>}
+    {saving.status === "conflict" && <Modal t={t} title={saveCaption.conflict}
+      close={() => setSaving({ status: "failed", error: "CONFLICT" })}>
+      <h3>{t("已保存的内容", "Saved version")}</h3><pre>{saving.original}</pre>
+      <h3>{t("我的草稿", "My draft")}</h3><pre>{saving.draft}</pre>
+      <p>{t("选择前会另存恢复副本。", "A recovery copy will be kept before applying your choice.")}</p>
+      <div className="actions">
+        <button onClick={() => void queue.current?.resolve(false)}>{t("保留已保存的内容", "Keep saved version")}</button>
+        <button onClick={() => void queue.current?.resolve(true)}>{t("保留我的草稿", "Keep my draft")}</button>
+      </div>
+    </Modal>}
   </>;
 }
 

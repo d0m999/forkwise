@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, protocol, session } from "electron";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { entry } from "./bridge";
@@ -17,11 +18,15 @@ const assets = new Map<string, [string, string]>([
 const service = new LocalService();
 
 app.whenReady().then(async () => {
-  // 工作台暂存于内存，不提供会丢弃本次编辑的默认刷新菜单。
+  // 研究历史与标题、搜索和对话输入各有自己的撤销范围。
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" },
     { label: "文件", submenu: [{ role: "close" }] },
-    { role: "editMenu", label: "编辑" },
+    { label: "编辑", submenu: [
+      { label: "撤销", id: "research.undo", accelerator: "CmdOrCtrl+Z", click: () => contents.send("research:history", "undo") },
+      { label: "重做", id: "research.redo", accelerator: "Shift+CmdOrCtrl+Z", click: () => contents.send("research:history", "redo") },
+      { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" },
+    ] },
     { label: "显示", submenu: [
       { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" },
     ] },
@@ -46,7 +51,7 @@ app.whenReady().then(async () => {
 
   const window = new BrowserWindow({
     title: "见岔（Forkwise）",
-    width: 1320, height: 820, minWidth: 480, minHeight: 420,
+    width: 1320, height: 820, minWidth: 320, minHeight: 320,
     show: false,
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -73,6 +78,47 @@ app.whenReady().then(async () => {
       return operation();
     });
   }
+
+  const allowed = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+    !window.isDestroyed() && event.sender === contents &&
+    event.senderFrame === contents.mainFrame && event.senderFrame?.url === entry;
+  for (const operation of ["read", "write"] as const) {
+    ipcMain.handle("research:" + operation, (event, ...args) => {
+      if (!allowed(event) || args.length !== 1 ||
+          (operation === "write" && (!window.isVisible() || window.isMinimized()))) throw new Error("DENIED");
+      return service.request(operation, args[0]);
+    });
+  }
+  const visibility = () => service.setWritable(window.isVisible() && !window.isMinimized());
+  window.on("show", visibility);
+  window.on("restore", visibility);
+  window.on("hide", () => service.setWritable(false));
+  window.on("minimize", () => service.setWritable(false));
+
+  let mounted = false;
+  let waiting = "";
+  let drained = false;
+  ipcMain.on("research:mounted", event => { if (allowed(event)) mounted = true; });
+  contents.on("render-process-gone", () => {
+    mounted = false;
+    waiting = "";
+    if (window.isDestroyed() || closing) return;
+    void window.loadURL(entry);
+  });
+  window.on("close", event => {
+    if (!mounted || drained || contents.isDestroyed() || contents.isCrashed()) return;
+    event.preventDefault();
+    if (waiting) return;
+    waiting = randomUUID();
+    contents.send("research:closing", waiting);
+  });
+  ipcMain.on("research:closed", (event, nonce, ready) => {
+    if (!allowed(event) || !waiting || nonce !== waiting) return;
+    waiting = "";
+    if (ready !== true) { closing = false; return; }
+    drained = true;
+    window.close();
+  });
 
   await service.start();
   await window.loadURL(entry);

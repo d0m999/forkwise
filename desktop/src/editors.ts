@@ -9,15 +9,20 @@ import { TemplateViewExtension } from "@blocksuite/affine-gfx-template/view";
 import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view";
 import { BlockViewExtension, GfxBlockComponent } from "@blocksuite/std";
 import { GfxControllerIdentifier } from "@blocksuite/std/gfx";
-import { Text } from "@blocksuite/store";
-import type { EmbedLinkedDocModel, ParagraphBlockModel } from "@blocksuite/affine-model";
+import { Text, type Store } from "@blocksuite/store";
+import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
-import { of } from "rxjs";
+import { BehaviorSubject } from "rxjs";
 import * as Y from "yjs";
 import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/edgeless-editor";
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
-import { initDocFromProps } from "../.upstream/affine/packages/frontend/core/src/blocksuite/initialization";
+import { DefaultTool } from "@blocksuite/affine-block-surface";
+import { cardExcerpt, decodeBytes, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
+import { followerVersions, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
+import type { SaveQueue } from "./save-queue";
+import type { Draft, ImageImport } from "./recovery";
+import type { Travel } from "./bridge";
 import { WorkspaceImpl } from "../.upstream/affine/packages/frontend/core/src/modules/workspace/impls/workspace";
 
 customElements.define("page-editor", PageEditor);
@@ -27,90 +32,496 @@ const views = new ViewExtensionManager(getInternalViewExtensions().filter(
     view !== LinkViewExtension && view !== TemplateViewExtension,
 ));
 
-views.configure(ParagraphViewExtension, { getPlaceholder: () => "在这里写正文…" });
+const english = () => document.documentElement.lang === "en";
+views.configure(ParagraphViewExtension, { getPlaceholder: () => english() ? "Start writing…" : "在这里写正文…" });
+interface CardView { title: string; excerpt: string }
+const cardViews = new WeakMap<Store, Map<string, CardView>>();
 
-// 保留原生引用模型和拖动行为，仅显示当前正文的只读摘录。
 class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
   override renderGfxBlock() {
     const id = this.model.props.pageId;
-    const body = this.store.workspace.getDoc(id)?.getStore({ id });
-    if (!body) return null;
-    const first = body.root?.children.find(block => block.flavour === "affine:note")?.children[0];
-    const text = first?.flavour === "affine:paragraph" ? (first as ParagraphBlockModel).props.text : null;
-    const prefix = text?.sliceToDelta(0, 80).map(part => part.insert).join("") ?? "";
-    const excerpt = text && text.length > 80
-      ? prefix.replace(/[+−-]?[0-9.,]+$|[\uD800-\uDBFF]$/u, "") + "…"
-      : prefix;
-    return html`<article class="reference-card">
-      <strong>未命名卡片</strong>
-      <p>${excerpt || "双击卡片，开始写正文"}</p>
+    const data = cardViews.get(this.store)?.get(id);
+    if (!data) return null;
+    return html`<article class="reference-card" data-card=${id.slice(5)}>
+      <strong>${data.title || (english() ? "Untitled card" : "未命名卡片")}</strong>
+      <p>${data.excerpt}</p>
     </article>`;
   }
 }
 customElements.define("fw-reference-card", ReferenceCard);
 
-export function mountEditors(canvas: HTMLElement, paper: HTMLElement) {
-  const rootDoc = new Y.Doc({ guid: "workspace" });
-  const workspace = new WorkspaceImpl({
-    id: "temporary", rootDoc, projectedTitles$: of({}),
-    inventory$: of({
-      ready: true, cacheToken: 1, clocks: {},
-      docs: ["canvas", "body:1"].map(docId => ({ docId, timestamp: Date.now(), lifecycle: null, lifecycleChangedAt: null })),
-    }),
-  });
-  const unavailable = () => { throw new Error("当前工作台仅支持一张临时卡片"); };
-  workspace.createDoc = workspace.removeDoc = unavailable;
-  workspace.meta.addDocMeta = workspace.meta.removeDocMeta = unavailable;
-  workspace.meta.setDocMeta = () => {};
-  const board = workspace.getDoc("canvas")!.getStore({ id: "canvas" });
-  const body = workspace.getDoc("body:1")!.getStore({ id: "body:1" });
-  initDocFromProps(body);
-  let cardId: string;
-  board.load(() => {
-    const root = board.addBlock("affine:page", { title: new Text() });
-    const surface = board.addBlock("affine:surface", {}, root);
-    cardId = board.addBlock("affine:embed-linked-doc", {
-      pageId: body.id, style: "horizontal", xywh: "[-150,-84,300,168]",
-    }, surface);
-    board.history.undoManager.clear();
-  });
-  // 仅保护这张尚无重建入口的临时卡，其他图形仍由 Edgeless 正常编辑。
-  const remove = board.deleteBlock.bind(board);
-  board.deleteBlock = (model, options) => {
-    if ((typeof model === "string" ? model : model.id) !== cardId) remove(model, options);
+type EditHost = {
+  select(id: string | null): void;
+  open(id: string): void;
+  title(id: string): void;
+  create(x: number, y: number): void;
+  remove(id: string): void;
+  travel(direction: Travel): void;
+  command(command: Operation): void;
+  fault(error: string): void;
+  restoreCanvas(): void;
+  placement(): boolean;
+};
+const inventory = (scene: Research | undefined, omit = "") => ({
+  ready: true, cacheToken: scene?.project.revision ?? 0, clocks: {},
+  docs: ["canvas", ...(scene?.cards.map(c => c.body.id) ?? [])].filter(id => id !== omit)
+    .map(docId => ({ docId, timestamp: 0, lifecycle: null, lifecycleChangedAt: null })),
+});
+const remote = Symbol("committed");
+
+function contains(element: Element | null, event: MouseEvent) {
+  const rect = element?.getBoundingClientRect();
+  return !!rect && rect.left <= event.clientX && event.clientX < rect.right && rect.top <= event.clientY && event.clientY < rect.bottom;
+}
+function toolHit(event: MouseEvent) {
+  return event.composedPath().some(e => e instanceof Element &&
+    e.matches("button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete,edgeless-toolbar-widget,affine-toolbar-widget"));
+}
+
+export class Editors {
+  private readonly root = new Y.Doc();
+  private readonly docs = new BehaviorSubject(inventory(undefined));
+  private readonly titles = new BehaviorSubject<Record<string, string>>({});
+  private readonly workspace: WorkspaceImpl;
+  private readonly board: Store;
+  private readonly editor = document.createElement("edgeless-editor");
+  private readonly views = new Map<string, CardView>();
+  private readonly uploads = new Map<string, Upload>();
+  private readonly abort = new AbortController();
+  private readonly gfx;
+  private readonly stores = new Map<string, Store>();
+  private readonly versions = new Map<string, string>();
+  private readonly recent: string[] = [];
+  private scene: Research | undefined;
+  private page: Store | undefined;
+  private reading = 0;
+  private boardTimer = 0;
+  private previewTimer = 0;
+  private held = false;
+  private changed = false;
+  private recentHit = "";
+  private doubleTarget = "";
+  private pan: { id: number; x: number; y: number; cx: number; cy: number } | undefined;
+  private lastDrag: { x: number; y: number } | undefined;
+  private discardClick = false;
+
+  constructor(private canvas: HTMLElement, private paper: HTMLElement, private events: EditHost, private queue?: SaveQueue) {
+    this.scene = queue?.scene;
+    const unavailable = () => { throw new Error("请使用见岔的研究命令"); };
+    this.workspace = new WorkspaceImpl({
+      id: this.scene?.project.id ?? "welcome", rootDoc: this.root,
+      projectedTitles$: this.titles, inventory$: this.docs,
+      blobSource: {
+        name: "workspace", readonly: true, list: async () => [],
+        set: async () => unavailable(), delete: async () => unavailable(),
+        get: async id => {
+          const pending = this.uploads.get(id);
+          if (!this.queue) return null;
+          const value = pending ?? await window.forkwise.readResearch({ type: "asset", ...this.queue.scope, id });
+          return new Blob([decodeBytes(value.base64)], { type: value.mime });
+        },
+      },
+    });
+    this.workspace.createDoc = this.workspace.removeDoc = unavailable;
+    this.workspace.meta.addDocMeta = this.workspace.meta.removeDocMeta = unavailable;
+    this.workspace.meta.setDocMeta = () => {};
+    this.board = this.workspace.getDoc("canvas")!.getStore({ id: "canvas" });
+    cardViews.set(this.board, this.views);
+    if (this.scene) {
+      this.directory(this.scene);
+      Y.applyUpdate(this.board.spaceDoc, decodeBytes(this.scene.canvas.state), remote);
+      this.board.load();
+    } else {
+      this.board.load(() => {
+        const page = this.board.addBlock("affine:page", { title: new Text() });
+        this.board.addBlock("affine:surface", {}, page);
+      });
+      this.board.readonly = true;
+    }
+    this.routeHistory(this.board);
+    this.editor.doc = this.board;
+    this.editor.specs = [...canvasTools(views.get("edgeless")), BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
+    canvas.replaceChildren(this.editor);
+    this.gfx = this.editor.std.get(GfxControllerIdentifier);
+    // 上游缩放容器时固定左上角。整个画布隐藏到 0×0 期间没有有效左上角，
+    // 再显示时恢复原中心，避免写字板往返后卡片偏移半个窗口。
+    const viewport = this.gfx.viewport;
+    let hiddenCenter: [number, number] | undefined;
+    const resize = viewport.resizeStarted.subscribe(({ width, height }) => {
+      if (!width || !height || this.canvas.hidden) {
+        hiddenCenter ??= [viewport.centerX, viewport.centerY];
+      } else if (hiddenCenter) {
+        const [x, y] = hiddenCenter;
+        hiddenCenter = undefined;
+        queueMicrotask(() => {
+          if (!this.abort.signal.aborted && !this.canvas.hidden) viewport.setCenter(x, y, true, false);
+        });
+      }
+    });
+    this.abort.signal.addEventListener("abort", () => resize.unsubscribe());
+    this.gfx.selection.slots.updated.subscribe(() => {
+      const selected = this.gfx.selection.selectedIds;
+      const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
+      this.events.select(current ? current.id : null);
+    });
+    const options = { capture: true, signal: this.abort.signal };
+    canvas.addEventListener("pointerdown", this.pointerDown, options);
+    canvas.addEventListener("pointermove", this.pointerMove, options);
+    window.addEventListener("pointerup", this.pointerUp, options);
+    window.addEventListener("pointercancel", this.pointerUp, options);
+    canvas.addEventListener("click", this.click, options);
+    canvas.addEventListener("dblclick", this.doubleClick, options);
+    canvas.addEventListener("keydown", this.guard, options);
+    canvas.addEventListener("cut", this.guard, options);
+    this.board.spaceDoc.on("update", this.onBoard);
+    paper.addEventListener("beforeinput", event => {
+      const id = (event.target as Element).closest("[data-block-id]")?.getAttribute("data-block-id") ?? "";
+      this.queue?.inputType(event.inputType, id);
+    }, options);
+    paper.addEventListener("compositionstart", () => this.queue?.startComposition(), options);
+    paper.addEventListener("compositionend", () => queueMicrotask(() => this.queue?.endComposition()), options);
+    paper.addEventListener("pointerdown", () => this.queue?.boundary(), options);
+    paper.addEventListener("focusout", () => this.queue?.boundary(), options);
+    paper.addEventListener("keydown", event => {
+      if (/^(Arrow|Home|End|Page|Tab|Enter)/.test(event.key) || (event.metaKey || event.ctrlKey) && /^[biuvx]$/i.test(event.key)) {
+        this.queue?.boundary();
+      }
+    }, options);
+  }
+
+  private routeHistory(store: Store) {
+    const manager = store.history.undoManager;
+    manager.clear();
+    manager.trackedOrigins.delete(store.spaceDoc.clientID);
+    manager.undo = () => { this.events.travel("undo"); return null; };
+    manager.redo = () => { this.events.travel("redo"); return null; };
+    store.undo = () => this.events.travel("undo");
+    store.redo = () => this.events.travel("redo");
+  }
+
+  private directory(scene: Research, settled?: Draft) {
+    this.docs.next(inventory(scene));
+    this.titles.next(Object.fromEntries(scene.cards.map(c => [c.body.id, c.title])));
+    for (const card of scene.cards) {
+      const id = card.body.id;
+      const old = this.views.get(id);
+      const draft = this.queue?.protectedBody(card.id);
+      this.views.set(id, { title: card.title, excerpt: old && draft && draft !== settled ? old.excerpt : card.excerpt });
+    }
+    for (const id of this.views.keys()) if (!this.workspace.getDoc(id)) this.views.delete(id);
+  }
+
+  private onBoard = (_: Uint8Array, origin: unknown) => {
+    if (origin === remote || !this.scene) return;
+    this.changed = true;
+    if (!this.held) this.finishGesture();
   };
-  const editor = document.createElement("edgeless-editor");
-  editor.doc = board;
-  editor.specs = [...canvasTools(views.get("edgeless")), BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
-  canvas.replaceChildren(editor);
-  const selection = editor.std.get(GfxControllerIdentifier).selection;
-  const guardCanvas = (event: KeyboardEvent | ClipboardEvent) => {
-    if (selection.editing) return;
+
+  private finishGesture() {
+    if (!this.changed) return;
+    clearTimeout(this.boardTimer);
+    this.boardTimer = window.setTimeout(() => this.flushGesture(), 45);
+  }
+
+  flushGesture() {
+    if (!this.changed) return;
+    clearTimeout(this.boardTimer);
+    this.changed = false;
+    try { this.captureBoard(); }
+    catch {
+      this.events.restoreCanvas();
+      this.events.fault("NATIVE_MISMATCH");
+    }
+  }
+
+  private captureBoard() {
+    const scene = this.scene;
+    if (!scene) return;
+    const doc = this.board.spaceDoc;
+    const { blocks } = tree(doc);
+    const previous = scene.canvas.digest;
+    const update = encodeBytes(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(decodeBytes(scene.canvas.state))));
+    const moved = scene.cards.filter(c => {
+      const p = c.item.pose;
+      return blocks.get(c.item.id)?.get("prop:xywh") !== JSON.stringify([p.x, p.y, p.width, p.height]);
+    });
+    if (moved.length === 1) {
+      const card = moved[0]!;
+      const block = blocks.get(card.item.id);
+      if (!block) throw new Error("NATIVE_MISMATCH");
+      const [x, y] = JSON.parse(String(block.get("prop:xywh")));
+      this.events.command({ type: "card.move", id: card.id, x, y, expected: card.item.versionId,
+        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } });
+      return;
+    }
+    const drawn = projectDrawings(doc);
+    const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
+    const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
+      JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
+    if (drawings.length && !moved.length) this.events.command({ type: "canvas.draw", drawings, previous, update });
+    else if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
+  }
+
+  private hit(event: MouseEvent) {
+    if (toolHit(event) || this.gfx.tool.currentToolName$.value !== "default") return "";
+    if (!event.composedPath().some(e => e instanceof Element && e.matches("fw-reference-card,edgeless-selected-rect"))) return "";
+    const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
+    const model = this.gfx.getElementByPoint(x, y);
+    const view = model && this.gfx.view.get(model);
+    if (!(view instanceof ReferenceCard)) return "";
+    const slot = contains(view.querySelector("strong"), event) ? "title" :
+      contains(view.querySelector("p"), event) ? "body" : "";
+    return slot ? slot + ":" + view.model.props.pageId.slice(5) : "";
+  }
+
+  private pointerDown = (event: PointerEvent) => {
+    if (event.button !== 0 || toolHit(event)) return;
+    this.held = true;
+    const hit = this.hit(event);
+    this.doubleTarget = hit === this.recentHit ? hit : "";
+    this.recentHit = hit;
+    this.lastDrag = { x: event.clientX, y: event.clientY };
+    this.discardClick = false;
+    const viewport = this.gfx.viewport;
+    const [x, y] = viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
+    const blank = !this.gfx.getElementByPoint(x, y);
+    if (this.events.placement() && blank) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (blank && event.clientY < 78 && this.gfx.tool.currentToolName$.value === "default") {
+      this.pan = { id: event.pointerId, x: event.clientX, y: event.clientY, cx: viewport.centerX, cy: viewport.centerY };
+      this.canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  private pointerMove = (event: PointerEvent) => {
+    if (this.lastDrag && Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
+      this.recentHit = this.doubleTarget = "";
+      this.discardClick = true;
+    }
+    const pan = this.pan;
+    if (!pan || pan.id !== event.pointerId) return;
+    const port = this.gfx.viewport;
+    port.setCenter(pan.cx - (event.clientX - pan.x) / port.zoom, pan.cy - (event.clientY - pan.y) / port.zoom);
+    event.stopImmediatePropagation();
+  };
+  private pointerUp = () => {
+    this.held = false;
+    this.pan = this.lastDrag = undefined;
+    this.finishGesture();
+  };
+  private click = (event: MouseEvent) => {
+    if (!this.events.placement() || this.discardClick || toolHit(event)) return;
+    const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
+    if (this.gfx.getElementByPoint(x, y)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.events.create(x, y);
+  };
+  private doubleClick = (event: MouseEvent) => {
+    const hit = this.hit(event);
+    if (!hit || hit !== this.doubleTarget || this.discardClick) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const [slot, id] = hit.split(":");
+    this.choose(id!);
+    if (slot === "title") this.events.title(id!);
+    else this.events.open(id!);
+    this.recentHit = this.doubleTarget = "";
+  };
+
+  private guard = (event: KeyboardEvent | ClipboardEvent) => {
+    if (this.gfx.selection.editing) return;
     if (event instanceof KeyboardEvent && event.key.toLowerCase() === "e" &&
         !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.stopImmediatePropagation();
       return;
     }
-    if (!selection.has(cardId)) return;
-    if (event instanceof KeyboardEvent && event.key !== "Backspace" && event.key !== "Delete" &&
+    const card = this.scene?.cards.find(c => this.gfx.selection.has(c.item.id));
+    if (!card) return;
+    if (event instanceof KeyboardEvent && !["Backspace", "Delete"].includes(event.key) &&
         !((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x")) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (event instanceof KeyboardEvent && ["Backspace", "Delete"].includes(event.key) &&
+        this.gfx.selection.selectedIds.length === 1) this.events.remove(card.id);
   };
-  canvas.addEventListener("keydown", guardCanvas, true);
-  canvas.addEventListener("cut", guardCanvas, true);
-  const page = document.createElement("page-editor");
-  page.doc = body;
-  page.specs = views.get("page");
-  paper.replaceChildren(page);
-  const changes = body.slots.blockUpdated.subscribe(() => canvas.querySelector<ReferenceCard>("fw-reference-card")?.requestUpdate());
-  return () => {
-    canvas.removeEventListener("keydown", guardCanvas, true);
-    canvas.removeEventListener("cut", guardCanvas, true);
-    changes.unsubscribe();
-    editor.remove();
-    page.remove();
-    workspace.dispose();
-    rootDoc.destroy();
+
+  choose(id: string) {
+    const card = this.scene?.cards.find(c => c.id === id);
+    if (card) this.gfx.selection.set({ elements: [card.item.id], editing: false });
+  }
+  resetTool() { this.gfx.tool.setTool(DefaultTool); }
+  rect(id: string) {
+    const card = this.scene?.cards.find(c => c.id === id);
+    const view = card && this.gfx.view.get(card.item.id);
+    return view instanceof ReferenceCard ? view.querySelector("strong")?.getBoundingClientRect() : undefined;
+  }
+  locate(card: CardIndex) {
+    const p = card.item.pose;
+    this.gfx.viewport.setCenter(p.x + p.width / 2, p.y + p.height / 2);
+    this.choose(card.id);
+  }
+
+  redraw() {
+    for (const card of this.canvas.querySelectorAll<ReferenceCard>("fw-reference-card")) card.requestUpdate();
+  }
+  private onBody = (_update: Uint8Array, origin: unknown, doc: Y.Doc) => {
+    if (origin === remote || doc !== this.page?.spaceDoc || !this.queue) return;
+    const card = doc.guid.slice(5);
+    const uploads = [...this.uploads.values()].filter(a => doc.getMap("blocks").has(a.block));
+    this.queue.type(card, "body", encodeBytes(Y.encodeStateAsUpdate(doc)), uploads);
+    if (!this.previewTimer) this.previewTimer = window.setTimeout(() => {
+      this.previewTimer = 0;
+      if (doc !== this.page?.spaceDoc) return;
+      try {
+        this.views.get(doc.guid)!.excerpt = cardExcerpt(projectBody(doc));
+        this.redraw();
+      }
+      catch { this.events.fault("NATIVE_MISMATCH"); }
+    }, 100);
   };
+
+  private release(id: string) {
+    const store = this.stores.get(id);
+    if (!store || !this.scene) return;
+    store.spaceDoc.off("update", this.onBody);
+    store.dispose();
+    this.stores.delete(id);
+    this.versions.delete(id);
+    this.docs.next(inventory(this.scene, id));
+    this.docs.next(inventory(this.scene));
+  }
+  async reloadBody(card: string, removed: Upload[]) {
+    for (const upload of removed) this.uploads.delete(upload.id);
+    const id = "body:" + card;
+    const active = this.page?.id === id;
+    if (active) this.closePage();
+    this.release(id);
+    if (active) await this.show(card);
+  }
+  closePage() {
+    this.reading++;
+    this.queue?.boundary();
+    this.paper.replaceChildren();
+    this.page = undefined;
+  }
+  async show(id: string, focus = false, settled?: Draft) {
+    if (!this.queue || !this.scene) return;
+    const card = this.scene.cards.find(c => c.id === id);
+    if (!card) return;
+    if (this.page?.id === card.body.id && this.versions.get(card.body.id) === card.body.versionId) {
+      if (focus) this.focus();
+      return;
+    }
+    this.closePage();
+    const reading = this.reading;
+    let store = this.stores.get(card.body.id);
+    if (store && this.versions.get(card.body.id) !== card.body.versionId) {
+      this.release(card.body.id);
+      store = undefined;
+    }
+    if (!store) {
+      const body = await this.queue.body(id);
+      if (reading !== this.reading || this.abort.signal.aborted || this.scene.cards.find(c => c.id === id)?.body.versionId !== body.version) return;
+      const doc = this.workspace.getDoc(card.body.id)!;
+      store = doc.getStore({ id: card.body.id });
+      const draft = this.queue.protectedBody(id);
+      const local = draft && draft !== settled ? draft : undefined;
+      if (local) for (const image of local.uploads) this.uploads.set(image.id, image);
+      Y.applyUpdate(store.spaceDoc, decodeBytes(local?.state ?? body.state), remote);
+      store.load();
+      this.routeHistory(store);
+      this.stores.set(card.body.id, store);
+      this.versions.set(card.body.id, body.version);
+      this.views.get(card.body.id)!.excerpt = cardExcerpt(local ? projectBody(store.spaceDoc) : body.blocks);
+      this.redraw();
+      store.spaceDoc.on("update", this.onBody);
+    }
+    const old = this.recent.indexOf(card.body.id);
+    if (old >= 0) this.recent.splice(old, 1);
+    this.recent.push(card.body.id);
+    while (this.recent.length > 3) this.release(this.recent.shift()!);
+    this.page = store;
+    const page = document.createElement("page-editor");
+    page.doc = store;
+    page.specs = views.get("page");
+    this.paper.replaceChildren(page);
+    this.paper.scrollTop = 0;
+    await page.updateComplete;
+    if (focus && this.page === store) this.focus();
+  }
+  focus() {
+    requestAnimationFrame(() => {
+      const root = this.paper.querySelector("affine-page-root");
+      root?.focus();
+      root?.focusFirstParagraph();
+    });
+  }
+
+  async image({ file, card, id, block, ticket }: ImageImport) {
+    const store = this.page;
+    if (!store || !this.queue || store.id !== "body:" + card) throw new Error("MEDIA_CANCELLED");
+    if (store.getBlock(block)) return;
+    const type = file.type;
+    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/gif" && type !== "image/webp") throw new Error("MEDIA_INVALID");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const decoded = await createImageBitmap(file);
+    const { width, height } = decoded;
+    decoded.close();
+    if (this.page !== store || !this.scene?.cards.some(c => c.body.id === store.id)) throw new Error("MEDIA_CANCELLED");
+    this.uploads.set(id, { id, block, name: file.name, mime: type, ticket, base64: encodeBytes(bytes) });
+    this.queue.boundary();
+    const note = store.getModelsByFlavour("affine:note")[0]!;
+    store.addBlock("affine:image", { id: block, sourceId: id, caption: "", width, height, size: bytes.length }, note.id);
+    if (!store.getBlock(block)) throw new Error("MEDIA_INVALID");
+    this.queue.boundary();
+    // 解码任务转为持久草稿或已确认的正文后，才允许清除独立的原件记录。
+    if (!await this.queue.protectedImage(card, ticket) &&
+        !(await this.queue.body(card)).blocks.some(item => item.id === block && item.assetId === id)) {
+      throw new Error("RECOVERY_FAILED");
+    }
+  }
+
+  async update(scene: Research, command?: Command, settled?: Draft) {
+    const old = this.scene!;
+    this.scene = scene;
+    for (const card of old.cards) {
+      if (scene.cards.some(c => c.id === card.id)) continue;
+      if (this.page?.id === card.body.id) this.closePage();
+      this.release(card.body.id);
+    }
+    this.directory(scene, settled);
+    if (scene.canvas.digest !== old.canvas.digest) Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
+    if (command?.type === "body.edit") {
+      for (const upload of command.uploads) this.uploads.delete(upload.id);
+    }
+    for (const item of scene.cards) {
+      const previous = old.cards.find(c => c.id === item.id);
+      if (command?.type === "body.edit" && command.id === item.id) {
+        this.versions.set(item.body.id, item.body.versionId);
+      } else if (previous && previous.body.versionId !== item.body.versionId && this.page?.id === item.body.id) {
+        await this.show(item.id, false, settled);
+      }
+    }
+    this.redraw();
+  }
+  dispose() {
+    this.abort.abort();
+    clearTimeout(this.boardTimer);
+    clearTimeout(this.previewTimer);
+    this.board.spaceDoc.off("update", this.onBoard);
+    this.paper.replaceChildren();
+    this.editor.remove();
+    for (const store of this.stores.values()) {
+      store.spaceDoc.off("update", this.onBody);
+      store.dispose();
+    }
+    this.board.dispose();
+    this.workspace.dispose();
+    this.root.destroy();
+  }
 }
