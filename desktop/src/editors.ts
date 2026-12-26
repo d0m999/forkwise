@@ -7,8 +7,8 @@ import { LinkedDocViewExtension } from "@blocksuite/affine-widget-linked-doc/vie
 import { LinkViewExtension } from "@blocksuite/affine-gfx-link/view";
 import { TemplateViewExtension } from "@blocksuite/affine-gfx-template/view";
 import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view";
-import { BlockViewExtension, GfxBlockComponent } from "@blocksuite/std";
-import { GfxControllerIdentifier } from "@blocksuite/std/gfx";
+import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, UIEventState, UIEventStateContext } from "@blocksuite/std";
+import { type DragEndContext, GfxControllerIdentifier } from "@blocksuite/std/gfx";
 import { Text, type Store } from "@blocksuite/store";
 import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
@@ -17,7 +17,8 @@ import { BehaviorSubject } from "rxjs";
 import * as Y from "yjs";
 import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/edgeless-editor";
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
-import { DefaultTool } from "@blocksuite/affine-block-surface";
+import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
+import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { cardExcerpt, decodeBytes, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
 import { followerVersions, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import type { SaveQueue } from "./save-queue";
@@ -35,9 +36,41 @@ const views = new ViewExtensionManager(getInternalViewExtensions().filter(
 const english = () => document.documentElement.lang === "en";
 views.configure(ParagraphViewExtension, { getPlaceholder: () => english() ? "Start writing…" : "在这里写正文…" });
 interface CardView { title: string; excerpt: string }
+interface Pan { id: number; x: number; y: number }
 const cardViews = new WeakMap<Store, Map<string, CardView>>();
 
 class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
+  private moved = false;
+
+  constructor() {
+    super();
+    const move = this.onDragMove;
+    this.onDragMove = context => {
+      this.moved = true;
+      move(context);
+    };
+  }
+
+  override onDragStart() {
+    this.moved = false;
+    super.onDragStart();
+  }
+
+  override onDragEnd(context?: DragEndContext) {
+    // 首次跨过拖动阈值时，上游刚注册移动监听。仅这一帧就松手时仍需提交终点。
+    if (!this.moved && context?.elements.length === 1 && (context.dx || context.dy)) {
+      const { dx, dy } = context;
+      let bound = context.currentBound;
+      if (this.gfx.keyboard.shiftKey$.peek()) {
+        bound = Math.abs(dx) > Math.abs(dy) ? bound.moveDelta(0, -dy) : bound.moveDelta(-dx, 0);
+      }
+      const overlay = this.std.getOptional(OverlayIdentifier("snap-manager")) as SnapOverlay | undefined;
+      const snap = overlay?.align(bound);
+      this.model.xywh = (snap ? bound.moveDelta(snap.dx, snap.dy) : bound).serialize();
+    }
+    super.onDragEnd();
+  }
+
   override renderGfxBlock() {
     const id = this.model.props.pageId;
     const data = cardViews.get(this.store)?.get(id);
@@ -77,6 +110,10 @@ function toolHit(event: MouseEvent) {
   return event.composedPath().some(e => e instanceof Element &&
     e.matches("button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete,edgeless-toolbar-widget,affine-toolbar-widget"));
 }
+function externalControl(target: EventTarget | null) {
+  return target instanceof Element && !target.closest("editor-host") &&
+    target.closest("button,input,textarea,select,[contenteditable=true],.affine-page-viewport");
+}
 
 export class Editors {
   private readonly root = new Y.Doc();
@@ -101,7 +138,9 @@ export class Editors {
   private changed = false;
   private recentHit = "";
   private doubleTarget = "";
-  private pan: { id: number; x: number; y: number; cx: number; cy: number } | undefined;
+  private pressedSelection: string | undefined;
+  private hiddenCenter: [number, number] | undefined;
+  private pan: Pan | undefined;
   private lastDrag: { x: number; y: number } | undefined;
   private discardClick = false;
 
@@ -143,23 +182,24 @@ export class Editors {
     this.editor.specs = [...canvasTools(views.get("edgeless")), BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
-    // 上游缩放容器时固定左上角。整个画布隐藏到 0×0 期间没有有效左上角，
-    // 再显示时恢复原中心，避免写字板往返后卡片偏移半个窗口。
+    // 上游会合并连续的尺寸变化，用首帧左上角和末帧尺寸重新算中心。
+    // 在本次通知结束后按实时中心结清，只有从 0×0 恢复时才沿用隐藏前的中心。
     const viewport = this.gfx.viewport;
-    let hiddenCenter: [number, number] | undefined;
     const resize = viewport.resizeStarted.subscribe(({ width, height }) => {
       if (!width || !height || this.canvas.hidden) {
-        hiddenCenter ??= [viewport.centerX, viewport.centerY];
-      } else if (hiddenCenter) {
-        const [x, y] = hiddenCenter;
-        hiddenCenter = undefined;
-        queueMicrotask(() => {
-          if (!this.abort.signal.aborted && !this.canvas.hidden) viewport.setCenter(x, y, true, false);
-        });
+        this.hiddenCenter ??= [viewport.centerX, viewport.centerY];
+        return;
       }
+      queueMicrotask(() => {
+        if (this.abort.signal.aborted || this.canvas.hidden || !viewport.width || !viewport.height) return;
+        const [x, y] = this.hiddenCenter ?? [viewport.centerX, viewport.centerY];
+        this.hiddenCenter = undefined;
+        viewport.setCenter(x, y, true, false);
+      });
     });
     this.abort.signal.addEventListener("abort", () => resize.unsubscribe());
     this.gfx.selection.slots.updated.subscribe(() => {
+      this.pressedSelection = undefined;
       const selected = this.gfx.selection.selectedIds;
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
       this.events.select(current ? current.id : null);
@@ -173,6 +213,30 @@ export class Editors {
     canvas.addEventListener("dblclick", this.doubleClick, options);
     canvas.addEventListener("keydown", this.guard, options);
     canvas.addEventListener("cut", this.guard, options);
+    // 上游在 document 处理键盘和剪贴板。悬停激活的编辑器不能接管外部控件的输入。
+    const keepControlFocus = (event: Event) => {
+      if (!externalControl(event.target)) return;
+      this.editor.std.event.active = false;
+      const page = this.paper.querySelector("page-editor");
+      if (page) page.std.event.active = false;
+    };
+    for (const type of ["keydown", "keypress", "keyup", "copy", "cut", "paste"]) {
+      document.addEventListener(type, keepControlFocus, options);
+    }
+    canvas.addEventListener("wheel", event => {
+      const { host, std } = this.editor;
+      if (std.event.active || event.defaultPrevented || toolHit(event) || !host?.matches(":hover") ||
+          !event.composedPath().includes(host) || document.activeElement?.closest("input,textarea,[contenteditable=true],editor-host") ||
+          this.paper.querySelector("page-editor")?.std.event.active) return;
+      // 列表关掉后鼠标可能已在画布内，没有再次进入。只把本次真实滚轮交给上游。
+      std.event.active = true;
+      try {
+        std.event.run("wheel", UIEventStateContext.from(new UIEventState(event),
+          new EventSourceState({ event, sourceType: EventScopeSourceType.Selection })));
+      } finally {
+        std.event.active = false;
+      }
+    }, { signal: this.abort.signal });
     this.board.spaceDoc.on("update", this.onBoard);
     paper.addEventListener("beforeinput", event => {
       const id = (event.target as Element).closest("[data-block-id]")?.getAttribute("data-block-id") ?? "";
@@ -195,9 +259,10 @@ export class Editors {
           !(event.target instanceof Element && event.target.closest("affine-page-root"))) return;
       event.preventDefault();
       event.stopPropagation();
+      // 先交还阅读焦点。若仍在编辑器内清除选区，上游会在更新后让阅读容器失焦。
+      paper.focus({ preventScroll: true });
       paper.querySelector("page-editor")?.std.selection.clear();
       document.getSelection()?.removeAllRanges();
-      paper.focus({ preventScroll: true });
     }, { signal: this.abort.signal });
   }
 
@@ -287,6 +352,7 @@ export class Editors {
   }
 
   private pointerDown = (event: PointerEvent) => {
+    this.pressedSelection = undefined;
     if (event.button !== 0 || toolHit(event)) return;
     this.held = true;
     const hit = this.hit(event);
@@ -296,39 +362,71 @@ export class Editors {
     this.discardClick = false;
     const viewport = this.gfx.viewport;
     const [x, y] = viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
-    const blank = !this.gfx.getElementByPoint(x, y);
+    const model = this.gfx.getElementByPoint(x, y);
+    const blank = !model;
+    if (model && !event.shiftKey && this.gfx.selection.selectedSet.size === 1 && this.gfx.selection.has(model.id)) {
+      this.pressedSelection = model.id;
+    }
     if (this.events.placement() && blank) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
     }
     if (blank && event.clientY < 78 && this.gfx.tool.currentToolName$.value === "default") {
-      this.pan = { id: event.pointerId, x: event.clientX, y: event.clientY, cx: viewport.centerX, cy: viewport.centerY };
+      this.pan = { id: event.pointerId, x: event.clientX, y: event.clientY };
       this.canvas.setPointerCapture(event.pointerId);
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   };
+  private panTo(pan: Pan, event: PointerEvent) {
+    const dx = event.clientX - pan.x, dy = event.clientY - pan.y;
+    if (!dx && !dy) return;
+    pan.x = event.clientX;
+    pan.y = event.clientY;
+    const port = this.gfx.viewport;
+    port.setCenter(port.centerX - dx / port.zoom, port.centerY - dy / port.zoom);
+  }
   private pointerMove = (event: PointerEvent) => {
+    // 空选区时，上游更新协作光标会将焦点移入编辑器。保留按钮焦点直到实际按下。
+    if (!event.buttons && !this.held && !this.gfx.selection.selectedSet.size &&
+        this.gfx.tool.currentToolName$.value === "default" && externalControl(document.activeElement)) {
+      event.stopPropagation();
+      return;
+    }
     if (this.lastDrag && Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
       this.recentHit = this.doubleTarget = "";
       this.discardClick = true;
     }
     const pan = this.pan;
     if (!pan || pan.id !== event.pointerId) return;
-    const port = this.gfx.viewport;
-    port.setCenter(pan.cx - (event.clientX - pan.x) / port.zoom, pan.cy - (event.clientY - pan.y) / port.zoom);
+    this.panTo(pan, event);
     event.stopImmediatePropagation();
   };
-  private pointerUp = () => {
+  private pointerUp = (event: PointerEvent) => {
+    const pan = this.pan;
+    if (pan && pan.id !== event.pointerId) return;
+    if (pan && event.type === "pointerup" && event.button === 0) this.panTo(pan, event);
+    if (event.type === "pointercancel" || this.gfx.tool.dragging$.value) this.pressedSelection = undefined;
     this.held = false;
     this.pan = this.lastDrag = undefined;
     this.finishGesture();
   };
   private click = (event: MouseEvent) => {
-    if (!this.events.placement() || this.discardClick || toolHit(event)) return;
+    const pressed = this.pressedSelection;
+    this.pressedSelection = undefined;
+    if (this.discardClick || toolHit(event)) return;
+    const placement = this.events.placement();
+    if (!placement && (!pressed || event.detail !== 1 || event.shiftKey || this.gfx.tool.currentToolName$.value !== "default")) return;
     const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
-    if (this.gfx.getElementByPoint(x, y)) return;
+    const model = this.gfx.getElementByPoint(x, y);
+    if (!placement) {
+      // 写字板换卡保留画布选区。再次单击原单选卡时，上游不会再发选区变化。
+      const card = model?.id === pressed && this.scene?.cards.find(c => c.item.id === pressed);
+      if (card) this.events.select(card.id);
+      return;
+    }
+    if (model) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     this.events.create(x, y);
@@ -374,10 +472,16 @@ export class Editors {
   }
   locate(card: CardIndex) {
     const p = card.item.pose;
+    // 从写字板搜索时，定位可能先于画布恢复尺寸，旧视野不再适用。
+    this.hiddenCenter = undefined;
     this.gfx.viewport.setCenter(p.x + p.width / 2, p.y + p.height / 2);
     this.choose(card.id);
-    const view = this.gfx.view.get(card.item.id);
-    if (view instanceof ReferenceCard) view.querySelector("article")?.focus({ preventScroll: true });
+    // 上游在下一帧恢复离屏卡片的可见性，恢复前无法聚焦。
+    requestAnimationFrame(() => {
+      if (this.abort.signal.aborted || !this.gfx.selection.has(card.item.id)) return;
+      const view = this.gfx.view.get(card.item.id);
+      if (view instanceof ReferenceCard) view.querySelector("article")?.focus({ preventScroll: true });
+    });
   }
 
   redraw() {
