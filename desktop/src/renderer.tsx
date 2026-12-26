@@ -283,9 +283,10 @@ function Workbench() {
     const loading = switching.current.load;
     if (loading) {
       loading.latest = list;
-      if (loading.projectId && (list.activation !== loading.activation || !list.projects.some(p => p.id === loading.projectId))) {
+      if (loading.activation && list.activation !== loading.activation ||
+          loading.projectId && !list.projects.some(p => p.id === loading.projectId)) {
         loading.withdrawn = true;
-        withdrawProject(loading.projectId);
+        if (loading.projectId) withdrawProject(loading.projectId);
       }
     }
     if (host.current) setDirectory(list);
@@ -305,18 +306,29 @@ function Workbench() {
     const loading: ProjectLoad = { projectId, activation: opening?.request.activation ?? directory?.activation };
     switching.current = { load: loading };
     setBusy(true);
+    async function checkedDirectory() {
+      if (!await drain() || revoked.current || loading.withdrawn) return;
+      const previous = loading.latest;
+      let list = await window.forkwise.readResearch({ type: "directory" });
+      if (revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return;
+
+      // 与轮询交错时，两份目录中任何一次明确撤权都有效。迟到的结果不能补回已隐藏的项目。
+      const polled = loading.latest;
+      if (polled && polled !== previous && polled.activation === list.activation) {
+        const allowed = new Set(list.projects.map(p => p.id));
+        list = { ...polled, projects: polled.projects.filter(p => allowed.has(p.id)) };
+      }
+      refreshDirectory(list);
+      if (!revoked.current && !loading.withdrawn) return list;
+    }
+
     try {
-      if (!await drain() || revoked.current || loading.withdrawn) return false;
-      const dir = await window.forkwise.readResearch({ type: "directory" });
-      if (revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return false;
+      const dir = await checkedDirectory();
+      if (!dir) return false;
       const last = localStorage.getItem("active:" + dir.activation);
       const id = projectId ?? dir.projects.find(p => p.id === last)?.id ?? dir.projects[0]?.id;
       loading.projectId = id;
       loading.activation ??= dir.activation;
-      if (id && (dir.activation !== loading.activation || !dir.projects.some(p => p.id === id))) {
-        refreshDirectory(dir);
-        return false;
-      }
       let data: Research | undefined;
       if (id) {
         try { data = await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }); }
@@ -332,25 +344,32 @@ function Workbench() {
       if (pending && pending.type !== "project.create") throw new Error("INVALID_PENDING");
       const drafts = id ? await new Recovery(dir.activation, id).entries() : undefined;
 
-      // 读项目、恢复草稿期间原研究仍可编辑。清空原队列后，以最新目录核准初启和每次切换。
-      if (revoked.current || loading.withdrawn || !await drain()) return false;
-      const previousList = loading.latest;
-      const checked = id ? await window.forkwise.readResearch({ type: "directory" }) : dir;
-      if (revoked.current || loading.withdrawn) return false;
-      if (loading.latest === previousList) refreshDirectory(checked);
-      if (revoked.current || loading.withdrawn) return false;
-      const fresh = loading.latest ?? checked;
       const previous = tracking.current;
-      let restored = pending && { request: pending, stage: await pendingAccess(fresh, pending) };
-      if (!await drain() || revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return false;
-      const current = tracking.current;
-      if (pending && current !== previous && current?.request.commandId === pending.commandId &&
-          (current.stage === "restricted" || current.stage === "unverified" || current.stage === "pending")) {
-        restored = { request: pending, stage: current.stage };
+      const lookup = loading.latest ?? dir;
+      let restored = pending && { request: pending, stage: await pendingAccess(lookup, pending) };
+
+      // 待创建权限和原研究保存都可能耗时。目录核准后不再异步等待，期间有新编辑则补一次保存与核准。
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const fresh = await checkedDirectory();
+        if (!fresh) return false;
+        host.current?.flushGesture();
+        if (queue.current?.busy || queue.current?.paused || pendingImage.current || failedImages.current.length) continue;
+
+        const current = tracking.current;
+        if (pending && current !== previous && current?.request.commandId === pending.commandId &&
+            (current.stage === "restricted" || current.stage === "unverified" || current.stage === "pending")) {
+          restored = { request: pending, stage: current.stage };
+        }
+        // 尚未写入的创建本来就不在目录中。已出现又消失的项目则须先隐藏，等下次核实。
+        if (pending && lookup.projects.some(p => p.id === pending.projectId) && !fresh.projects.some(p => p.id === pending.projectId)) {
+          restored = { request: pending, stage: "restricted" };
+        }
+        activate(fresh, data, drafts);
+        track(restored);
+        return true;
       }
-      activate(loading.latest ?? fresh, data, drafts);
-      track(restored);
-      return true;
+      if (!opening) setError(switchFailed);
+      return false;
     } catch (failure) {
       if (errorCode(failure) === "DENIED") revoke();
       else if (!opening) setError(host.current ? switchFailed :
