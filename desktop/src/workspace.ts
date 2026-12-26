@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync,
   readFileSync, writeFileSync,
@@ -30,12 +31,24 @@ function inspectSnapshot<T>(file: string, hasWal: boolean, dir: string, attempt:
   clearAdmission(dir);
   const copy = join(dir, attempt + ".sqlite");
   try {
-    copyFileSync(file, copy, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+    if (process.platform === "darwin") {
+      // 随包 Node 24 在 macOS 不实现 FICLONE。由系统 cp 请求独立的写时复制文件，
+      // 不允许覆盖或把已有目录当作目的地。是否可用仍由下方的只读检查决定。
+      const source = lstatSync(file, { bigint: true });
+      if (lstatSync(copy, { throwIfNoEntry: false })) throw new Error("检查目标已存在");
+      execFileSync("/bin/cp", ["-c", "-n", file, copy], { env: {}, stdio: "ignore" });
+      const target = lstatSync(copy, { bigint: true });
+      if (!target.isFile() || target.nlink !== 1n || target.uid !== source.uid || (target.mode & 0o077n) ||
+          target.size !== source.size || target.dev === source.dev && target.ino === source.ino) {
+        throw new Error("检查副本无效");
+      }
+    } else copyFileSync(file, copy, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
     if (hasWal) copyFileSync(file + "-wal", copy + "-wal", constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
     const db = new Database(copy, { ...binding, fileMustExist: true, readonly: true });
     try {
       db.pragma("trusted_schema=OFF");
       db.pragma("query_only=ON");
+      db.pragma("mmap_size=268435456");
       const result = db.transaction(() => {
         assert.equal(db.pragma("application_id", { simple: true }), 1179472720);
         assert.equal(db.pragma("user_version", { simple: true }), 3);

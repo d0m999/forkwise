@@ -65,7 +65,7 @@ export function Navigation(props: NavigationProps) {
       close(false);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing || event.keyCode === 229 || document.querySelector("dialog:modal")) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
       if (event.key === "Tab" && mobile && panel === "navigation") {
         const buttons = [...nav.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];

@@ -189,6 +189,16 @@ export class Editors {
         this.queue?.boundary();
       }
     }, options);
+    // 先让输入法和编辑器浮层处理 Esc。正文退出编辑时保留当前页面和阅读位置。
+    paper.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+          !(event.target instanceof Element && event.target.closest("affine-page-root"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      paper.querySelector("page-editor")?.std.selection.clear();
+      document.getSelection()?.removeAllRanges();
+      paper.focus({ preventScroll: true });
+    }, { signal: this.abort.signal });
   }
 
   private routeHistory(store: Store) {
@@ -414,14 +424,11 @@ export class Editors {
   syncReadOnly() {
     for (const [id, store] of this.stores) store.readonly = !!this.queue?.recovering(id.slice(5), "body");
   }
-  async show(id: string, focus = false, settled?: Draft) {
+  async show(id: string, settled?: Draft) {
     if (!this.queue || !this.scene) return;
     const card = this.scene.cards.find(c => c.id === id);
     if (!card) return;
-    if (this.page?.id === card.body.id && this.versions.get(card.body.id) === card.body.versionId) {
-      if (focus) this.focus();
-      return;
-    }
+    if (this.page?.id === card.body.id && this.versions.get(card.body.id) === card.body.versionId) return;
     this.closePage();
     const reading = this.reading;
     let store = this.stores.get(card.body.id);
@@ -441,7 +448,8 @@ export class Editors {
       store.load();
       this.routeHistory(store);
       this.stores.set(card.body.id, store);
-      this.versions.set(card.body.id, body.version);
+      // 本地稿仍基于原版本。外部已提交新版时，选择保留它必须重新挂载真实正文。
+      this.versions.set(card.body.id, local?.expected ?? body.version);
       this.views.get(card.body.id)!.excerpt = cardExcerpt(local ? projectBody(store.spaceDoc) : body.blocks);
       this.redraw();
       store.spaceDoc.on("update", this.onBody);
@@ -458,15 +466,6 @@ export class Editors {
     this.paper.replaceChildren(page);
     this.paper.scrollTop = 0;
     await page.updateComplete;
-    if (focus && this.page === store) this.focus();
-  }
-  focus() {
-    requestAnimationFrame(() => {
-      if (!this.page || this.page.readonly) return;
-      const root = this.paper.querySelector("affine-page-root");
-      root?.focus();
-      root?.focusFirstParagraph();
-    });
   }
 
   async image({ file, card, id, block, ticket }: ImageImport) {
@@ -508,11 +507,10 @@ export class Editors {
       for (const upload of command.uploads) this.uploads.delete(upload.id);
     }
     for (const item of scene.cards) {
-      const previous = old.cards.find(c => c.id === item.id);
       if (command?.type === "body.edit" && command.id === item.id) {
         this.versions.set(item.body.id, item.body.versionId);
-      } else if (previous && previous.body.versionId !== item.body.versionId && this.page?.id === item.body.id) {
-        await this.show(item.id, false, settled);
+      } else if (this.page?.id === item.body.id && this.versions.get(item.body.id) !== item.body.versionId) {
+        await this.show(item.id, settled);
       }
     }
     this.redraw();

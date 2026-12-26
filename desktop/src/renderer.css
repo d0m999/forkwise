@@ -270,6 +270,7 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .paper, .codex { background: var(--surface); }
 .paper { padding: 78px 12px 0; }
 .paper > header { max-width: 720px; margin: auto; padding-left: 12px; }
+.paper > header input[hidden] { display: none; }
 .paper h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 18px; }
 .paper h1 span { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
 .paper .affine-page-viewport { max-width: 720px; margin: 12px auto 0; height: calc(100% - 68px); overflow-y: auto; }

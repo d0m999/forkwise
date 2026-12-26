@@ -105,16 +105,17 @@ function Workbench() {
     requestAnimationFrame(() => document.getElementById("brand")?.focus());
   }
 
-  async function reveal(id: string, focus = true) {
+  async function reveal(id: string) {
     const editor = host.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
+    if (!latest.current.showPage && paper.current) paper.current.scrollTop = 0;
     setWriting(id);
     setPrimary("page");
     setChatActive(false);
     setLookup(undefined);
     setText("");
-    try { await editor.show(id, focus); }
+    try { await editor.show(id); }
     catch (failure) { if (host.current === editor) fault(errorCode(failure)); }
   }
 
@@ -184,7 +185,7 @@ function Workbench() {
     return new Editors(canvas.current!, paper.current!, {
       select(id) {
         setSelected(id);
-        if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false);
+        if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id);
       },
       open: id => void reveal(id),
       title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
@@ -488,6 +489,7 @@ function Workbench() {
     } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
   };
   const copy = copyIndex !== undefined && queue.current?.copy(copyIndex);
+  const unreadable = t("当前版本无法读取这份内容，已保留原始副本。", "This version cannot read the content. The original copy is retained.");
   const indicator = loadingImage ? "saving" : media ? "failed" : saving.status;
   const titleLocked = !!current && !!queue.current?.recovering(current.id, "title");
   const bodyLocked = !!written && !!queue.current?.recovering(written.id, "body");
@@ -522,10 +524,13 @@ function Workbench() {
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage}
         onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
         <header>
-          <h1><span>{bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>{written?.title || name}</h1>
+          <h1>{written ? <>
+            <span>{bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
+            {written.title || name}
+          </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
           <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
           <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
-          <input type="file" ref={file} hidden accept="image/png,image/jpeg,image/gif,image/webp"
+          <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
           <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
             await pendingImage.current;
@@ -539,7 +544,7 @@ function Workbench() {
           <button disabled={scene?.history.undo.at(-1)?.id !== deleted.action}
             onClick={() => void travel("undo", deleted.action)}>{t("撤销删除", "Undo deletion")}</button>
         </div>}
-        <div className="affine-page-viewport" ref={paper} hidden={!written}/>
+        <div className="affine-page-viewport" ref={paper} hidden={!written} tabIndex={-1}/>
       </section>
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} onPointerDownCapture={() => setChatActive(true)}>
         <Draft key={scene?.project.id ?? "welcome"} english={prefs.language === "en"} />
@@ -602,6 +607,11 @@ function Workbench() {
           <span>{queue.current.rejectedImages.map(u => u.name).join("、")} · {saving.error === "INVALID_SIZE" ? t("图片过大", "Image too large") : t("原件无效", "Invalid image")}</span>
           <button onClick={() => void removeRejected()}>{t("移除失败图片", "Remove failed image")}</button>
         </>}
+        {queue.current?.canKeepDraft && <>
+          <span>{saving.error === "INVALID_SIZE" ? t("草稿过大，尚未发送。", "Draft too large to send.") :
+            t("无法读取草稿，尚未发送。", "Cannot read the draft. It was not sent.")}</span>
+          <button onClick={() => void cancelCommand()}>{t("保留副本并继续", "Keep a copy and continue")}</button>
+        </>}
         {queue.current?.canCancelCommand && <button onClick={() => void cancelCommand()}>
           {queue.current.canReloadCanvas ? t("放弃这次手势并重载画布", "Discard gesture and reload") :
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
@@ -615,11 +625,11 @@ function Workbench() {
         <button disabled={!copyIndex} onClick={() => setCopyIndex(copyIndex! - 1)}>{t("上一份", "Previous")}</button>
         <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
       </div>}
-      <h3>{t("我的草稿", "My draft")}</h3><pre>{copy.draft}</pre>
-      <h3>{t("已保存的内容", "Saved version")}</h3><pre>{copy.original}</pre>
+      <h3>{t("我的草稿", "My draft")}</h3><pre>{copy.draft ?? unreadable}</pre>
+      <h3>{t("已保存的内容", "Saved version")}</h3><pre>{copy.original ?? unreadable}</pre>
       {scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
-        <button onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>
-        {copy.hasSaved && <button onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}
+        {copy.draft !== undefined && <button onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
+        {copy.hasSaved && copy.original !== undefined && <button onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}
       </div>}
     </Modal>}
     {saving.status === "conflict" && <Modal t={t} title={saveCaption.conflict}

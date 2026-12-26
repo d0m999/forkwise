@@ -53,6 +53,85 @@ function fixture(t, apply) {
   return { queue, scene, states, writes, journal, title };
 }
 
+test("空闲 399/400 ms、连续输入 1999/2000 ms 精确分批，输入法组合期间不提交", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const { queue, writes, journal, states } = fixture(t);
+  const type = text => queue.type("a", "title", text, []);
+  async function tick(milliseconds) {
+    clock += milliseconds;
+    t.mock.timers.tick(milliseconds);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  type("开始");
+  for (let i = 1; i <= 5; i++) {
+    await tick(350);
+    type("连续" + i);
+  }
+  await tick(249);
+  assert.equal(clock, 1999);
+  assert.equal(writes.length, 0);
+  await tick(1);
+  assert.deepEqual(writes.map(w => w.title), ["连续5"]);
+  type("空闲");
+  await tick(399);
+  assert.equal(writes.length, 1);
+  await tick(1);
+  assert.deepEqual(writes.map(w => w.title), ["连续5", "空闲"]);
+  assert.equal(writes[0].group, writes[1].group);
+  queue.startComposition();
+  type("zhong");
+  await tick(2100);
+  assert.equal(writes.length, 2);
+  assert.equal(journal.get("draft:title:a").state, "zhong");
+  assert.equal(states.at(-1).status, "saving");
+  type("中");
+  queue.endComposition();
+  assert.ok(await queue.drain());
+  assert.deepEqual(writes.map(w => w.title), ["连续5", "空闲", "中"]);
+  assert.equal(journal.size, 0);
+});
+
+test("恢复时第一张卡已超出删除历史，保留其原稿并继续第二张卡", async t => {
+  const { queue, scene, writes, journal, states } = fixture(t);
+  const drafts = ["a", "b"].map((card, i) => ({
+    kind: "title", card, generation: i + 1, state: "草稿" + card, expected: card + "0", group: card, uploads: [],
+  }));
+  queue.scene.cards.shift();
+  scene.cards.shift();
+  queue.initialize({ drafts, pending: [], copies: [], images: [] });
+  for (const draft of drafts) await queue.journal.put("draft:title:" + draft.card, draft);
+  await queue.retry();
+  assert.ok(await queue.drain());
+  assert.deepEqual(writes.map(r => r.id), ["b"]);
+  assert.deepEqual([...journal.values()].map(v => v.draft), [drafts[0]]);
+  assert.equal(scene.cards[0].title, "草稿b");
+  assert.equal(queue.recovering("b", "title"), false);
+  assert.equal(states.at(-1).status, "saved");
+});
+
+test("未发出的损坏正文可以原样留副本，查看不抛异常，也不改写主库", async t => {
+  const { queue, journal, writes } = fixture(t);
+  const draft = { card: "a", kind: "body", generation: 1, state: "AQEC", expected: "v", group: "g", uploads: [] };
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async query => query.type === "body"
+    ? { version: "v", state: Buffer.from(pageUpdate({ body: { id: "body:a" } }).native.bytes).toString("base64") }
+    : read(query);
+  queue.initialize({ drafts: [draft], pending: [], copies: [], images: [] });
+  await queue.journal.put("draft:body:a", draft);
+  await queue.retry();
+  assert.ok(queue.canKeepDraft);
+  assert.equal(journal.get("draft:body:a"), draft);
+  assert.equal(await queue.cancelCommand(), "a");
+  assert.ok(await queue.drain());
+  assert.equal(queue.copy(0).draft, undefined);
+  assert.equal(queue.copy(0).original, "");
+  assert.equal(queue.recovering("a", "body"), false);
+  assert.deepEqual([...journal.values()].map(v => v.draft), [draft]);
+  assert.equal(writes.length, 0);
+});
+
 test("A 在途排入 B、C，B 在途再排入 D，每个本地输入使用紧邻的确认版本", async t => {
   const gates = ["A", "B"].map(() => ({ started: Promise.withResolvers(), resume: Promise.withResolvers() }));
   const { queue, states, journal, title, writes } = fixture(t, async request => {

@@ -422,6 +422,53 @@ test("外部同长修改原件时快开失效，拒绝且不改字节", async t 
   assert.deepEqual(readFileSync(path), bad);
 });
 
+for (const moves of [1, 13, 29, 38]) {
+  test(`附着批注移动 ${moves} 次再撤完重做建卡，快开、完整准入和各版原生字节一致`, async t => {
+    const f = fixture(t);
+    await f.create();
+    const versions = [f.store.readDocument("first", "canvas")];
+    await f.run(f.command("annotation.add", { id: "note", target: "one", expected: f.card().item.versionId }));
+    versions.push(f.store.readDocument("first", "canvas"));
+    for (let i = 0; i < moves; i++) {
+      const note = f.read().drawings[0];
+      await f.run(f.command("card.move", { id: "one", expected: f.card().item.versionId, x: 200 + i, y: 400 + i,
+        followers: [{ id: note.id, pose: note.item.versionId, attachment: note.attachment.versionId }] }));
+      versions.push(f.store.readDocument("first", "canvas"));
+    }
+    for (let i = 0; i < moves + 2; i++) {
+      await f.history("undo");
+      versions.push(f.store.readDocument("first", "canvas"));
+    }
+    assert.equal(f.read().cards.length, 0);
+    await f.history("redo");
+    versions.push(f.store.readDocument("first", "canvas"));
+    const final = f.read();
+    assert.equal(final.canvas.seq, moves * 2 + 6);
+    f.reopen();
+    assert.equal(f.store.admission, "verified");
+    assert.deepEqual(f.read(), final);
+    for (const row of versions) assert.deepEqual(f.store.readDocument("first", "canvas", row.seq), row);
+    f.close();
+    writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+    f.reopen();
+    assert.equal(f.store.admission, "full");
+    assert.deepEqual(f.read(), final);
+    if (moves === 1) {
+      // 末版伪造状态摘要，连同该行的链摘要一起更新，仍须由实际回放拒绝。
+      f.close();
+      f.inspect(db => {
+        const row = db.prepare("SELECT * FROM fw_native WHERE doc='canvas' AND seq=8").get();
+        const invalid = "0".repeat(64);
+        const digest = createHash("sha256").update(JSON.stringify([
+          row.project, row.doc, row.seq, row.cmd, row.prev, invalid, row.update_bytes.length,
+        ])).update(row.update_bytes).digest("hex");
+        db.prepare("UPDATE fw_native SET state_digest=?,digest=? WHERE doc='canvas' AND seq=8").run(invalid, digest);
+      });
+      assert.throws(() => openWorkspace(f.profile), /原生版本链不完整/);
+    }
+  });
+}
+
 test("关闭后重开复核助读点，外部更改旧原生行不因末版可读而放行", async t => {
   const f = fixture(t);
   await f.create();

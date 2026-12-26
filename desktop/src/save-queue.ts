@@ -24,7 +24,7 @@ export class SaveQueue {
   private tail = Promise.resolve();
   private stopped: { command?: Pending; draft?: Draft; error: string; unsent?: boolean } | undefined;
   private timer = 0;
-  private batchStart = 0;
+  private batchStart: number | undefined;
   private editing: Draft | undefined;
   private generation = 0;
   private composing = false;
@@ -69,8 +69,13 @@ export class SaveQueue {
   copy(index: number) {
     const value = this.copies[index];
     if (!value) return;
-    return { card: value.draft.card, kind: value.draft.kind, time: value.time, hasSaved: !!value.saved || value.draft.kind === "title", draft: this.excerpt(value.draft.state, value.draft.kind),
-      original: value.saved ? this.excerpt(value.saved, value.draft.kind) : "" };
+    const preview = (state: string) => {
+      try { return this.excerpt(state, value.draft.kind); }
+      catch { return undefined; }
+    };
+    return { card: value.draft.card, kind: value.draft.kind, time: value.time,
+      hasSaved: !!value.saved || value.draft.kind === "title", draft: preview(value.draft.state),
+      original: value.saved ? preview(value.saved) : "" };
   }
   recovering(card: string, kind: Draft["kind"]) {
     return this.recoverySlots.has(cardKey(card, kind));
@@ -85,13 +90,18 @@ export class SaveQueue {
   }
   get paused() { return !!this.stopped || !!this.unrecovered; }
   get hiddenWrite() { return this.stopped?.error === "DENIED_HIDDEN"; }
+  get canKeepDraft() {
+    const failure = this.stopped;
+    return !!(failure?.unsent && (failure.command?.draft || failure.draft) &&
+      (failure.error === "INVALID_SIZE" || failure.error === "NATIVE_MISMATCH"));
+  }
   get canCancelCommand() {
     const failure = this.stopped;
     if (!failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED"].includes(failure.error));
   }
-  get canRetry() { return !this.stopped?.unsent || !!this.stopped.command?.draft; }
+  get canRetry() { return !this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft); }
   get canReloadCanvas() {
     const type = this.stopped?.command?.request.type;
     return this.canCancelCommand && (type === "canvas.draw" || type === "card.move");
@@ -100,27 +110,30 @@ export class SaveQueue {
   async cancelCommand() {
     const failure = this.stopped;
     const original = failure?.command;
-    if (!original || !this.canCancelCommand) return;
+    const unsent = this.canKeepDraft && (failure?.draft ?? original?.draft);
+    if (!failure || !unsent && (!original || !this.canCancelCommand)) return;
     let resetBody: string | undefined;
     this.boundary();
     this.stopped = undefined;
     await this.enqueue(async () => {
       try {
-        const { request, draft } = original;
-        // 仅允许取消明确拒绝的操作。回查失败仍保存原号，若已有回执则按原请求确认。
-        const receipt = !failure.unsent && await window.forkwise.readResearch({ ...this.scope, type: "receipt", request });
-        if (receipt) await this.send(original, true);
+        // 只有在本地编码或大小检查阶段失败的草稿可以免回查保留副本。
+        const receipt = original && !failure.unsent &&
+          await window.forkwise.readResearch({ ...this.scope, type: "receipt", request: original.request });
+        if (receipt && original) await this.send(original, true);
         else {
           await this.refresh();
-          if (draft && failure.error === "NATIVE_MISMATCH") {
+          const draft = unsent || (failure.error === "NATIVE_MISMATCH" && original?.draft);
+          if (draft) {
             const local = this.drafts.get(cardKey(draft.card, draft.kind)) ?? draft;
-            await this.keepCopy(local, (await this.saved(draft)).state, original);
+            const saved = this.scene.cards.some(c => c.id === draft.card) ? (await this.saved(draft)).state : "";
+            await this.keepCopy(local, saved, unsent ? undefined : original);
             await this.clearDraft(local);
             if (local.kind === "body") resetBody = local.card;
-          } else await this.journal.remove(pendingSlot(request));
+          } else if (original) await this.journal.remove(pendingSlot(original.request));
         }
       } catch (error) {
-        this.stopped = { command: original, error: errorCode(error) };
+        this.stopped = failure.unsent ? failure : { ...failure, error: errorCode(error) };
         throw error;
       }
       await this.resumeDrafts();
@@ -184,7 +197,7 @@ export class SaveQueue {
     this.protect(draft);
     this.status();
     clearTimeout(this.timer);
-    this.batchStart ||= now;
+    this.batchStart ??= now;
     if (!this.composing) this.timer = window.setTimeout(() => this.flush(), Math.max(0, Math.min(400, this.batchStart + 2000 - now)));
   }
 
@@ -193,7 +206,7 @@ export class SaveQueue {
     clearTimeout(this.timer);
     const draft = this.editing;
     this.editing = undefined;
-    this.batchStart = 0;
+    this.batchStart = undefined;
     void this.enqueue(() => this.submitDraft(draft));
   }
   boundary() {
@@ -208,32 +221,36 @@ export class SaveQueue {
     this.outstanding++;
     this.status();
     const next = this.tail.then(async () => {
-      if (this.paused) return;
-      try { await operation(); }
-      catch (error) {
-        const code = errorCode(error);
-        this.stopped ??= { error: code };
-        const source = this.stopped.draft ?? this.stopped.command?.draft;
-        if (source && (code === "CONFLICT" || code === "DELETED")) {
-          const draft = this.drafts.get(cardKey(source.card, source.kind)) ?? source;
-          try {
-            if (code === "DELETED") {
-              await this.refresh();
-              if (this.scene.deleted.some(d => d.id === draft.card)) {
-                await this.keepCopy(draft, "", this.stopped.command);
-                await this.clearDraft(draft);
-                this.stopped = undefined;
+      while (!this.paused) {
+        try { await operation(); return; }
+        catch (error) {
+          const code = errorCode(error);
+          this.stopped ??= { error: code };
+          const source = this.stopped.draft ?? this.stopped.command?.draft;
+          if (source && (code === "CONFLICT" || code === "DELETED")) {
+            const draft = this.drafts.get(cardKey(source.card, source.kind)) ?? source;
+            try {
+              if (code === "DELETED") {
+                await this.refresh();
+                // 撤销建卡、删除超出 40 步都没有可撤销的删除项，以当前研究的卡片为准。
+                if (!this.scene.cards.some(c => c.id === draft.card)) {
+                  await this.keepCopy(draft, "", this.stopped.command);
+                  await this.clearDraft(draft);
+                  this.stopped = undefined;
+                  operation = () => this.resumeDrafts();
+                  continue;
+                }
+              } else {
+                this.conflict = await this.saved(draft);
+                this.report({ status: "conflict", error: code, original: this.excerpt(this.conflict.state, draft.kind),
+                  draft: this.excerpt(draft.state, draft.kind) });
                 return;
               }
-            } else {
-              this.conflict = await this.saved(draft);
-              this.report({ status: "conflict", error: code, original: this.excerpt(this.conflict.state, draft.kind),
-                draft: this.excerpt(draft.state, draft.kind) });
-              return;
-            }
-          } catch { /* 失联时保留请求，待重新连接后查看 */ }
+            } catch { /* 失联时保留请求，待重新连接后查看 */ }
+          }
+          this.report({ status: code === "DENIED" ? "denied" : "failed", error: code });
+          return;
         }
-        this.report({ status: code === "DENIED" ? "denied" : "failed", error: code });
       }
     }).finally(() => { this.outstanding--; this.status(); });
     this.tail = next;
@@ -341,11 +358,15 @@ export class SaveQueue {
           ...(draft.height ? { layout: { height: draft.height, pose: card.item.versionId, followers } } : {}) };
       } else {
         const original = await this.body(id);
-        if (original.version !== expected) throw new Error("CONFLICT");
         const doc = new Y.Doc();
         try {
-          Y.applyUpdate(doc, decodeBytes(draft.state));
-          const blocks = projectBody(doc);
+          let blocks;
+          try {
+            Y.applyUpdate(doc, decodeBytes(draft.state));
+            blocks = projectBody(doc);
+          }
+          catch { throw new Error("NATIVE_MISMATCH"); }
+          if (original.version !== expected) throw new Error("CONFLICT");
           if (JSON.stringify(blocks) === JSON.stringify(original.blocks)) return this.clearDraft(draft);
           const vector = Y.encodeStateVectorFromUpdate(decodeBytes(original.state));
           const update = encodeBytes(Y.encodeStateAsUpdate(doc, vector));
@@ -356,7 +377,7 @@ export class SaveQueue {
       }
       await this.send({ request, draft }, false, reload);
     } catch (error) {
-      this.stopped ??= { error: errorCode(error), draft };
+      this.stopped ??= { error: errorCode(error), draft, unsent: true };
       throw error;
     }
   }

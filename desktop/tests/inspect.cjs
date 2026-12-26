@@ -234,6 +234,8 @@ async function inspect(window) {
   await key("Enter", 13);
   await click(".card-tools button:nth-child(2)");
   await panels(["paper"]);
+  assert.notEqual(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
+  await click(".paper affine-paragraph");
   assert.equal(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
   await cdp("Input.insertText", { text: body });
   await press("e", 0, "e");
@@ -294,7 +296,13 @@ async function inspect(window) {
   await click("nav button:first-child");
   await click(".reference-card p", 2);
   await panels(["paper"]);
+  assert.notEqual(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
+  await click(".paper affine-paragraph");
   assert.equal(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
+  await key("Escape", 27);
+  assert.notEqual(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");
+  assert.equal(await run("document.querySelector('.paper affine-paragraph').innerText.trim()"), body);
+  await panels(["paper"]);
   await click("nav button:nth-child(3)");
   await panels(["canvas", "paper"]);
   await click(".codex-toggle");
