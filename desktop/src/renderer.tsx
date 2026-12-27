@@ -16,10 +16,12 @@ import "./renderer.css";
 
 declare global { interface Window { forkwise: DesktopBridge } }
 type Creation = Extract<Command, { type: "project.create" }>;
+type ProjectScope = Pick<Creation, "projectId" | "activation">;
 type ProjectLoad = {
   projectId: string | undefined; activation: string | undefined; withdrawn?: boolean; latest?: Directory;
   switchFailure: string | undefined;
   creationPoll?: { request: Creation; stage: PendingAccess };
+  denied?: Set<string>;
 };
 type PendingAccess = "pending" | "restricted" | "unverified";
 type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
@@ -48,6 +50,7 @@ function Workbench() {
   const queue = useRef<SaveQueue | undefined>(undefined);
   // 空闲状态也换一个标识，避免一次完整切换前发出的旧目录在切换失败后重新显示失权研究。
   const switching = useRef<{ load?: ProjectLoad }>({});
+  const directoryReads = useRef(new Set<Set<string>>());
   const pendingImage = useRef<Promise<void> | undefined>(undefined);
   const failedImages = useRef<ImageImport[]>([]);
   const creating = useRef(false);
@@ -146,7 +149,7 @@ function Workbench() {
   }
 
   async function reveal(id: string, fromCard = false) {
-    const editor = host.current;
+    const editor = host.current, q = queue.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
     if (fromCard) setOpenFromCard(n => n + 1);
@@ -156,11 +159,20 @@ function Workbench() {
     setLookup(undefined);
     setText("");
     try { await editor.show(id); }
-    catch (failure) { if (host.current === editor) fault(errorCode(failure)); }
+    catch (failure) { fault(errorCode(failure), q, editor); }
   }
 
-  function fault(code: string) {
-    if (code === "DENIED") { revoke(); return; }
+  function fault(code: string, source = queue.current, editor?: Editors) {
+    if (code === "DENIED") {
+      const active = queue.current;
+      if (source === active) { revoke(); return; }
+      if (!source || source.scope.activation !== active?.scope.activation) return;
+      // 已经重新打开同一研究时，用新队列的目录权限核准，不让旧请求直接撤下新界面。
+      if (source.scope.projectId === active.scope.projectId) void refreshAccess();
+      else hideProject(source.scope);
+      return;
+    }
+    if (source !== queue.current || editor && editor !== host.current) return;
     setError(code === "MEDIA_INVALID" ? t("图片无法读取，请检查原件后重试。", "Cannot read image. Check the original and try again.")
       : t("操作未保存，请重试。", "Could not save. Try again.") + " (" + code + ")");
   }
@@ -226,7 +238,7 @@ function Workbench() {
       const editor = makeEditor(q);
       host.current = editor;
       if (selected) editor.choose(selected);
-      if (writing) void editor.show(writing).catch(error => { if (editor === host.current) fault(errorCode(error)); });
+      if (writing) void editor.show(writing).catch(error => fault(errorCode(error), q, editor));
     };
     return new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
@@ -263,10 +275,10 @@ function Workbench() {
       setDirectory(prev => prev && ({ ...prev, projects: prev.projects.map(p => p.id === data.project.id ? data.project : p) }));
       if (!data.cards.some(c => c.id === latest.current.selected)) setSelected(null);
     }, state => {
+      if (state.status === "denied") { fault("DENIED", q); return; }
       if (queue.current !== q) return;
       host.current?.syncReadOnly();
       setSaving(state);
-      if (state.status === "denied") revoke();
     }, async () => {
       if (queue.current === q) await host.current?.restoreFailedGesture();
     });
@@ -293,6 +305,41 @@ function Workbench() {
     else if (current.stage === "unopened") track();
   }
 
+  function hideProject({ projectId: id, activation }: ProjectScope) {
+    const active = queue.current;
+    if (revoked.current || active && active.scope.activation !== activation) return;
+    if (active?.scope.projectId === id) { revoke(); return; }
+    for (const hidden of directoryReads.current) hidden.add(id);
+    setDirectory(prev => prev?.activation === activation ? { ...prev, projects: prev.projects.filter(p => p.id !== id) } : prev);
+    const current = tracking.current;
+    const pending = current?.request.activation === activation && current.request.projectId === id &&
+      (current.stage === "pending" || current.stage === "unverified" || current.stage === "restricted");
+    // 回执未确认时保留原号原参。换掉阶段对象，作废拒绝前已发出的创建权限查询。
+    if (pending) track({ request: current.request, stage: "restricted" });
+    else if (current?.request.activation === activation) withdrawProject(id);
+    const loading = switching.current.load;
+    if (loading?.activation === activation) (loading.denied ??= new Set()).add(id);
+    if (loading?.activation === activation && loading.projectId === id) {
+      loading.withdrawn = true;
+      if (loading.switchFailure) setError(loading.switchFailure);
+    } else if (!pending) {
+      setError(prev => prev || t("一项研究的访问权限已失效，已从列表中隐藏。",
+        "A project is no longer accessible and has been hidden from the list."));
+    }
+  }
+
+  async function readDirectory(creation?: ProjectScope) {
+    // 只屏蔽请求发出后明确被拒的项目。下一次目录可重新核准，其他项目仍按本次结果处理。
+    const hidden = new Set<string>();
+    directoryReads.current.add(hidden);
+    try {
+      const list = await window.forkwise.readResearch(creation ? { type: "directory", creation } : { type: "directory" });
+      if (!hidden.size) return list;
+      return { ...list, projects: list.projects.filter(p => !hidden.has(p.id)),
+        ...(creation && hidden.has(creation.projectId) && { creationAllowed: false }) };
+    } finally { directoryReads.current.delete(hidden); }
+  }
+
   function refreshDirectory(list: Directory) {
     const q = queue.current;
     if (q && (list.activation !== q.scope.activation || !list.projects.some(p => p.id === q.scope.projectId))) {
@@ -317,9 +364,9 @@ function Workbench() {
     // 单个目标拒绝访问时，当前研究和整个会话可能仍有效。
     const q = queue.current;
     try {
-      const list = await window.forkwise.readResearch({ type: "directory" });
+      const list = await readDirectory();
       if (!revoked.current && queue.current === q) refreshDirectory(list);
-    } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
+    } catch (failure) { if (queue.current === q && errorCode(failure) === "DENIED") revoke(); }
   }
 
   async function load(projectId?: string, opening?: CreationState) {
@@ -333,7 +380,7 @@ function Workbench() {
       const previous = loading.latest;
       const creation = pending && pending.activation === loading.activation
         ? { projectId: pending.projectId, activation: pending.activation } : undefined;
-      let list = await window.forkwise.readResearch(creation ? { type: "directory", creation } : { type: "directory" });
+      let list = await readDirectory(creation);
       if (revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return;
 
       // 与轮询交错时，两份目录中任何一次明确撤权都有效。迟到的结果不能补回已隐藏的项目。
@@ -358,9 +405,8 @@ function Workbench() {
         try { data = await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }); }
         catch (failure) {
           if (errorCode(failure) !== "DENIED") throw failure;
-          withdrawProject(id);
-          if (loading.switchFailure) setError(loading.switchFailure);
-          await refreshAccess();
+          hideProject({ activation: dir.activation, projectId: id });
+          if (!revoked.current) await refreshAccess();
           return false;
         }
       }
@@ -372,6 +418,7 @@ function Workbench() {
       const previous = loading.creationPoll;
       const lookup = loading.latest ?? dir;
       let restored = pending && { request: pending, stage: await pendingAccess(lookup, pending) };
+      if (restored?.stage === "restricted" && restored.request.activation === lookup.activation) hideProject(restored.request);
 
       // 待创建权限和原研究保存都可能耗时。目录核准后不再异步等待，期间有新编辑则补一次保存与核准。
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -387,7 +434,7 @@ function Workbench() {
           restored = { request: pending, stage: polled.stage };
         }
         // 末次目录必须同时核准原创建。已出现又消失的项目也须先隐藏，等下次核实。
-        if (pending && (!fresh.creationAllowed ||
+        if (pending && (loading.denied?.has(pending.projectId) || !fresh.creationAllowed ||
             lookup.projects.some(p => p.id === pending.projectId) && !fresh.projects.some(p => p.id === pending.projectId))) {
           restored = { request: pending, stage: "restricted" };
         }
@@ -456,9 +503,9 @@ function Workbench() {
       const code = errorCode(failure);
       if (!revoked.current) {
         if (pending) {
-          if (code === "DENIED" && tracking.current === pending) {
-            track({ request: pending.request, stage: "restricted" });
-            await refreshAccess();
+          if (code === "DENIED") {
+            hideProject(pending.request);
+            if (!revoked.current) await refreshAccess();
           } else if (tracking.current === pending) setCreationFailure(code);
         } else fault(code);
       }
@@ -486,7 +533,7 @@ function Workbench() {
             const q = queue.current;
             const target = tracking.current;
             const transition = switching.current;
-            const list = await window.forkwise.readResearch({ type: "directory" });
+            const list = await readDirectory();
             if (!cancelled && !revoked.current && q === queue.current && transition === switching.current) {
               refreshDirectory(list);
               if (target && tracking.current === target) {
@@ -499,7 +546,8 @@ function Workbench() {
                   const access = await pendingAccess(list, request);
                   if (transition === switching.current && q === queue.current && tracking.current === target) {
                     if (transition.load) transition.load.creationPoll = { request, stage: access };
-                    if (stage !== access) track({ request, stage: access });
+                    if (access === "restricted" && request.activation === list.activation) hideProject(request);
+                    else if (stage !== access) track({ request, stage: access });
                   }
                 }
               }
@@ -634,8 +682,8 @@ function Workbench() {
       failedImages.current = failedImages.current.filter(img => img.ticket !== entry.ticket);
       setMedia(failedImages.current[0]);
     })().catch(failure => {
+      if (errorCode(failure) === "DENIED") { fault("DENIED", q); return; }
       if (queue.current !== q) return;
-      if (errorCode(failure) === "DENIED") { fault("DENIED"); return; }
       if (!failedImages.current.includes(entry)) failedImages.current.push(entry);
       setMedia(failedImages.current[0]);
     }).finally(() => {
@@ -667,22 +715,26 @@ function Workbench() {
   const cancelCommand = async () => {
     const q = queue.current;
     if (!q) return;
+    let editor: Editors | undefined;
     try {
       const card = await q.cancelCommand();
       if (q !== queue.current) return;
-      if (card) await host.current?.reloadBody(card, []);
-      if (!q.paused) setClosed(false);
-    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+      editor = host.current;
+      if (card) await editor?.reloadBody(card, []);
+      if (q === queue.current && editor === host.current && !q.paused) setClosed(false);
+    } catch (failure) { fault(errorCode(failure), q, editor); }
   };
   const removeRejected = async () => {
     const q = queue.current;
     if (!q) return;
+    let editor: Editors | undefined;
     try {
       const result = await q.removeRejectedImages();
       if (q !== queue.current || !result) return;
-      await host.current?.reloadBody(result.card, result.removed);
-      if (!q.paused) setClosed(false);
-    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+      editor = host.current;
+      await editor?.reloadBody(result.card, result.removed);
+      if (q === queue.current && editor === host.current && !q.paused) setClosed(false);
+    } catch (failure) { fault(errorCode(failure), q, editor); }
   };
   const copy = copyIndex === undefined ? undefined : queue.current?.copy(copyIndex);
   const target = copy?.kind === "body" ? scene?.cards.find(card => card.id === copy.card) : undefined;
@@ -695,9 +747,8 @@ function Workbench() {
     void q.bodyReadOnly(target.id).then(locked => {
       if (active && q === queue.current) setCopyTarget({ version, status: locked ? "readOnly" : "ready" });
     }).catch(failure => {
-      if (q !== queue.current) return;
-      if (errorCode(failure) === "DENIED") revoke();
-      else if (active) setCopyTarget({ version, status: "unavailable" });
+      if (errorCode(failure) === "DENIED") fault("DENIED", q);
+      else if (active && q === queue.current) setCopyTarget({ version, status: "unavailable" });
     });
     return () => { active = false; };
   }, [copyIndex, target?.id, target?.body.versionId]);
@@ -710,7 +761,7 @@ function Workbench() {
       if (q !== queue.current) return;
       if (result === "readOnly" && target) setCopyTarget({ version: target.body.versionId, status: "readOnly" });
       else setCopyIndex(undefined);
-    } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
+    } catch (failure) { fault(errorCode(failure), q); }
   };
   const resolveConflict = async (mine: boolean) => {
     const q = queue.current;
