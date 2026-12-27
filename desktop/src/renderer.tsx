@@ -133,6 +133,7 @@ function Workbench() {
   function revoke() {
     if (revoked.current) return;
     revoked.current = true;
+    queue.current?.revoke();
     setBusy(false);
     host.current?.dispose();
     host.current = undefined;

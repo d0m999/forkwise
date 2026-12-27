@@ -100,6 +100,51 @@ test("空闲 399/400 ms、连续输入 1999/2000 ms 精确分批，输入法组�
   assert.equal(journal.size, 0);
 });
 
+test("撤权后 400 ms 自动保存停止，原草稿留在原槽", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { queue, journal, writes } = fixture(t);
+  queue.type("a", "title", "未确认", []);
+  const draft = journal.get("draft:title:a");
+  queue.revoke();
+  t.mock.timers.tick(400);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 0);
+  assert.equal(journal.size, 1);
+  assert.equal(journal.get("draft:title:a"), draft);
+});
+
+test("原请求登记期间撤权，不新发，保留原号原参和草稿", async t => {
+  const { queue, journal, writes, title } = fixture(t);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const put = queue.journal.put;
+  queue.journal.put = async (slot, value, settle) => {
+    await put(slot, value, settle);
+    if (slot.startsWith("pending:")) { entered.resolve(value); await release.promise; }
+  };
+  title("a", "未确认");
+  const pending = await entered.promise;
+  queue.revoke();
+  release.resolve();
+  assert.equal(await queue.drain(), false);
+  assert.equal(writes.length, 0);
+  assert.equal(journal.get("pending:" + pending.request.commandId), pending);
+  assert.equal(journal.get("draft:title:a"), pending.draft);
+});
+
+test("撤权时甲已在途，允许它按回执结清，未发送的乙保留原稿", async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { queue, journal, writes, title } = fixture(t, async () => { entered.resolve(); await release.promise; });
+  title("a", "甲");
+  await entered.promise;
+  title("b", "乙");
+  queue.revoke();
+  release.resolve();
+  assert.equal(await queue.drain(), false);
+  assert.deepEqual(writes.map(r => r.title), ["甲"]);
+  assert.equal(journal.size, 1);
+  assert.equal(journal.get("draft:title:b").state, "乙");
+});
+
 test("恢复时第一张卡已超出删除历史，保留其原稿并继续第二张卡", async t => {
   const { queue, scene, writes, journal, states } = fixture(t);
   const drafts = ["a", "b"].map((card, i) => ({
@@ -642,6 +687,46 @@ test("暂停后续画和重开都预留在途笔迹层级，按真实回执逐�
   assert.equal(journal.size, 0);
   assert.deepEqual(writes.map(r => r.commandId), ["a", "b", "c"]);
 });
+
+for (const [phase, reason] of [
+  ["正文冲突", "DENIED"], ["标题冲突", "DENIED"], ["删除后刷新", "DENIED"],
+  ["标题冲突", "OFFLINE"], ["删除后刷新", "DENIED_HIDDEN"],
+]) {
+  test(phase + "复核遇到 " + reason + "，只有明确失权才跳过手势并立即撤下内容，原槽保留", async t => {
+    const body = phase === "正文冲突";
+    const original = phase === "删除后刷新" ? "DELETED" : "CONFLICT";
+    const { queue, journal, title, states, writes } = fixture(t, async () => { throw new Error(original); });
+    const reads = [];
+    let gestures = 0;
+    queue.beforeFailure = async () => { gestures++; };
+    window.forkwise.readResearch = async query => {
+      reads.push(query.type);
+      if (body && reads.length === 1) return { version: "v2" };
+      throw new Error("读取失败 " + reason);
+    };
+    if (body) {
+      // 首读发现正文已换版，尚未发出命令。冲突展示需要再读一次原文。
+      queue.scene.cards[0].body = { id: "body:a", versionId: "v1" };
+      queue.type("a", "body", tablePage(t).state(), []);
+    } else title("a", "甲");
+    assert.equal(await queue.drain(), false);
+    assert.deepEqual(reads, body ? ["body", "body"] : ["project"]);
+    assert.deepEqual(states.at(-1), reason === "DENIED"
+      ? { status: "denied", error: "DENIED" } : { status: "failed", error: original });
+    assert.equal(gestures, reason === "DENIED" ? 0 : 1);
+    assert.equal(queue.canRetry, true);
+    assert.equal(queue.copyCount, 0);
+    assert.equal(writes.length, body ? 0 : 1);
+    assert.equal(journal.size, body ? 1 : 2);
+    const draft = journal.get(body ? "draft:body:a" : "draft:title:a");
+    assert.equal(draft.card, "a");
+    if (!body) {
+      const pending = journal.get("pending:" + writes[0].commandId);
+      assert.deepEqual(pending.request, writes[0]);
+      assert.deepEqual(pending.draft, draft);
+    }
+  });
+}
 
 for (const mine of [false, true]) {
   test("甲卡冲突后保留" + (mine ? "本地版" : "已保存版") + "，继续提交在途期间排队的乙卡", async t => {

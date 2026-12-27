@@ -26,7 +26,7 @@ import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { cardExcerpt, decodeBytes, editorPage, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
-import type { SaveQueue } from "./save-queue";
+import { errorCode, type SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
 import { editorScheme } from "./preferences";
@@ -178,9 +178,16 @@ export class Editors {
         set: async () => unavailable(), delete: async () => unavailable(),
         get: async id => {
           const pending = this.uploads.get(id);
-          if (!this.queue) return null;
-          const value = pending ?? await window.forkwise.readResearch({ type: "asset", ...this.queue.scope, id });
-          return new Blob([decodeBytes(value.base64)], { type: value.mime });
+          const queue = this.queue;
+          if (!queue) return null;
+          try {
+            const value = pending ?? await window.forkwise.readResearch({ type: "asset", ...queue.scope, id });
+            return new Blob([decodeBytes(value.base64)], { type: value.mime });
+          } catch (failure) {
+            // 上游只显示取图失败。失权须同时通知所属研究，由工作台判断该队列是否仍在使用。
+            if (errorCode(failure) === "DENIED") queue.report({ status: "denied", error: "DENIED" });
+            throw failure;
+          }
         },
       },
     });
@@ -751,21 +758,22 @@ export class Editors {
   async image({ file, card, id, block, ticket }: ImageImport) {
     const store = this.page;
     if (!store || !this.queue || store.readonly || store.id !== "body:" + card) throw new Error("MEDIA_CANCELLED");
-    if (store.getBlock(block)) return;
-    const type = file.type;
-    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/gif" && type !== "image/webp") throw new Error("MEDIA_INVALID");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const decoded = await createImageBitmap(file);
-    const { width, height } = decoded;
-    decoded.close();
-    if (this.page !== store || !this.scene?.cards.some(c => c.body.id === store.id)) throw new Error("MEDIA_CANCELLED");
-    this.uploads.set(id, { id, block, name: file.name, mime: type, ticket, base64: encodeBytes(bytes) });
-    this.queue.boundary();
-    const note = store.getModelsByFlavour("affine:note")[0]!;
-    store.addBlock("affine:image", { id: block, sourceId: id, caption: "", width, height, size: bytes.length }, note.id);
-    if (!store.getBlock(block)) throw new Error("MEDIA_INVALID");
-    this.queue.boundary();
-    // 解码任务转为持久草稿或已确认的正文后，才允许清除独立的原件记录。
+    if (!store.getBlock(block)) {
+      const type = file.type;
+      if (type !== "image/png" && type !== "image/jpeg" && type !== "image/gif" && type !== "image/webp") throw new Error("MEDIA_INVALID");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = await createImageBitmap(file);
+      const { width, height } = decoded;
+      decoded.close();
+      if (this.page !== store || !this.scene?.cards.some(c => c.body.id === store.id)) throw new Error("MEDIA_CANCELLED");
+      this.uploads.set(id, { id, block, name: file.name, mime: type, ticket, base64: encodeBytes(bytes) });
+      this.queue.boundary();
+      const note = store.getModelsByFlavour("affine:note")[0]!;
+      store.addBlock("affine:image", { id: block, sourceId: id, caption: "", width, height, size: bytes.length }, note.id);
+      if (!store.getBlock(block)) throw new Error("MEDIA_INVALID");
+      this.queue.boundary();
+    }
+    // 重试时内存中的块可能还未落盘。核对持久草稿或已确认的正文后，才能清除原件。
     if (!await this.queue.protectedImage(card, ticket) &&
         !(await this.queue.body(card)).blocks.some(item => item.id === block && item.assetId === id)) {
       throw new Error("RECOVERY_FAILED");

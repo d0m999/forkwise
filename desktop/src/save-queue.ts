@@ -43,6 +43,7 @@ export class SaveQueue {
   private copies: SavedCopy[] = [];
   private conflict: { version: string; state: string; readOnly: boolean; fromCopy?: boolean } | undefined;
   private unrecovered = false;
+  private revoked = false;
 
   constructor(activation: string, public scene: Research,
     readonly publish: (data: Research, command?: Command, settled?: Draft, confirmed?: string) => Promise<void>,
@@ -96,7 +97,11 @@ export class SaveQueue {
     const draft = await this.journal.get<Draft>("draft:body:" + card);
     return draft?.uploads.some(upload => upload.ticket === ticket);
   }
-  get paused() { return !!this.stopped || !!this.unrecovered; }
+  revoke() {
+    this.revoked = true;
+    clearTimeout(this.timer);
+  }
+  get paused() { return this.revoked || !!this.stopped || !!this.unrecovered; }
   get pendingDrawingIndex() {
     // 重挂的画布尚未显示排队中的笔迹。新对象需要为这些已分配的层级留出位置。
     let highest: string | undefined;
@@ -274,7 +279,7 @@ export class SaveQueue {
       while (!this.paused) {
         try { await operation(); return; }
         catch (error) {
-          const code = errorCode(error);
+          let code = errorCode(error);
           this.stopped ??= { error: code };
           const source = this.stopped.draft ?? this.stopped.command?.draft;
           if (source && (code === "CONFLICT" || code === "DELETED")) {
@@ -300,8 +305,10 @@ export class SaveQueue {
                 await this.reportFailure({ status: "conflict", error: code, ...comparison });
                 return;
               }
-            } catch { /* 失联时保留请求，待重新连接后查看 */ }
-            finally { this.settlingDeletion = false; }
+            } catch (failure) {
+              // 复核失联时保留原错误和请求。明确失权则立即撤下当前研究，不等手势结束。
+              if (errorCode(failure) === "DENIED") code = "DENIED";
+            } finally { this.settlingDeletion = false; }
           }
           await this.reportFailure({ status: code === "DENIED" ? "denied" : "failed", error: code });
           return;
@@ -531,6 +538,8 @@ export class SaveQueue {
       await this.journal.put(pendingSlot(request), pending, gesture ? { gesture: gesture.commandId } : undefined);
       this.gestures.delete(request.commandId);
       const prior = retry ? await window.forkwise.readResearch(lookup) : null;
+      // 登记原号或回查期间也可能撤权。已在途的请求仍按原回执结清。
+      if (!prior && this.revoked) throw new Error("DENIED");
       const receipt = prior ?? await window.forkwise.applyCommand(request);
       if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
       if (draft && receipt.versions && (request.type === "body.edit" || request.type === "card.title")) {
