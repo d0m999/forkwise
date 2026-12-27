@@ -37,12 +37,12 @@ export function appendAction(stack: Stack, change: DesktopChange, firstChange?: 
   }
   const item = change.after ?? change.before;
   const drawing = change.desktop.drawings[0];
-  const target = item?.id ?? drawing?.after?.id ?? drawing?.before?.id;
+  const target = item?.id ?? change.tagChange?.after.id ?? change.cardChanges?.[0]?.after.id ?? drawing?.after?.id ?? drawing?.before?.id;
   if (!target) throw new Error("HISTORY_TARGET");
   const previous = stack.undo.at(-1);
   const last = change.revision;
   const actor = change.actor.id;
-  const title = item ? ("title" in item ? item.title : item.name) : "";
+  const title = item ? ("title" in item ? item.title : item.name) : change.tagChange?.after.name ?? change.cardChanges?.[0]?.after.title ?? "";
   const entry: Action = { id: change.commandId, actor, target, title, type, first: last, last };
   if (group) entry.group = group;
   if (group && previous?.group === group && previous.target === target && previous.actor === actor &&

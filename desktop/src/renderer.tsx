@@ -6,6 +6,9 @@ import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { followerVersions, type Command, type Directory, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
+import { WritingMatches, type Match } from "./search-preview";
+import { SearchPanel } from "./search-panel";
+import { TagEditor } from "./tag-editor";
 import { CardControls } from "./card-controls";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
@@ -79,6 +82,8 @@ function Workbench() {
   const [chat, setChat] = useState(false);
   const [chatActive, setChatActive] = useState(false);
   const [width, setWidth] = useState(window.innerWidth);
+  const searchClosing = useRef<(() => Promise<void>) | undefined>(undefined);
+  const [find, setFind] = useState<{ row: Match; index: number }>();
   const [lookup, setLookup] = useState<"search" | "page">();
   const [text, setText] = useState("");
   const [denied, setDenied] = useState(false);
@@ -115,6 +120,7 @@ function Workbench() {
   }
 
   function reset() {
+    setFind(undefined);
     setSelected(null);
     setTitle(undefined);
     setWriting(undefined);
@@ -156,6 +162,7 @@ function Workbench() {
     const editor = host.current, q = queue.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
+    setFind(undefined);
     if (fromCard) setOpenFromCard(n => n + 1);
     setWriting(id);
     setPrimary("page");
@@ -643,12 +650,20 @@ function Workbench() {
     };
     const menu = window.forkwise.onHistory(route);
     const close = window.forkwise.onClosing(async () => {
+      await searchClosing.current?.();
       const allowed = await drain() && tracking.current?.stage !== "pending" && tracking.current?.stage !== "unverified";
       if (!allowed) setClosed(true);
       return allowed;
     });
     window.addEventListener("keydown", event => {
       if (event.isComposing || event.keyCode === 229 || shortcutText(event.target as Element)) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && queue.current &&
+          !(event.target as Element).closest(".paper,[contenteditable=true]") && !document.querySelector("dialog:modal")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setLookup("search");
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -687,13 +702,8 @@ function Workbench() {
     setNotice("");
   };
   const go = (id: string) => {
-    const card = scene?.cards.find(c => c.id === id);
-    if (!card) return;
-    if (lookup === "page") void reveal(id);
-    else {
-      onView("canvas");
-      requestAnimationFrame(() => host.current?.locate(card));
-    }
+    if (!scene?.cards.some(c => c.id === id)) return;
+    void reveal(id);
     setLookup(undefined);
     setText("");
   };
@@ -841,6 +851,7 @@ function Workbench() {
 
   return <>
     <Navigation key={String(denied)} projects={directory?.projects ?? []} active={scene?.project}
+      activation={directory?.activation} resetPreviews={retry => host.current?.resetPreviews(retry)}
       prefs={prefs} width={width} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
       chat={chatVisible} busy={busy || !directory} error={error} select={load} change={change} view={onView}
       waiting={waiting} pendingName={newRequest?.name} retryCreation={retryCreation} creationError={creationError}
@@ -870,17 +881,32 @@ function Workbench() {
               bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
             {written.title || name}
           </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
+          {written && scene && <TagEditor key={written.id} card={written} scene={scene} t={t} locked={!!queue.current?.paused}
+            prepare={drain} undo={action => void travel("undo", action)} save={async op => {
+              const q = queue.current;
+              if (q && await drain() && q === queue.current) await q.command(op);
+            }} />}
           <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
           <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
           <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
           <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
             await pendingImage.current;
+            setFind(undefined);
             host.current?.closePage();
             setWriting(undefined);
             onView("canvas");
           }}><X /></button>
         </header>
+        {!!written?.cardTags?.tagIds.length && <div className="writing-tags">
+          {written.cardTags.tagIds.map(id => {
+            const tag = scene!.tags.find(tag => tag.id === id)!;
+            return <span className="tag-pill" key={id} title={tag.name} style={{ backgroundColor: tag.color }}>{tag.name}</span>;
+          })}
+        </div>}
+        {find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
+          <WritingMatches row={find.row} index={find.index} paper={paper} t={t}
+            move={index => setFind({ ...find, index })} close={() => setFind(undefined)}/>}
         {deleted && <div className="deletion">
           <p>{t("这张卡片已删除", "This card has been deleted")}</p>
           <button disabled={scene?.history.undo.at(-1)?.id !== deleted.action}
@@ -925,9 +951,36 @@ function Workbench() {
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
         done={() => { queue.current?.boundary(); setTitle(undefined); }}
         composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
+        preview={async () => {
+          const q = queue.current;
+          if (!q || !await drain() || q !== queue.current) return;
+          const card = q.scene.cards.find(c => c.id === current.id);
+          if (card) await q.command({ type: "card.preview", id: card.id, pose: card.item.versionId,
+            expected: card.appearance?.versionId ?? null, enabled: card.appearance?.showPreview === false,
+            followers: followerVersions(q.scene.drawings, card.item.id) });
+        }}
         open={() => void reveal(current.id, true)} attach={() => void attach()} remove={() => void remove(current.id)} />}
     </>}
-    {lookup && <Modal t={t} title={lookup === "page" ? t("选择卡片", "Choose a card") : t("搜索卡片", "Search cards")}
+    {lookup === "search" && scene && queue.current && <SearchPanel q={queue.current} scene={scene} t={t} closing={searchClosing}
+      close={() => { setLookup(undefined); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".floating-center")?.focus()); }}
+      open={(row, index) => {
+        const card = scene.cards.find(item => item.id === row.cardId);
+        if (!card) return;
+        setLookup(undefined);
+        setChatActive(false);
+        setPrimary("canvas");
+        const editor = host.current;
+        if (showPage) {
+          setTogether(true);
+          void reveal(card.id).then(() => {
+            if (editor !== host.current) return;
+            setPrimary("canvas");
+            if (row.bodyHits.length) setFind({ row, index });
+          });
+        }
+        requestAnimationFrame(() => { if (editor === host.current) editor?.locate(card); });
+      }} />}
+    {lookup === "page" && <Modal t={t} title={t("选择卡片", "Choose a card")}
       close={() => { setLookup(undefined); setText(""); }}>
       <label className="search"><Search /><input placeholder={t("搜索卡片标题", "Search card titles")} value={text}
         onChange={e => setText(e.currentTarget.value)}/></label>

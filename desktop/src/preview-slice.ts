@@ -1,0 +1,149 @@
+import type { BlockSnapshot, SliceSnapshot } from "@blocksuite/store";
+
+export interface Preview { snapshot: SliceSnapshot; truncated: boolean }
+export interface PreviewItem {
+  id: string; version: string; status: "empty" | "off" | "waiting" | "ready";
+  preview?: Preview; thumbnails: Record<string, string>;
+}
+export interface CacheInfo { bytes: number; failed: boolean }
+export const previewBytes = 16 * 1024;
+const encoder = new TextEncoder();
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// 行内格式可以把符号、整数、小数和单位分成多个 Delta。截取和排版共享连续文本的边界。
+const amount = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:\s*[%％‰])?(?:\s*(?:[a-zA-Zμ]+|(?:(?![至到])\p{Script=Han}){1,6})(?:[/／](?:(?![至到])\p{L})+)?)?/u;
+export const quantity = new RegExp(amount.source + "(?:\\s*[–—~～至到－-]\\s*" + amount.source + ")?", "gu");
+type Run = { insert: string; attributes?: Record<string, unknown> };
+type Rich = string | { delta: Run[] };
+type Axis = Record<string, { order: string }>;
+interface Table { rows: Axis; columns: Axis; cells: Record<string, { text?: Rich }> }
+
+function prefix(value: Rich, limit: number, cell = false) {
+  const text = typeof value === "string" ? value : value.delta.map(run => run.insert).join("");
+  const ends = [0];
+  for (const { segment, index } of graphemes.segment(text)) {
+    if (ends.length > limit) break;
+    ends.push(index + segment.length);
+  }
+  if (ends.at(-1) === text.length) return { value, used: ends.length - 1, cut: false };
+  let used = cell ? Math.max(0, limit - 1) : limit;
+  if (cell && /\p{Nd}/u.test(text)) used = 0;
+  for (const match of text.matchAll(quantity)) {
+    if (match.index >= ends[used]!) break;
+    if (match.index + match[0].length > ends[used]!) {
+      while (used && ends[used]! > match.index) used--;
+      break;
+    }
+  }
+  let left = ends[used]!;
+  const suffix = cell && limit ? "…" : "";
+  used += suffix.length;
+  if (typeof value === "string") return { value: value.slice(0, left) + suffix, used, cut: true };
+  const delta: Run[] = [];
+  for (const run of value.delta) {
+    if (!left) break;
+    delta.push({ ...run, insert: run.insert.slice(0, left) });
+    left -= delta.at(-1)!.insert.length;
+  }
+  if (suffix) delta.push({ insert: suffix });
+  return { value: { ...value, delta }, used, cut: true };
+}
+
+const ordered = (axis: Axis) => Object.entries(axis).sort(([, a], [, b]) =>
+  a.order === b.order ? 0 : a.order < b.order ? -1 : 1);
+
+export function limitPreview(source: SliceSnapshot): Preview {
+  const snapshot = { ...source, content: [] as BlockSnapshot[] };
+  const fits = () => encoder.encode(JSON.stringify(snapshot)).length <= previewBytes;
+  let remaining = 600, blocks = 0, images = 0, tables = 0, truncated = false;
+
+  function table(block: BlockSnapshot) {
+    const { rows, columns, cells } = block.props as unknown as Table;
+    const top = ordered(rows), axis = ordered(columns), left = axis.slice(0, 4);
+    if (!top.length || !left.length) return false;
+    // 不能只留下数值，把尾部的计量口径裁掉。
+    for (const [column] of axis.slice(4)) {
+      const header = cells[top[0]![0] + ":" + column]?.text;
+      const label = typeof header === "string" ? header : header?.delta.map(run => run.insert).join("");
+      if (label && /单位|單位|币种|幣種|货币|貨幣|\b(?:units?|currency)\b/i.test(label)) return false;
+    }
+    const limited: Table = { columns: Object.fromEntries(left), rows: {}, cells: {} };
+    block.props = { ...block.props, ...limited };
+    truncated = top.length > 4 || left.length < Object.keys(columns).length;
+    for (const [row, info] of top.slice(0, 4)) {
+      const next: Table["cells"] = {};
+      let cost = 0;
+      for (const [column] of left) {
+        const key = row + ":" + column;
+        const current = cells[key];
+        if (current?.text === undefined) continue;
+        const part = prefix(current.text, 40, true);
+        if (part.cut && (!Object.keys(limited.rows).length || column === left[0]![0])) {
+          truncated = true;
+          return !!Object.keys(limited.rows).length;
+        }
+        truncated ||= part.cut;
+        next[key] = { ...current, text: part.value };
+        cost += part.used;
+      }
+      limited.rows[row] = info;
+      Object.assign(limited.cells, next);
+      if (cost > remaining || !fits()) {
+        delete limited.rows[row];
+        for (const key of Object.keys(next)) delete limited.cells[key];
+        truncated = true;
+        break;
+      }
+      remaining -= cost;
+    }
+    return !!Object.keys(limited.rows).length;
+  }
+
+  function append(input: BlockSnapshot[], target: BlockSnapshot[]) {
+    for (const item of input) {
+      if (truncated || ++blocks > 16 || !remaining || (item.flavour === "affine:image" && ++images > 2) ||
+          (item.flavour === "affine:table" && ++tables > 1)) { truncated = true; return; }
+      const block: BlockSnapshot = { ...item, children: [], props: { ...item.props } };
+      target.push(block);
+      if (item.flavour === "affine:table") {
+        if (!table(block)) { target.pop(); truncated = true; return; }
+      } else {
+        for (const key of ["text", "caption", "name"]) {
+          const value = item.props[key] as Rich | undefined;
+          if (!value) continue;
+          let part = prefix(value, remaining);
+          block.props[key] = part.value;
+          if (!fits()) {
+            let lo = 0, hi = part.used;
+            while (lo < hi) {
+              const mid = Math.ceil((lo + hi) / 2);
+              block.props[key] = prefix(value, mid).value;
+              if (fits()) lo = mid;
+              else hi = mid - 1;
+            }
+            part = prefix(value, lo);
+            block.props[key] = part.value;
+          }
+          remaining -= part.used;
+          truncated ||= part.cut;
+        }
+        if (!fits()) { target.pop(); truncated = true; return; }
+      }
+      append(item.children, block.children);
+    }
+  }
+  append(source.content, snapshot.content);
+  return { snapshot, truncated };
+}
+
+export function imageIds(snapshot: SliceSnapshot) {
+  const ids = new Set<string>();
+  function scan(blocks: BlockSnapshot[]) {
+    for (const block of blocks) {
+      if (block.flavour === "affine:image") ids.add(String(block.props.sourceId));
+      scan(block.children);
+    }
+  }
+  scan(snapshot.content);
+  return [...ids];
+}

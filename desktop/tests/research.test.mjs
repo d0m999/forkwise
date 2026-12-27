@@ -321,7 +321,7 @@ test("旧表格改为平铺后重开、撤销、重做和完整准入均保留�
   await f.run(write(true));
   const original = f.body();
   const oldTip = f.store.readDocument("first", "body:one");
-  assert.equal(f.card().excerpt, "旧值");
+  assert.equal(f.body().excerpt, "旧值");
   f.reopen();
   assert.deepEqual(f.body(), original);
   const command = write(false);
@@ -331,7 +331,7 @@ test("旧表格改为平铺后重开、撤销、重做和完整准入均保留�
   assert.deepEqual(f.body(), original);
   const receipt = await f.run(command);
   const edited = f.body();
-  assert.equal(f.card().excerpt, "新值");
+  assert.equal(f.body().excerpt, "新值");
   assert.deepEqual(edited.blocks[1].native.props["cells.r:c.text"].delta, [{ insert: "新值", attributes: { bold: true } }]);
   f.reopen();
   assert.deepEqual(await f.run(command), receipt);
@@ -441,7 +441,8 @@ test("混合正文核对原生投影、媒体与随动，失败后重试和连�
   const asset = () => f.store.read({ type: "asset", id: "png", projectId: "first", activation: f.store.activation }, f.actor);
   assert.equal(asset().base64, command.uploads[0].base64);
   assert.deepEqual(f.body().blocks, command.blocks);
-  assert.equal(written.cards[0].excerpt, "观察供需 图注");
+  assert.ok(!("excerpt" in written.cards[0]) && !("blocks" in written.cards[0].body));
+  assert.equal(f.body().excerpt, "观察供需 图注");
   assert.equal(written.cards[0].item.pose.height, 160);
   assert.equal(written.drawings[0].item.pose.y, before.drawings[0].item.pose.y + 54);
   const note = written.drawings[0];
@@ -824,3 +825,211 @@ for (const afterCommit of [false, true]) {
     assert.equal(f.read().drawings[0].item.pose.y, before.drawings[0].item.pose.y + 54);
   });
 }
+
+test("预览独立于研究回执与历史，缺缩略图只补图，失效任务不能越过清理、撤权和删卡", async t => {
+  const f = fixture(t);
+  await f.create();
+  const scope = { projectId: "first", activation: f.store.activation };
+  const read = () => f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
+  assert.equal(read().items[0].status, "empty");
+  await f.run(edit(f, "正文", true));
+  const scene = f.read();
+  const target = { ...scope, id: "one", version: f.card().body.versionId };
+  const put = () => ({ type: "preview.put", ...target, epoch: read().epoch, preview: { truncated: false, snapshot: {
+    type: "slice", workspaceId: "first", pageId: "body:one", content: [
+      { type: "block", id: "image", flavour: "affine:image", props: { sourceId: "png", caption: "图注" }, children: [] },
+    ],
+  } } });
+  const write = input => f.store.cache(input, f.actor);
+  const first = put();
+  assert.equal(read().items[0].status, "waiting");
+  assert.ok((await write(first)).bytes > 0);
+  assert.equal(read().items[0].status, "ready");
+  assert.deepEqual(read().items[0].thumbnails, {});
+  const png = await write({ type: "preview.thumbnail", ...target, asset: "png", epoch: first.epoch });
+  assert.ok(png.startsWith("iVBOR"));
+  assert.equal(read().items[0].thumbnails.png, png);
+  assert.deepEqual(f.read(), scene);
+  f.reopen();
+  assert.equal(read().items[0].thumbnails.png, png);
+  await assert.rejects(write(first), /EXPIRED/);
+  const clear = put();
+  assert.deepEqual(await write({ type: "preview.clear", activation: scope.activation, confirmed: true }), { bytes: 0, failed: false });
+  await assert.rejects(write(clear), /EXPIRED/);
+  assert.equal(read().items[0].status, "waiting");
+  const deny = put();
+  await write(deny);
+  f.projects.delete("first");
+  assert.throws(read, /DENIED/);
+  f.projects.add("first");
+  assert.equal(read().items[0].status, "waiting");
+  await assert.rejects(write(deny), /EXPIRED/);
+  const pending = put();
+  await f.run(f.command("card.delete", { id: "one", expected: f.card().versions, followers: [] }));
+  await assert.rejects(write(pending), /EXPIRED/);
+  await f.history("undo");
+  assert.equal(read().items[0].status, "waiting");
+  await assert.rejects(write(pending), /EXPIRED/);
+});
+
+test("关闭预览不补建，调宽沿用同一正文片段，撤销重开不改正文", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "−12.50%"));
+  const scope = { projectId: "first", activation: f.store.activation };
+  const read = () => f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
+  const target = { ...scope, id: "one", version: f.card().body.versionId, epoch: read().epoch };
+  const body = f.body();
+  await f.store.cache({ ...target, type: "preview.put", preview: { snapshot: { type: "slice", workspaceId: "first",
+    pageId: "body:one", content: [{ id: body.blocks[0].id, type: "block", flavour: "affine:paragraph",
+      props: { text: { delta: [{ insert: "−12.50%" }] } }, children: [] }] }, truncated: false } }, f.actor);
+  const hit = read().items[0];
+  for (const width of [150, 450, 280]) {
+    await f.run(f.command("card.move", { id: "one", expected: f.card().item.versionId, x: 4, y: 6, followers: [],
+      size: { width, height: 200 } }));
+    assert.deepEqual(read().items[0], hit);
+  }
+  await f.run(f.command("card.preview", { id: "one", expected: null, pose: f.card().item.versionId, enabled: false, followers: [] }));
+  assert.equal(read().items[0].status, "off");
+  assert.throws(() => f.store.read({ ...target, type: "preview.body" }, f.actor), /EXPIRED/);
+  f.reopen();
+  assert.equal(read().items[0].status, "off");
+  await f.history("undo");
+  assert.deepEqual(read().items[0], hit);
+  assert.deepEqual(f.body(), body);
+});
+
+test("多卡标签整组删除、失效条件、缩回与撤销逐卡保序，随动批注和原生画布一起恢复", async t => {
+  const f = fixture(t);
+  await f.create();
+  const run = (type, payload, expected) => f.run(f.command(type, { payload, expected,
+    ...(type !== "tag.update" && { revision: f.read().project.revision }) }));
+  await f.run(f.command("card.create", { id: "two", x: 50, y: 80, group: "g2" }));
+  await f.run(f.command("annotation.add", { id: "arrow", target: "one", expected: f.card().item.versionId }));
+  const top = f.read().drawings[0].item.pose.y;
+  await run("tag.create", { id: "tagA", name: "GPU", cardId: "one" }, { cardTags: null });
+  assert.equal(f.card().item.pose.height, 78);
+  assert.equal(f.read().drawings[0].item.pose.y, top + 13);
+  await run("tag.create", { id: "tagB", name: "半导体" }, null);
+  await run("tag.create", { id: "other", name: "gpu", cardId: "two" }, { cardTags: null });
+  assert.equal(f.read().tags.length, 2);
+  const order = (idx, ...tagIds) => {
+    const card = f.read().cards[idx];
+    return run("card.tags", { id: card.id, tagIds }, card.cardTags.versionId);
+  };
+  const remove = () => f.command("tag.delete", { revision: f.read().project.revision, payload: { id: "tagA" }, expected: { tag: f.read().tags[0].versionId,
+    cardTags: Object.fromEntries(f.read().cards.map(c => [c.id, c.cardTags.versionId])) } });
+  const stale = remove();
+  await order(1, "tagB", "tagA");
+  await assert.rejects(f.run(stale), /TAG_SCOPE_CHANGED/);
+  await run("tag.update", { id: "tagA", name: "加速卡", color: "#dce8dd" }, f.read().tags[0].versionId);
+  const earlier = f.read();
+  await f.run(remove());
+  assert.equal(f.read().drawings[0].item.pose.y, top);
+  assert.deepEqual(f.read().cards.map(c => c.cardTags.tagIds), [[], ["tagB"]]);
+  const result = await f.store.read({ type: "search", text: "", tagIds: ["tagA"], projectId: "first", activation: f.store.activation }, f.actor);
+  assert.equal(result.state, "invalid_tags");
+  f.reopen();
+  await f.history("undo");
+  assert.equal(f.read().tags[0].name, "加速卡");
+  assert.equal(f.read().tags[0].color, "#dce8dd");
+  assert.deepEqual(f.read().cards.map(c => c.cardTags.tagIds), [["tagA"], ["tagB", "tagA"]]);
+  assert.deepEqual(f.read().drawings[0].item.pose, earlier.drawings[0].item.pose);
+  await f.history("redo");
+  f.close();
+  f.inspect(db => db.pragma("user_version=3"));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.equal(f.read().tags[0].deleted, true);
+});
+
+test("全文检索保留尾段原文和跨字段命中，整组历史清理独立于项目撤销、回执和重启", async t => {
+  const f = fixture(t);
+  await f.create();
+  const scope = { projectId: "first", activation: f.store.activation };
+  await f.run(f.command("card.title", { id: "one", title: "多頭 GPU", group: "g", expected: f.card().versionId }));
+  await f.run(edit(f, "正文".repeat(1100) + "平倉 NVIDIA"));
+  const query = text => f.store.read({ type: "search", ...scope, text, tagIds: [] }, f.actor);
+  const scene = f.read();
+  for (const text of ["多头 平仓", "多头平仓", 'GPU "平仓"', "gpu nvidia", "多頭 平倉"]) {
+    const result = await query(text);
+    assert.equal(result.results.length, 1, text);
+    const row = result.results[0];
+    assert.ok(row.offset > 2000 && row.summary.includes("平倉 NVIDIA"));
+    assert.equal(row.bodyHits[0].blockId, f.body().blocks[0].id);
+    assert.ok(!("segments" in row));
+  }
+  assert.equal((await query('"多头平仓"')).results.length, 0);
+  const state = () => f.store.read({ type: "search.state", ...scope }, f.actor);
+  const record = (text, intent = "exit") => f.command("search.record", { expected: state().versionId, payload: { query: { text, tagIds: [] }, intent } });
+  const first = record("多头 GPU", "open");
+  const receipt = await f.run(first);
+  await f.run(record("多頭 gpu"));
+  assert.equal(state().history.length, 1);
+  assert.equal(state().history[0].query.text, "多頭 gpu");
+  const clear = f.command("search.clear", { expected: state().versionId, payload: { query: state().current } });
+  await f.run(clear);
+  await f.run(record("多头 GPU"));
+  assert.equal(state().history.length, 0);
+  assert.deepEqual(f.read(), scene);
+  f.reopen();
+  assert.deepEqual(await f.run(first), receipt);
+  await assert.rejects(f.run({ ...first, type: "search.save", payload: { query: state().current } }), /IDEMPOTENCY/);
+  await f.run(f.command("search.restore", { expected: state().versionId, payload: { undoId: clear.commandId } }));
+  assert.equal(state().history.length, 1);
+  f.close();
+  f.inspect(db => db.pragma("user_version=3"));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.read(), scene);
+  assert.equal(state().history.length, 1);
+});
+
+test("确认删除标签后移动卡片会令旧确认失效，交错撤销不复活旧关联版本", async t => {
+  const f = fixture(t);
+  await f.create();
+  const revision = () => f.read().project.revision;
+  await f.run(f.command("tag.create", { revision: revision(), expected: { cardTags: null },
+    payload: { id: "chip", name: "GPU", cardId: "one" } }));
+  const first = f.card().cardTags.versionId;
+  const stale = f.command("tag.delete", { revision: revision(), expected: { tag: f.read().tags[0].versionId, cardTags: { one: first } },
+    payload: { id: "chip" } });
+  await f.run(f.command("card.move", { id: "one", x: 200, y: 300, expected: f.card().item.versionId, followers: [] }));
+  await assert.rejects(f.run(stale), /TAG_SCOPE_CHANGED/);
+  await f.run({ ...stale, commandId: randomUUID(), revision: revision() });
+  await f.history("undo");
+  const fresh = f.card().cardTags.versionId;
+  assert.notEqual(first, fresh);
+  await f.history("undo");
+  assert.equal(f.card().cardTags.versionId, fresh);
+  await f.history("redo");
+  assert.equal(f.card().cardTags.versionId, fresh);
+  f.reopen();
+  assert.equal(f.card().cardTags.versionId, fresh);
+});
+
+test("重启后直接删除卡片，不等首次预览读取就清掉片段和独占图", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "预览", true));
+  const scope = { projectId: "first", activation: f.store.activation };
+  const { epoch } = f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
+  const target = { ...scope, id: "one", version: f.card().body.versionId, epoch };
+  await f.store.cache({ type: "preview.put", ...target, preview: { truncated: false, snapshot: {
+    type: "slice", workspaceId: "first", pageId: "body:one", content: [
+      { type: "block", id: "image", flavour: "affine:image", props: { sourceId: "png", caption: "图注" }, children: [] },
+    ],
+  } } }, f.actor);
+  await f.store.cache({ type: "preview.thumbnail", ...target, asset: "png" }, f.actor);
+  const count = () => {
+    const db = new Database(join(f.profile, "Canvas Previews/previews.sqlite"), {
+      readonly: true, fileMustExist: true, nativeBinding: join(app, "better_sqlite3.node"),
+    });
+    try { return db.prepare("SELECT (SELECT count(*) FROM slices), (SELECT count(*) FROM thumbnails)").raw().get(); }
+    finally { db.close(); }
+  };
+  assert.deepEqual(count(), [1, 1]);
+  f.reopen();
+  await f.run(f.command("card.delete", { id: "one", expected: f.card().versions, followers: [] }));
+  assert.deepEqual(count(), [0, 0]);
+});

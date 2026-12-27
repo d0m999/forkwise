@@ -53,6 +53,11 @@ try {
     // 仅加载随包 macOS arm64 绑定，不在系统目录中搜索字体或替代模块。
     define: { "process.env.DISABLE_SYSTEM_FONTS_LOAD": "true" },
     plugins: [{ name: "canvas-darwin-arm64", setup(context) {
+      // 复用 Mapping 的本机词库加载器。CJS 合包后保留原相对目录层级的 URL 语义。
+      context.onLoad({ filter: /\/mapping\/search-language\.ts$/ }, ({ path }) => ({
+        loader: "ts", contents: readFileSync(path, "utf8").replaceAll("import.meta.url",
+          'require("node:url").pathToFileURL(__dirname + "/mapping/src/search-language.js").href'),
+      }));
       context.onResolve({ filter: /^\.\/workspace$/ }, ({ importer }) => {
         if (importer.endsWith("/src/service.ts")) return { path: "./workspace.cjs", external: true };
       });
@@ -82,6 +87,15 @@ try {
     copyFileSync(`node_modules/${pkg}/LICENSE${ext}`, join(licenses, pkg + ".txt"));
     const { version, resolved, integrity } = lock.packages["node_modules/" + pkg];
     sources.push({ name: pkg, version, source: resolved, integrity, license: pkg + ".txt" });
+  }
+  const search = "search-vendor";
+  mkdirSync(join(target, search, "jieba"), { recursive: true });
+  for (const name of ["NOTICE-search.txt", "LICENSE-opencc-js.txt", "LICENSE-opencc-data-Apache-2.0.txt",
+    "THIRD_PARTY_LICENSES-opencc-js.md", "opencc-t2cn.js", "jieba/LICENSE.txt", "jieba/jieba_rs_wasm.js", "jieba/jieba_rs_wasm_bg.wasm"]) {
+    const source = join("../prototype/open-canvas-r2-20261011/vendor", name);
+    copyFileSync(source, join(target, search, name));
+    sources.push({ name, source, sha256: createHash("sha256").update(readFileSync(source)).digest("hex"),
+      license: ["../search-vendor/NOTICE-search.txt"] });
   }
   sources.push(...serviceNotices(target, temp), ...editorNotices(licenses));
   writeFileSync(join(licenses, "sources.json"), JSON.stringify(sources, null, 2));

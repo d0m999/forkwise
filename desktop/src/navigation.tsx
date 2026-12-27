@@ -2,10 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Columns2, Ellipsis, Grid2X2, LayoutGrid, NotebookPen, PanelRight, Pin, Plus, Search, Settings2, X } from "lucide-react";
 import type { Project } from "../../backend/src/mapping/contracts";
 import logo from "../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg";
-import { Modal, PreferenceControls, type Preferences } from "./preferences";
+import { Modal, PreferenceControls, SpaceControls, type Preferences } from "./preferences";
 
 interface NavigationProps {
   projects: Project[];
+  activation: string | undefined;
+  resetPreviews(retry: boolean): void;
   active: Project | undefined;
   prefs: Preferences;
   width: number;
@@ -34,7 +36,7 @@ export function Navigation(props: NavigationProps) {
   const { t } = prefs;
   const [panel, setPanel] = useState<"navigation" | "project" | null>(null);
   const [pinned, setPinned] = useState(false);
-  const [modal, setModal] = useState<"new" | "rename" | "preferences" | null>(null);
+  const [modal, setModal] = useState<"new" | "rename" | "preferences" | "space" | null>(null);
   const [submitted, setSubmitted] = useState<string>();
   // 点击导航操作时，焦点先离开列表再触发 click。保留最近聚焦的项目名，避免按钮在两者之间移位。
   const [focusedId, setFocusedId] = useState("");
@@ -221,6 +223,7 @@ export function Navigation(props: NavigationProps) {
       {error && <p role="alert">{error}</p>}
       <button className="new-project" disabled={props.creationBlocked} onClick={() => setModal("new")}><Plus />{create}</button>
       <section aria-label={t("工作台", "Workbench")}>
+        <button disabled={!props.activation} onClick={() => setModal("space")}>{t("管理空间", "Manage storage")}</button>
         <button onClick={() => setModal("preferences")}><Settings2 />{t("偏好设置", "Preferences")}</button>
         <button role="switch" aria-checked={prefs.dots} onClick={() => prefs.setDots(!prefs.dots)}>
           <Grid2X2 />{t("点阵背景", "Dot grid")}{prefs.dots && <Check />}</button>
@@ -238,9 +241,10 @@ export function Navigation(props: NavigationProps) {
         }}>{t("搜索卡片", "Search cards")}</button>
       </> : <button role="menuitem" disabled={props.creationBlocked} onClick={() => setModal("new")}>{create}</button>}
     </div>}
-    {modal && !(modal === "new" && props.creationBlocked) && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :
+    {modal && !(modal === "new" && props.creationBlocked) && <Modal t={t} title={modal === "space" ? t("管理空间", "Manage storage") : modal === "preferences" ? t("偏好设置", "Preferences") :
       modal === "rename" ? rename : t("创建研究", "Create research")} close={closeModal}>
-      {modal === "preferences" ? <PreferenceControls value={prefs} /> :
+      {modal === "space" ? <SpaceControls activation={props.activation!} reset={props.resetPreviews} t={t} /> :
+        modal === "preferences" ? <PreferenceControls value={prefs} /> :
         <form onSubmit={event => {
           event.preventDefault();
           const value = name.trim();

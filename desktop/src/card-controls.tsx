@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { MessageSquarePlus, NotebookPen, Trash2 } from "lucide-react";
+import { Eye, EyeOff, MessageSquarePlus, NotebookPen, Trash2 } from "lucide-react";
 import type { CardIndex } from "./commands";
 import type { Translate } from "./preferences";
 
-export function CardControls({ card, editing, titleLocked, paused, bounds, begin, type, done, composition, open, attach, remove, t }: {
+export function CardControls({ card, editing, titleLocked, paused, bounds, begin, type, done, composition, open, preview, attach, remove, t }: {
   card: CardIndex;
   editing: boolean;
   titleLocked: boolean;
@@ -14,6 +14,7 @@ export function CardControls({ card, editing, titleLocked, paused, bounds, begin
   done(): void;
   composition(active: boolean): void;
   open(): void;
+  preview(): void;
   attach(): void;
   remove(): void;
   t: Translate;
@@ -65,6 +66,8 @@ export function CardControls({ card, editing, titleLocked, paused, bounds, begin
   }, [editing, ready]);
   const label = t("编辑标题", "Edit title");
   const body = t("写字板", "Writing board");
+  const visible = card.appearance?.showPreview !== false;
+  const toggle = visible ? t("关闭正文预览", "Hide body preview") : t("开启正文预览", "Show body preview");
   const annotation = t("添加随动批注", "Add attached annotation");
   const deletion = t("删除卡片", "Delete card");
   return <div ref={bar} className={editing ? "title-anchor" : "card-tools island"} style={{ visibility: ready ? "visible" : "hidden" }}>
@@ -100,6 +103,7 @@ export function CardControls({ card, editing, titleLocked, paused, bounds, begin
       }} /> : <>
       <button disabled={titleLocked} onClick={begin}>{label}</button>
       <button aria-label={body} title={body} onClick={open}><NotebookPen /></button>
+      <button disabled={paused} aria-label={toggle} title={toggle} onClick={preview}>{visible ? <EyeOff /> : <Eye />}</button>
       <button disabled={paused} aria-label={annotation} title={annotation} onClick={attach}><MessageSquarePlus /></button>
       <button disabled={paused} aria-label={deletion} title={deletion} onClick={remove}><Trash2 /></button>
     </>}

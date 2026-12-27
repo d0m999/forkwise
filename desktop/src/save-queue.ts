@@ -431,7 +431,7 @@ export class SaveQueue {
           Y.applyUpdate(doc, decodeBytes(this.scene.canvas.state));
           const vector = Y.encodeStateVector(doc);
           Y.applyUpdate(doc, decodeBytes(op.native.update));
-          const pose = card.item.pose;
+          const pose = op.size ?? card.item.pose;
           tree(doc).blocks.get(card.item.id)!.set("prop:xywh", JSON.stringify([op.x, op.y, pose.width, pose.height]));
           op = { ...op, expected: card.item.versionId, followers: followerVersions(this.scene.drawings, card.item.id),
             native: { previous: this.scene.canvas.digest, update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)) } };

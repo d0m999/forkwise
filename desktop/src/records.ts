@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import type { CardDirectory } from "./card-directory";
+import type { Command } from "./commands";
+import { saveSearchState } from "../../backend/src/mapping/search-state";
+import { readTags } from "../../backend/src/mapping/tags";
 import type { VerifiedRows } from "./verified-rows";
 import type Database from "better-sqlite3";
 import type * as Y from "yjs";
@@ -39,7 +43,8 @@ export function checkDocuments(change: Change | DesktopChange, docs: Set<string>
     const before = cardIn(change.before);
     const after = cardIn(change.after);
     // 旧 W3 会在仅预览下限改变时重复写入同一位置。新提交只允许真实几何变化。
-    const canvas = change.desktop.type === "project.create" || !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
+    const canvas = change.desktop.type === "project.create" ||
+      change.cardChanges?.some(pair => !isDeepStrictEqual(pair.before.item.pose, pair.after.item.pose)) || !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
       historical && !!change.desktop.canvas && !isDeepStrictEqual(before?.item.heightPolicy, after?.item.heightPolicy) ||
       change.desktop.drawings.some(pair => !isDeepStrictEqual(pair.before?.native, pair.after?.native));
     const body = !!after && before?.body.versionId !== after.body.versionId;
@@ -67,7 +72,7 @@ export function changeAt(db: Database.Database, project: string, revision: numbe
   return JSON.parse(decode(db, project, row));
 }
 
-export function records(db: Database.Database, verified?: VerifiedRows) {
+export function records(db: Database.Database, verified?: VerifiedRows, directory?: CardDirectory) {
   const heads = new Map<string, ReturnType<typeof readNative>>();
   // 只留最近一次已提交的画布。取走后无论编辑是否成功，都不能再借出该文档。
   let saved: { project: string; seq: number; digest: string; work: Y.Doc } | undefined;
@@ -86,6 +91,7 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
     },
   };
   function head(project: string, doc: string) {
+    if (doc !== "canvas") return readNative(db, project, doc);
     const key = JSON.stringify([project, doc]);
     const cached = heads.get(key);
     if (cached) return cached;
@@ -110,6 +116,35 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
       .get(project, cmd) as { actor_id: string; request: Raw; receipt: Raw } | undefined;
     if (!row) return;
     return { actor: row.actor_id, request: decode(db, project, row.request), receipt: JSON.parse(decode(db, project, row.receipt)) as Receipt };
+  }
+
+  // 搜索状态有自己的 CAS 和回执链。不推进研究修订，不参与画布的四十步历史。
+  function commitSearch(command: Extract<Command, { type: `search.${string}` }>, actor: string,
+    authorize: () => void, prior: () => Receipt | null) {
+    const { projectId, commandId } = command;
+    const request = JSON.stringify([JSON.stringify(command), []]);
+    const batch = verified?.valid ? verified.batch() : undefined;
+    const receipt = db.transaction(() => {
+      authorize();
+      const existing = prior();
+      if (existing) return existing;
+      const revision = db.prepare<[string], number>("SELECT revision FROM mapping_projects WHERE id=?").pluck().get(projectId);
+      if (!revision) throw new Error("DENIED");
+      const state = saveSearchState(db, command);
+      batch?.put("mapping_search_state", projectId, JSON.stringify(state));
+      const result: Receipt = { projectId, commandId, revision, changedIds: [],
+        searchState: { ...state, projectRevision: revision, tags: readTags(db, projectId) } };
+      const response = JSON.stringify(result);
+      const args = [projectId, commandId, actor, request, response] as const;
+      db.prepare("INSERT INTO mapping_receipts VALUES(?,?,?,?,?)").run(...args);
+      batch?.put("mapping_receipts", ...args);
+      const mark = [projectId, "receipts", JSON.stringify([commandId]), hash(JSON.stringify(args))] as const;
+      db.prepare("INSERT INTO fw_mark VALUES(?,?,?,?)").run(...mark);
+      batch?.put("fw_mark", ...mark);
+      return result;
+    }).immediate();
+    batch?.publish();
+    return receipt;
   }
 
   function commit({ project, request, receipt, change, updates, history, authorize, check, assets = [] }: WriteSet) {
@@ -139,8 +174,13 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
     const entries: [string, Version][] = [];
     if (card) {
       entries.push(["body", card.body], ["pose", card.item]);
+      if (card.cardTags) entries.push(["cardTags", card.cardTags]);
+      if (card.appearance) entries.push(["appearance", card.appearance]);
       if (desktop) entries.push(["thought", { id: card.id, versionId: card.versionId, title: card.title } as Version]);
     }
+    const { tagChange, cardChanges = [] } = change;
+    if (tagChange) entries.push(["tag", tagChange.after]);
+    for (const { after } of cardChanges) entries.push(["cardTags", after.cardTags!], ["pose", after.item]);
     for (const pair of desktop?.desktop.drawings ?? []) {
       if (!pair.after) continue;
       const { item, attachment, ...content } = pair.after;
@@ -208,6 +248,21 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
           batch?.put("mapping_card_ids", card.id, id);
         }
         batch?.put("mapping_cards", card.id, id, cardText);
+      }
+      if (tagChange) {
+        const { before, after } = tagChange;
+        const value = JSON.stringify(after);
+        if (before) {
+          if (!db.prepare("UPDATE mapping_tags SET value=? WHERE project_id=? AND id=? AND value=?")
+            .run(value, id, before.id, JSON.stringify(before)).changes) throw new Error("TAG_SCOPE_CHANGED");
+        } else db.prepare("INSERT INTO mapping_tags VALUES(?,?,?)").run(after.id, id, value);
+        batch?.put("mapping_tags", after.id, id, value);
+      }
+      for (const { before, after } of cardChanges) {
+        const value = JSON.stringify(after);
+        if (!db.prepare("UPDATE mapping_cards SET value=? WHERE project_id=? AND id=? AND value=?")
+          .run(value, id, before.id, JSON.stringify(before)).changes) throw new Error("TAG_SCOPE_CHANGED");
+        batch?.put("mapping_cards", before.id, id, value);
       }
       if (desktop) writeObjects(db, desktop, assets, batch);
       for (const { domain, value, text, record } of versions) {
@@ -277,8 +332,9 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
       }
       const result = write.immediate();
       if (result === receipt) {
+        directory?.committed(project, oldCard, card, !!desktop, cardChanges);
         batch?.publish();
-        for (const { doc, seq, digest, state } of prepared) heads.set(JSON.stringify([id, doc]), { seq, digest, state });
+        for (const { doc, seq, digest, state } of prepared) if (doc === "canvas") heads.set(JSON.stringify([id, doc]), { seq, digest, state });
         if (candidate) {
           const { seq, digest } = head(id, "canvas");
           canvas.clear();
@@ -291,7 +347,8 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
   }
 
   return {
-    commit, readVersion, readReceipt, canvas,
+    commit, commitSearch, readVersion, readReceipt, canvas,
+    cards(project: Project) { return directory!.read(project); },
     readDocument(project: string, doc: string, through?: number) {
       const value = through === undefined ? head(project, doc) : readNative(db, project, doc, through);
       if (value.seq) return { ...value, state: value.state.slice() };

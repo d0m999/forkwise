@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type Database from "better-sqlite3";
-import type { Card, Change, Receipt } from "../../backend/src/mapping/contracts";
+import type { SearchState } from "../../backend/src/mapping/search-contracts";
+import type { Card, Change, Receipt, Tag } from "../../backend/src/mapping/contracts";
 import { scanRecords, hash } from "./history-codec";
 import { replay } from "./native-chain";
 import { appendAction, cardIn, type DesktopChange } from "./actions";
@@ -9,8 +10,21 @@ import { projectBody, elements, tree } from "./blocks";
 import { Command, type Drawing, type Stack } from "./commands";
 import { readDrawings, getAsset } from "./objects";
 import { changeAt, checkDocuments, owners, records } from "./records";
+import { CardDirectory } from "./card-directory";
 
 type Stored = string | Buffer;
+
+function readCurrentTags(db: Database.Database) {
+  const tags = new Map<string, Tag>();
+  const version = db.prepare("SELECT 1 FROM mapping_versions WHERE project_id=? AND domain='tag' AND id=? AND version_id=?");
+  for (const [p, id, value] of db.prepare<[], [string, string, string]>("SELECT project_id,id,value FROM mapping_tags").raw().iterate()) {
+    const tag: Tag = JSON.parse(value);
+    assert.equal(tag.id, id);
+    assert.ok(version.get(p, id, tag.versionId));
+    tags.set(JSON.stringify([p, id]), tag);
+  }
+  return tags;
+}
 
 // 准入时在同一只读视图对账。fw_mark 是本地行清单，不是外部真实性凭据。
 export function reconcile(db: Database.Database) {
@@ -54,17 +68,19 @@ export function reconcile(db: Database.Database) {
   const identities = new Set<string>();
   type Ref = { id: string; item: Card["item"]; body: { id: string } };
   const desktopCommands = new Map<string, {
-    before: string | undefined; after: Ref | null; blocks: string | undefined;
+    before: string | undefined; after: Ref | null; tagged: Ref[]; blocks: string | undefined;
     page: number[] | undefined; canvas: number[] | undefined; drawings: DesktopChange["desktop"]["drawings"];
   }>();
   const drawingIds = new Set<string>();
   const media = new Set<string>();
   const latestCards = new Map<string, Card>();
+  const latestTags = new Map<string, Tag>();
+  const searches = new Map<string, SearchState>();
   const latestProjects = new Map<string, { name: string; versionId: string }>();
   const nativeEntry = db.prepare<[string, string, string], [string, Buffer]>(
     "SELECT prev,update_bytes FROM fw_native WHERE project=? AND doc=? AND cmd=?").raw();
   let boundCount = 0;
-  const receipts = db.prepare<[], [string, string, string, Stored, Stored]>("SELECT * FROM mapping_receipts").raw();
+  const receipts = db.prepare<[], [string, string, string, Stored, Stored]>("SELECT * FROM mapping_receipts ORDER BY rowid").raw();
   for (const [p, cmd, actor, rawRequest, rawReceipt] of receipts.iterate()) {
     const request = decode(p, rawRequest);
     const text = decode(p, rawReceipt);
@@ -73,7 +89,6 @@ export function reconcile(db: Database.Database) {
     assert.equal(receipt.projectId, p);
     assert.equal(receipt.commandId, cmd);
     const key = JSON.stringify([p, receipt.revision]);
-    assert.ok(!commands.has(key), "同一修订有多份变更回执");
     const [raw, bound] = JSON.parse(request) as [string, string[][]];
     let operation: string | undefined;
     // 旧 W3 底层记录与桌面命令分开。授权命令不允许降级成不带 desktop 的旧变更。
@@ -84,8 +99,21 @@ export function reconcile(db: Database.Database) {
         assert.equal(input.projectId, p);
         assert.equal(input.commandId, cmd);
         operation = input.type;
+        if (input.type === "search.save" || input.type === "search.record" || input.type === "search.clear" ||
+            input.type === "search.restore" || input.type === "search.delete") {
+          assert.deepEqual(bound, []);
+          assert.deepEqual(receipt.changedIds, []);
+          assert.ok(receipt.searchState && receipt.searchState.projectId === p && receipt.searchState.versionId);
+          const { projectRevision, tags, ...state } = receipt.searchState;
+          assert.equal(receipt.revision, projectRevision);
+          assert.ok(db.prepare("SELECT 1 FROM mapping_changes WHERE project_id=? AND revision=?").get(p, projectRevision));
+          assert.equal(input.expected, searches.get(p)?.versionId ?? null, "搜索状态版本不连续");
+          searches.set(p, state);
+          continue;
+        }
       }
     }
+    assert.ok(!receipt.searchState && !commands.has(key), "同一修订有多份变更回执");
     const names = new Set<string>();
     commands.set(key, { cmd, docs: names, actor, receipt, operation });
 
@@ -118,9 +146,26 @@ export function reconcile(db: Database.Database) {
       const { page, canvas } = change.desktop;
       if (page || canvas) desktopCommands.set(JSON.stringify([p, command.cmd]), {
         before: before?.id, after: card && { id: card.id, item: card.item, body: { id: card.body.id } },
+        tagged: (change.cardChanges ?? []).map(({ after }) => ({ id: after.id, item: after.item, body: { id: after.body.id } })),
         blocks: page && card ? hash(JSON.stringify(card.body.blocks)) : undefined,
         page, canvas, drawings: change.desktop.drawings,
       });
+      if (change.tagChange) {
+        const { before, after } = change.tagChange;
+        const key = JSON.stringify([p, after.id]);
+        assert.deepEqual(latestTags.get(key) ?? null, before, "标签版本不连续");
+        version("tag", after);
+        latestTags.set(key, after);
+      }
+      for (const { before, after } of change.cardChanges ?? []) {
+        const key = JSON.stringify([p, after.id]);
+        assert.deepEqual(latestCards.get(key), before, "标签卡片版本不连续");
+        assert.deepEqual({ ...before, cardTags: after.cardTags, item: after.item }, after, "标签命令改变了正文");
+        assert.ok(after.cardTags);
+        version("cardTags", after.cardTags);
+        version("pose", after.item);
+        latestCards.set(key, after);
+      }
       const stack = stacks.get(p) ?? { undo: [], redo: [] };
       // 只对记录了归并消除的变更回查最初版本，旧历史按原有动作重演。
       const merged = appendAction(stack, change, change.desktop.revertedTitle ? n => changeAt(db, p, n) : undefined);
@@ -160,6 +205,8 @@ export function reconcile(db: Database.Database) {
         assert.equal(card.body.id, "body:" + card.id);
         for (const block of card.body.blocks) if (block.type === "image")
           assert.ok(media.has(JSON.stringify([p, block.assetId])), "正文缺少原件");
+        if (card.cardTags) version("cardTags", card.cardTags);
+        if (card.appearance) version("appearance", card.appearance);
         version("thought", { id: card.id, versionId: card.versionId, title: card.title } as Card);
       }
     } else {
@@ -187,6 +234,13 @@ export function reconcile(db: Database.Database) {
   }
 
   assert.equal(commands.size, 0, "回执缺少对应修订");
+  for (const [p, value] of db.prepare<[], [string, string]>("SELECT project_id,value FROM mapping_search_state").raw().iterate()) {
+    assert.deepEqual(JSON.parse(value), searches.get(p), "搜索状态与回执不符");
+    searches.delete(p);
+  }
+  assert.equal(searches.size, 0, "缺少搜索状态");
+  const currentTags = readCurrentTags(db);
+  assert.deepEqual(currentTags, latestTags, "当前标签与末次变更不符");
   for (const row of db.prepare("SELECT project_id,id FROM mapping_card_ids").raw().iterate())
     assert.ok(identities.delete(JSON.stringify(row)), "孤立卡片身份");
   assert.equal(identities.size, 0, "卡片身份缺失");
@@ -215,6 +269,7 @@ export function reconcile(db: Database.Database) {
         assert.deepEqual(event.canvas, [seq - 1, seq]);
         if (before) live.delete(before);
         if (after) live.set(after.id, after);
+        for (const tagged of event.tagged) live.set(tagged.id, tagged);
         for (const pair of event.drawings) {
           changed.add((pair.before ?? pair.after)!.id);
           if (pair.before) shapes.delete(pair.before.id);
@@ -254,6 +309,7 @@ export function reconcile(db: Database.Database) {
     assert.equal(digest, target);
     assert.equal(hash(state), expected);
   }
+  const directory = new CardDirectory(db);
   const first = db.prepare("SELECT 1 FROM fw_native WHERE project=? AND doc=? AND seq=1");
   const projects = db.prepare<[], [string, number, string, string]>("SELECT id, revision, name, version_id FROM mapping_projects").raw();
   for (const [p, revision, name, version] of projects.iterate()) {
@@ -275,10 +331,11 @@ export function reconcile(db: Database.Database) {
           latestCards.has(JSON.stringify([p, c.id]))), "随动对象缺失");
       }
     }
+    if (!("desktop" in changeAt(db, p, 1))) directory.legacy.add(p);
     const history = reader.readHistory(p);
     assert.ok(history && Array.isArray(history.undo) && Array.isArray(history.redo), "缺少历史");
   }
-  const cards = db.prepare<[], [string, string, string]>("SELECT project_id,id,value FROM mapping_cards").raw();
+  const cards = db.prepare<[], [string, string, string]>("SELECT project_id,id,value FROM mapping_cards ORDER BY rowid").raw();
   for (const [p, id, raw] of cards.iterate()) {
     const card: Card = JSON.parse(raw);
     assert.equal(card.id, id);
@@ -287,8 +344,11 @@ export function reconcile(db: Database.Database) {
     latestCards.delete(key);
     assert.ok(db.prepare("SELECT 1 FROM mapping_card_ids WHERE project_id=? AND id=?").get(p, id), "卡片身份缺失");
     assert.ok(first.get(p, "body:" + id), "缺少正文");
+    for (const tag of card.cardTags?.tagIds ?? []) assert.equal(currentTags.get(JSON.stringify([p, tag]))?.deleted, false);
+    directory.admit(p, card);
   }
   assert.equal(latestCards.size, 0, "变更缺少当前卡片");
+  return directory;
 }
 
 // 仅在已启用的本机工作台、文件逐字节等于本版本核验结果时使用。
@@ -324,12 +384,23 @@ export function checkCurrent(db: Database.Database) {
     assert.equal(hash(bytes), state);
   }
   const versions = db.prepare("SELECT 1 FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?");
+  const currentTags = readCurrentTags(db);
+  const directory = new CardDirectory(db);
+  // 快开凭据只由完整对账后的工作台签发。兼容低层 W3 的历史，不将旧 change 作为桌面 action。
+  for (const p of db.prepare<[], string>("SELECT id FROM mapping_projects").pluck().iterate()) {
+    if (!("desktop" in changeAt(db, p, 1))) directory.legacy.add(p);
+  }
   const owner = db.prepare("SELECT 1 FROM fw_owners WHERE kind=? AND key=? AND owner=? AND block=? AND project=?");
-  for (const [p, id, raw] of db.prepare<[], [string, string, string]>("SELECT project_id,id,value FROM mapping_cards").raw().iterate()) {
+  for (const [p, id, raw] of db.prepare<[], [string, string, string]>("SELECT project_id,id,value FROM mapping_cards ORDER BY rowid").raw().iterate()) {
     const card: Card = JSON.parse(raw);
     assert.equal(card.id, id);
     assert.ok(versions.get(p, "body", card.body.id, card.body.versionId));
     assert.ok(versions.get(p, "pose", card.item.id, card.item.versionId));
+    if (card.cardTags) assert.ok(versions.get(p, "cardTags", card.cardTags.id, card.cardTags.versionId));
+    if (card.appearance) assert.ok(versions.get(p, "appearance", card.appearance.id, card.appearance.versionId));
     for (const entry of owners(card.body)) assert.ok(owner.get(...entry, p));
+    for (const tag of card.cardTags?.tagIds ?? []) assert.equal(currentTags.get(JSON.stringify([p, tag]))?.deleted, false);
+    directory.admit(p, card);
   }
+  return directory;
 }

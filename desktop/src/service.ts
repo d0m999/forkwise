@@ -64,7 +64,10 @@ const serve = getRequestListener(async (request, { incoming }) => {
     if (!write) {
       const query = url === "/research/receipt" ?
         { type: "receipt", projectId: value?.projectId, activation: value?.activation, request: value } : value;
-      return Response.json(workspace.read(query, access));
+      return Response.json(await workspace.read(query, access));
+    }
+    if (typeof value?.type === "string" && value.type.startsWith("preview.")) {
+      return Response.json(await workspace.cache(value, access));
     }
     const receipt = await workspace.execute(value, access);
     return Response.json(receipt);

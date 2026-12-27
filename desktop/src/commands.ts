@@ -1,5 +1,9 @@
+import type { BlockSnapshot } from "@blocksuite/store";
+import type { CacheInfo, PreviewItem } from "./preview-slice";
 import { z } from "zod";
-import type { Block, Card, Project, Receipt } from "../../backend/src/mapping/contracts";
+import type { BodyHit, SearchResult, SearchStateView } from "../../backend/src/mapping/search-contracts";
+import { TAG_COLORS } from "../../backend/src/mapping/tag-contracts";
+import type { Block, Card, Project, Receipt, Tag } from "../../backend/src/mapping/contracts";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -7,7 +11,7 @@ const number = z.number().finite();
 const point = { x: number, y: number };
 const title = z.string().max(200_000);
 const name = z.string().trim().min(1).max(240);
-const versions = z.object({ thought: id, body: id, pose: id }).strict();
+const versions = z.object({ thought: id, body: id, pose: id, attachments: id.optional(), cardTags: id.optional(), appearance: id.optional() }).strict();
 const followers = z.array(z.object({ id, pose: id, attachment: id }).strict());
 const upload = z.object({
   id, ticket: id, block: id, name: z.string().max(512),
@@ -17,6 +21,8 @@ const envelope = { activation: digest, projectId: id, commandId: id };
 const history = { ...envelope, expected: number.int().positive(), action: id };
 const drawing = z.object({ id, value: z.record(z.unknown()).nullable() }).strict();
 
+const conditions = z.object({ text: z.string().max(10000), tagIds: z.array(id).max(200) }).strict();
+const search = { ...envelope, expected: id.nullable() };
 export const Command = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("project.create"), name }).strict(),
   z.object({ ...envelope, type: z.literal("project.rename"), name, expected: id }).strict(),
@@ -24,7 +30,9 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("card.title"), id, expected: id, title, group: id,
     layout: z.object({ pose: id, height: number.positive(), followers }).strict().optional() }).strict(),
   z.object({ ...envelope, type: z.literal("card.delete"), id, expected: versions, followers }).strict(),
+  z.object({ ...envelope, type: z.literal("card.preview"), id, expected: id.nullable(), pose: id, enabled: z.boolean(), followers }).strict(),
   z.object({ ...envelope, type: z.literal("card.move"), id, expected: id, ...point, followers,
+    size: z.object({ width: number.positive(), height: number.positive() }).strict().optional(),
     native: z.object({ previous: digest, update: z.string().min(1) }).strict().optional() }).strict(),
   z.object({ ...envelope, type: z.literal("body.edit"), id, expected: id, previous: digest,
     update: z.string().min(1), blocks: z.array(z.record(z.unknown())).min(1), group: id,
@@ -32,6 +40,19 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("canvas.draw"), previous: digest, update: z.string().min(1),
     drawings: z.array(drawing).min(1) }).strict(),
   z.object({ ...envelope, type: z.literal("annotation.add"), id, target: id, expected: id }).strict(),
+  z.object({ ...envelope, type: z.literal("tag.create"), revision: number.int().positive(), expected: z.object({ cardTags: id.nullable() }).strict().nullable(),
+    payload: z.object({ id, name, cardId: id.optional() }).strict() }).strict(),
+  z.object({ ...envelope, type: z.literal("tag.update"), expected: id,
+    payload: z.object({ id, name: name.optional(), color: z.enum(TAG_COLORS).optional() }).strict() }).strict(),
+  z.object({ ...envelope, type: z.literal("tag.delete"), revision: number.int().positive(), expected: z.object({ tag: id, cardTags: z.record(id, id) }).strict(),
+    payload: z.object({ id }).strict() }).strict(),
+  z.object({ ...envelope, type: z.literal("card.tags"), revision: number.int().positive(), expected: id.nullable(),
+    payload: z.object({ id, tagIds: z.array(id) }).strict() }).strict(),
+  z.object({ ...search, type: z.literal("search.save"), payload: z.object({ query: conditions }).strict() }).strict(),
+  z.object({ ...search, type: z.literal("search.record"), payload: z.object({ query: conditions, intent: z.enum(["open", "exit"]) }).strict() }).strict(),
+  z.object({ ...search, type: z.literal("search.clear"), payload: z.object({ query: conditions }).strict() }).strict(),
+  z.object({ ...search, type: z.literal("search.delete"), payload: z.object({ query: conditions, id }).strict() }).strict(),
+  z.object({ ...search, type: z.literal("search.restore"), payload: z.object({ undoId: id }).strict() }).strict(),
   z.object({ ...history, type: z.literal("history.undo") }).strict(),
   z.object({ ...history, type: z.literal("history.redo") }).strict(),
 ]);
@@ -42,10 +63,32 @@ export type Upload = z.infer<typeof upload>;
 export type Follower = z.infer<typeof followers>[number];
 
 const scope = { projectId: id, activation: digest };
+const previewBlock: z.ZodType<BlockSnapshot> = z.lazy(() => z.object({
+  type: z.literal("block"), id, flavour: z.string().regex(/^affine:(paragraph|list|code|divider|table|image|attachment)$/),
+  version: number.optional(), props: z.record(z.unknown()), children: z.array(previewBlock).max(16),
+}).strict() as z.ZodType<BlockSnapshot>);
+const task = { ...scope, epoch: id, id, version: id };
+export const CacheCommand = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("preview.put"), ...task, preview: z.object({
+    truncated: z.boolean(), snapshot: z.object({
+      type: z.literal("slice"), workspaceId: id, pageId: z.string(), content: z.array(previewBlock).max(16),
+    }).strict(),
+  }).strict() }).strict(),
+  z.object({ type: z.literal("preview.thumbnail"), ...task, asset: id }).strict(),
+  z.object({ type: z.literal("preview.clear"), activation: digest, confirmed: z.literal(true) }).strict(),
+  z.object({ type: z.literal("preview.retry"), activation: digest }).strict(),
+]);
+export type CacheCommand = z.infer<typeof CacheCommand>;
 export const Query = z.discriminatedUnion("type", [
   z.object({ type: z.literal("directory"), creation: z.object(scope).strict().optional() }).strict(),
   z.object({ type: z.literal("creation.access"), ...scope }).strict(),
   z.object({ type: z.literal("project"), ...scope }).strict(),
+  z.object({ type: z.literal("search"), ...scope, ...conditions.shape, retry: z.boolean().optional(), literal: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal("search.state"), ...scope }).strict(),
+  z.object({ type: z.literal("previews"), ...scope, ids: z.array(id).max(128) }).strict(),
+  z.object({ type: z.literal("preview.info"), activation: digest }).strict(),
+  z.object({ type: z.literal("preview.body"), ...task }).strict(),
+  z.object({ type: z.literal("body.access"), ...scope, id, version: id }).strict(),
   z.object({ type: z.literal("body"), ...scope, id }).strict(),
   z.object({ type: z.literal("asset"), ...scope, id }).strict(),
   z.object({ type: z.literal("receipt"), ...scope, request: Command }).strict(),
@@ -53,13 +96,14 @@ export const Query = z.discriminatedUnion("type", [
 export type Query = z.infer<typeof Query>;
 export interface Directory { activation: string; projects: Project[]; creationAllowed?: boolean }
 export interface NativeState { digest: string; seq: number; state: string }
-export interface CardIndex extends Omit<Card, "body"> {
+export interface CardIndex extends Pick<Card, "id" | "versionId" | "title" | "item" | "appearance" | "cardTags"> {
   body: Pick<Card["body"], "id" | "versionId">;
-  excerpt: string;
+  empty: boolean;
+  attachments?: { items: { name: string }[] };
   versions: z.infer<typeof versions>;
 }
 export interface BodyView extends NativeState {
-  id: string; version: string; blocks: Block[];
+  id: string; version: string; blocks: Block[]; excerpt: string;
 }
 export interface Drawing {
   id: string;
@@ -75,11 +119,20 @@ export interface Action {
 }
 export interface Stack { undo: Action[]; redo: Action[] }
 export interface Research {
-  project: Project; cards: CardIndex[]; canvas: NativeState; drawings: Drawing[];
-  history: Stack; deleted: { id: string; action: string }[];
+  project: Project; cards: CardIndex[]; tags: Tag[]; canvas: NativeState; drawings: Drawing[];
+  legacyHistory?: true; history: Stack; deleted: { id: string; action: string }[];
 }
+export type SearchResponse = Omit<SearchResult, "results"> & {
+  results: (Omit<SearchResult["results"][number], "segments" | "bodyHits"> & {
+    summary: string; offset: number; more: boolean; firstImage?: string; imageCount: number;
+    bodyHits: (BodyHit & { row?: number; column?: number })[];
+  })[];
+};
 export type QueryResults = {
+  search: SearchResponse; "search.state": SearchStateView;
   directory: Directory; "creation.access": true; project: Research; body: BodyView;
+  previews: { epoch: string; items: PreviewItem[] }; "preview.info": CacheInfo; "preview.body": BodyView;
+  "body.access": true;
   asset: { mime: string; base64: string }; receipt: Receipt | null;
 };
 

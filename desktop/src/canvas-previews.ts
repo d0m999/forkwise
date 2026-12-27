@@ -1,0 +1,216 @@
+import type { BodyView, CardIndex } from "./commands";
+import type { Draft } from "./recovery";
+import { errorCode, type SaveQueue } from "./save-queue";
+import { imageIds, type Preview, type PreviewItem } from "./preview-slice";
+import { fitPreview, type StaticPreview } from "./static-preview";
+
+export interface CardView {
+  title: string;
+  card: CardIndex;
+  status: PreviewItem["status"] | "failed";
+  body?: HTMLElement;
+  pending?: Preview;
+  draft?: { generation: number; preview: Preview };
+}
+
+export class CanvasPreviews {
+  readonly views = new Map<string, CardView>();
+  private readonly visible = new Set<string>();
+  private readonly tasks = new Map<string, object>();
+  private readonly queued = new Set<string>();
+  private readonly resize = new ResizeObserver(entries => {
+    for (const { target } of entries) fitPreview(target as HTMLElement);
+  });
+  private readonly observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const id = (target as HTMLElement).dataset.card!;
+      if (isIntersecting && target.isConnected && !target.closest(".block-idle")) {
+        this.visible.add(id);
+        this.schedule(id);
+      } else this.leave(id);
+    }
+  });
+  private timer = 0;
+  private loading = Promise.resolve();
+
+  constructor(private queue: SaveQueue, private renderer: StaticPreview, private redraw: () => void,
+    private extract: (data: BodyView) => Preview) {}
+
+  get tags() { return this.queue.scene.tags; }
+
+  observe(element: HTMLElement, enabled: boolean) {
+    if (enabled) this.observer.observe(element);
+    else {
+      this.observer.unobserve(element);
+      this.leave(element.dataset.card!);
+    }
+  }
+
+  private leave(id: string) {
+    this.visible.delete(id);
+    this.queued.delete(id);
+    this.tasks.delete(id);
+    const view = this.views.get("body:" + id);
+    if (view?.body) {
+      this.resize.unobserve(view.body);
+      delete view.body;
+      view.status = "waiting";
+      this.redraw();
+    }
+  }
+
+  update(cards: CardIndex[], settled?: Draft, confirmedBody?: string) {
+    const active = new Set(cards.map(card => card.body.id));
+    for (const [doc, view] of this.views) if (!active.has(doc)) {
+      this.leave(view.card.id);
+      this.views.delete(doc);
+    }
+    for (const card of cards) {
+      const { id, body } = card;
+      const old = this.views.get(body.id);
+      const draft = this.queue.protectedBody(id);
+      const local = draft && draft !== settled;
+      const status = card.appearance?.showPreview === false ? "off" : card.empty && !local ? "empty" : "waiting";
+      const retain = old && old.card.appearance?.showPreview === card.appearance?.showPreview &&
+        (old.card.body.versionId === body.versionId && (!old.draft || local) || local && old.draft);
+      if (retain) {
+        old.title = card.title;
+        old.card = card;
+        continue;
+      }
+      this.tasks.delete(id);
+      if (old?.body) this.resize.unobserve(old.body);
+      const view: CardView = { card, title: card.title, status };
+      if (confirmedBody === id && settled?.kind === "body" && settled.card === id && old?.draft?.generation === settled.generation && !local) {
+        view.pending = old.draft.preview;
+      }
+      this.views.set(body.id, view);
+      this.schedule(id);
+    }
+  }
+
+  forgetSettled(cards: CardIndex[]) {
+    if ([...this.views.values()].some(view => view.draft && !this.queue.protectedBody(view.card.id))) {
+      this.update(cards);
+      this.redraw();
+    }
+  }
+
+  draft(id: string, generation: number, preview: Preview) {
+    const view = this.views.get("body:" + id);
+    if (!view || view.status === "off") return;
+    view.draft = { generation, preview };
+    this.queued.delete(id);
+    this.tasks.delete(id);
+    if (!this.visible.has(id)) return;
+    const task = {};
+    this.tasks.set(id, task);
+    void this.show(view, task, preview, {}).catch(() => this.failed(view, task));
+  }
+
+  private schedule(id: string) {
+    const view = this.views.get("body:" + id);
+    if (!this.visible.has(id) || !view || this.tasks.has(id) || view.status === "off") return;
+    if (view.draft) return this.draft(id, view.draft.generation, view.draft.preview);
+    if (view.status === "empty") return;
+    this.queued.add(id);
+    if (!this.timer) this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      const ids = [...this.queued];
+      this.queued.clear();
+      for (let at = 0; at < ids.length; at += 100) void this.batch(ids.slice(at, at + 100));
+    }, 32);
+  }
+
+  private async batch(ids: string[]) {
+    const task = {};
+    const selected = ids.filter(id => !this.tasks.has(id) && this.visible.has(id));
+    if (!selected.length) return;
+    for (const id of selected) this.tasks.set(id, task);
+    try {
+      const { epoch, items } = await window.forkwise.readResearch({ type: "previews", ...this.queue.scope, ids: selected });
+      for (const item of items) {
+        const { id, version } = item;
+        const view = this.views.get("body:" + id);
+        if (!view || this.tasks.get(id) !== task || view.card.body.versionId !== version) continue;
+        const job = async () => {
+          const current = () => this.tasks.get(id) === task;
+          if (!current()) return;
+          const target = { ...this.queue.scope, id, version, epoch };
+          const thumbnails = item.thumbnails;
+          let preview = item.preview ?? view.pending;
+          if (!preview) {
+            const data = await window.forkwise.readResearch({ type: "preview.body", ...target });
+            if (!current() || data.version !== version) return;
+            preview = this.extract(data);
+          }
+          if (!item.preview) await window.forkwise.applyCommand({ type: "preview.put", ...target, preview });
+          if (!current()) return;
+          delete view.pending;
+          await this.show(view, task, preview, thumbnails);
+          let changed = false;
+          for (const asset of imageIds(preview.snapshot)) {
+            if (!current() || thumbnails[asset]) continue;
+            try {
+              thumbnails[asset] = await window.forkwise.applyCommand({ type: "preview.thumbnail", ...target, asset });
+              changed = true;
+            } catch (error) {
+              if (["DENIED", "PREVIEW_EXPIRED", "ACTIVATION_CHANGED"].includes(errorCode(error))) throw error;
+            }
+          }
+          if (changed && current()) await this.show(view, task, preview, thumbnails);
+        };
+        // 缺失时只借一份临时文档，逐张让出事件循环。命中不受排队中的补建阻塞。
+        if (item.preview) void job().catch(error => this.failed(view, task, error));
+        else this.loading = this.loading.then(() => new Promise<void>(resolve => setTimeout(resolve, 0)))
+          .then(job).catch(error => this.failed(view, task, error));
+      }
+    } catch (error) {
+      for (const id of selected) this.failed(this.views.get("body:" + id), task, error);
+    }
+  }
+
+  private async show(view: CardView, task: object, preview: Preview, thumbnails: Record<string, string>) {
+    const body = await this.renderer.render(preview, thumbnails);
+    if (this.tasks.get(view.card.id) !== task) return;
+    if (view.body) this.resize.unobserve(view.body);
+    view.status = "ready";
+    view.body = body;
+    this.resize.observe(body);
+    this.redraw();
+  }
+
+  private failed(view: CardView | undefined, task: object, error?: unknown) {
+    if (!view || this.tasks.get(view.card.id) !== task) return;
+    const code = errorCode(error);
+    if (code === "DENIED" || code === "ACTIVATION_CHANGED") {
+      this.dispose();
+      this.queue.report({ status: "denied", error: code });
+      return;
+    }
+    if (view.body) this.resize.unobserve(view.body);
+    delete view.body;
+    view.status = "failed";
+    this.redraw();
+  }
+
+  reset(retry: boolean) {
+    this.tasks.clear();
+    this.queued.clear();
+    for (const view of this.views.values()) {
+      delete view.pending;
+      if (retry) this.schedule(view.card.id);
+    }
+  }
+
+  dispose() {
+    clearTimeout(this.timer);
+    this.resize.disconnect();
+    this.observer.disconnect();
+    this.tasks.clear();
+    this.queued.clear();
+    this.visible.clear();
+    this.views.clear();
+    this.renderer.dispose();
+  }
+}

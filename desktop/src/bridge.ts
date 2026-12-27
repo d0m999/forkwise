@@ -1,5 +1,6 @@
 import type { Receipt } from "../../backend/src/mapping/contracts";
-import type { Command, Query, QueryResults } from "./commands";
+import type { CacheInfo } from "./preview-slice";
+import type { CacheCommand, Command, Query, QueryResults } from "./commands";
 
 export const entry = "fw://app/index.html";
 export type ServiceStatus = "starting" | "ready" | "offline" | "unavailable";
@@ -10,6 +11,8 @@ export interface DesktopBridge {
   retryService(): Promise<ServiceStatus>;
   readResearch<Q extends Query>(query: Q): Promise<QueryResults[Q["type"]]>;
   applyCommand(request: Command): Promise<Receipt>;
+  applyCommand(request: Extract<CacheCommand, { type: "preview.thumbnail" }>): Promise<string>;
+  applyCommand(request: Exclude<CacheCommand, { type: "preview.thumbnail" }>): Promise<CacheInfo>;
   onHistory(callback: (direction: Travel) => void): () => void;
   onClosing(callback: () => Promise<boolean>): () => void;
 }

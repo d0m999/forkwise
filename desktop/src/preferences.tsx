@@ -74,3 +74,50 @@ export function Modal({ title, close, children, t }: { title: string; close(): v
     {children}
   </dialog>;
 }
+
+export function SpaceControls({ activation, reset, t }: {
+  activation: string; reset(retry: boolean): void; t: Translate;
+}) {
+  const [info, setInfo] = useState<{ bytes: number; failed: boolean }>();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  useEffect(() => {
+    let current = true;
+    window.forkwise.readResearch({ type: "preview.info", activation })
+      .then(data => { if (current) setInfo(data); })
+      .catch(() => { if (current) setInfo({ failed: true, bytes: 0 }); });
+    return () => { current = false; };
+  }, [activation]);
+  async function apply(retry: boolean) {
+    setBusy(true);
+    setConfirm(false);
+    setCleared(false);
+    try {
+      reset(false);
+      const value = await window.forkwise.applyCommand(retry ? { type: "preview.retry", activation } :
+        { type: "preview.clear", activation, confirmed: true });
+      setInfo(value);
+      if (!value.failed) {
+        if (retry) reset(true);
+        else setCleared(true);
+      }
+    } catch { setInfo({ failed: true, bytes: 0 }); }
+    finally { setBusy(false); }
+  }
+  return <section className="preferences">
+    <h3>{t("画布预览缓存", "Canvas preview cache")}</h3>
+    {info?.failed ? <>
+      <p role="alert">{t("无法读写缓存，请检查空间和权限。上次清理失败时，请重新确认清理。",
+        "Check space and permissions. If clearing failed, confirm the cleanup again.")}</p>
+      <button disabled={busy} onClick={() => void apply(true)}>{t("重试", "Retry")}</button>
+    </> : <p role="status">{info ? info.bytes.toLocaleString() + t(" 字节", " bytes") : "…"}
+      {cleared && t(" · 已清理预览", " · Previews cleared")}</p>}
+    {confirm ? <>
+      <p>{t("清理当前工作台所有研究的画布预览缓存？再次查看时会重新生成。正文、原件、备份和草稿保留。",
+        "Clear previews for all projects in this workspace? They will be rebuilt on demand. Pages, originals, backups and drafts stay intact.")}</p>
+      <button onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
+      <button onClick={() => void apply(false)}>{t("确认清理", "Confirm clearing")}</button>
+    </> : <button disabled={busy || !info} onClick={() => setConfirm(true)}>{t("清理画布预览缓存", "Clear canvas preview cache")}</button>}
+  </section>;
+}

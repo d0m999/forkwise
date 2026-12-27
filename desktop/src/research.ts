@@ -1,18 +1,27 @@
+import { SearchLibraries } from "../../backend/src/mapping/search-language";
+import { searchProject } from "../../backend/src/mapping/search";
+import { readSearchState } from "../../backend/src/mapping/search-state";
+import { readTags } from "../../backend/src/mapping/tags";
+import { tagChanges, type TagChanges } from "./tag-changes";
+import { searchSegments } from "./search-content";
+import type { CardDirectory } from "./card-directory";
+import type { PreviewCache } from "./preview-cache";
+import { imageIds } from "./preview-slice";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Card, MediaAsset, Project, Receipt } from "../../backend/src/mapping/contracts";
 import { attachmentMotions } from "../../backend/src/mapping/attachment-motion";
 import { measuredCardLayout } from "../../backend/src/mapping/card-layout";
-import { hasPreviewText } from "../../backend/src/mapping/body-text";
-import { DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from "../../backend/src/mapping/presentation-values";
+import { hasPreview, versions } from "./card-directory";
+import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from "../../backend/src/mapping/presentation-values";
 import { rasterImage } from "../../backend/src/services/raster-image";
 import { appendAction, cardIn, type DesktopChange, type Pair } from "./actions";
 import {
-  Command, Query, followerVersions, type Drawing, type QueryResults, type Research, type Stack, type Upload,
+  CacheCommand, Command, Query, followerVersions, type Drawing, type QueryResults, type Research, type SearchResponse, type Stack, type Upload,
 } from "./commands";
 import { applyDrawing, canvasUpdate, changeRef, newAnnotation, pageUpdate, restoreBoard, verifyBoard, xywh } from "./documents";
-import { cardExcerpt, elements, projectDrawings, requireNative, tree } from "./blocks";
+import { cardExcerpt, editorPage, elements, projectDrawings, requireNative, tree } from "./blocks";
 import { hash } from "./history-codec";
 import { readNative, type NativeInput } from "./native-chain";
 import { checkDrawings, drawingRows, getAsset, readDrawings } from "./objects";
@@ -24,7 +33,6 @@ export interface Authority {
   validate(project?: string, creating?: boolean): void;
 }
 
-const versions = (c: Card) => ({ thought: c.versionId, body: c.body.versionId, pose: c.item.versionId });
 const publicTip = (tip: ReturnType<typeof readNative>) => ({ ...tip, state: Buffer.from(tip.state).toString("base64") });
 function expect(ok: unknown, code = "CONFLICT"): asserts ok {
   if (!ok) throw new Error(code);
@@ -34,7 +42,7 @@ function expect(ok: unknown, code = "CONFLICT"): asserts ok {
 function cardLayout(card: Card, necessaryHeight: number) {
   const policy = card.item.heightPolicy;
   if (!policy || policy.manualHeight !== null) return measuredCardLayout(card, necessaryHeight);
-  const visible = hasPreviewText(card.body) || card.body.blocks.some(b => b.type === "image");
+  const visible = hasPreview(card);
   const previewFloor = visible && card.appearance?.showPreview !== false ? DEFAULT_PREVIEW_HEIGHT : 0;
   const height = Math.max(necessaryHeight, previewFloor);
   if (policy.necessaryHeight === necessaryHeight && policy.previewFloor === previewFloor && card.item.pose.height === height) return;
@@ -68,10 +76,15 @@ function drawing(id: string, native: Record<string, unknown>, order: number, pre
   return { ...previous, id, kind: stroke ? "stroke" : "shape", versionId: randomUUID(), item, native };
 }
 
-export function research(db: Database.Database, store: ReturnType<typeof records>, activation: string, active: () => boolean) {
+export function research(db: Database.Database, store: ReturnType<typeof records>, activation: string, active: () => boolean,
+  directory: CardDirectory, previews: PreviewCache) {
   function authorize(actor: Authority, token: string, project?: string, create = false) {
     expect(actor.id && activation === token && active(), "ACTIVATION_CHANGED");
-    actor.validate(project, create);
+    try { actor.validate(project, create); }
+    catch (error) {
+      if (project && error instanceof Error && error.message === "DENIED") previews.evict(project);
+      throw error;
+    }
   }
   function prior(command: Command, actor: Authority) {
     const entry = store.readReceipt(command.projectId, command.commandId);
@@ -87,11 +100,70 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     const data = db.prepare<[string, string], string>("SELECT value FROM mapping_cards WHERE project_id=? AND id=?").pluck().get(project, id);
     return data ? JSON.parse(data) as Card : null;
   }
-  function cards(project: string) {
-    return db.prepare<[string], string>("SELECT value FROM mapping_cards WHERE project_id=? ORDER BY rowid")
-      .pluck().all(project).map(raw => JSON.parse(raw) as Card);
+  const libraries = new SearchLibraries();
+  const edits = new Map<string, { through: number; dates: Map<string, string> }>();
+  async function search(query: Extract<Query, { type: "search" }>, actor: Authority, original: Project): Promise<SearchResponse> {
+    const { projectId } = query;
+    const { language, segmentation } = await libraries.load(query.retry);
+    authorize(actor, query.activation, projectId);
+    const project = projectById(projectId);
+    expect(project?.revision === original.revision, "STALE_READ");
+    expect(language && (segmentation || query.literal), "SEARCH_UNAVAILABLE");
+    const directory = store.cards(project);
+    const index = edits.get(projectId) ?? { through: 0, dates: new Map<string, string>() };
+    if (!index.through) {
+      for (const row of db.prepare<[string], { card_id: string; edited_at: string }>(
+        "SELECT card_id,edited_at FROM mapping_import_edit_times WHERE project_id=?").iterate(projectId)) {
+        index.dates.set(row.card_id, row.edited_at);
+      }
+    }
+    for (let n = index.through + 1; n <= project.revision; n++) {
+      const change = changeAt(db, projectId, n);
+      const a = cardIn(change.before), b = cardIn(change.after);
+      if (b && (!a ? !index.dates.has(b.id) : a.title !== b.title || a.body.versionId !== b.body.versionId)) {
+        index.dates.set(b.id, change.writtenAt);
+      }
+    }
+    index.through = project.revision;
+    edits.set(projectId, index);
+    const tags = readTags(db, projectId);
+    const cards: Card[] = [];
+    const pictures = new Map<string, string[]>();
+    if (query.tagIds.every(id => tags.some(tag => tag.id === id && !tag.deleted))) {
+      for (const item of directory.values()) {
+        if (query.tagIds.some(id => !item.cardTags?.tagIds.includes(id))) continue;
+        const card = currentCard(projectId, item.id);
+        expect(card && card.body.versionId === item.body.versionId, "STALE_READ");
+        if (card.body.blocks.some(block => block.type === "table" && Object.hasOwn((block.native as { props: object }).props, "rows"))) {
+          const tip = store.readDocument(projectId, item.body.id);
+          expect(tip, "NATIVE_MISSING");
+          card.body.blocks = editorPage(tip.state, card.body.blocks).blocks;
+        }
+        pictures.set(card.id, card.body.blocks.flatMap(block => block.type === "image" ? [String(block.assetId)] : []));
+        cards.push(card);
+      }
+    }
+    const result = searchProject({ project, tags, cards }, query, language, index.dates, card => searchSegments(card.body.blocks));
+    authorize(actor, query.activation, projectId);
+    expect(projectById(projectId)?.revision === project.revision, "STALE_READ");
+    return { ...result, results: result.results.map(({ segments, ...row }) => {
+      const first = row.bodyHits[0];
+      const source = first ? segments[first.segment]!.text : segments.find(segment => segment.text.trim())?.text ?? "";
+      let offset = Math.max(0, (first?.start ?? 0) - 36);
+      if (offset && /[\uDC00-\uDFFF]/.test(source[offset]!)) offset--;
+      let end = Math.max(offset + 120, first?.end ?? 0);
+      if (/[\uDC00-\uDFFF]/.test(source[end] ?? "")) end++;
+      const images = pictures.get(row.cardId)!;
+      const bodyHits = row.bodyHits.map(hit => {
+        const cell = segments[hit.segment]!;
+        return cell.row === undefined ? hit : { ...hit, row: cell.row, column: cell.column! };
+      });
+      return { ...row, bodyHits, summary: source.slice(offset, end), offset, more: end < source.length,
+        imageCount: images.length, ...(images.length && { firstImage: images[0]! }) };
+    }) };
   }
-  function read(input: unknown, actor: Authority): QueryResults[keyof QueryResults] {
+
+  function read(input: unknown, actor: Authority): QueryResults[keyof QueryResults] | Promise<SearchResponse> {
     const parsed = Query.safeParse(input);
     expect(parsed.success, "INVALID_QUERY");
     const query = parsed.data;
@@ -101,6 +173,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         try { actor.validate(project, creating); return true; }
         catch (failure) {
           if (!(failure instanceof Error) || failure.message !== "DENIED") throw failure;
+          if (!creating) previews.evict(project);
           actor.validate(); // 整个会话失效时不返回局部目录。
           return false;
         }
@@ -110,6 +183,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       return query.creation ? { projects, activation, creationAllowed: permitted(query.creation.projectId, true) }
         : { projects, activation };
     }).deferred();
+    if (query.type === "preview.info") {
+      authorize(actor, query.activation);
+      return previews.info();
+    }
     const { projectId } = query;
     authorize(actor, query.activation, projectId, query.type === "creation.access");
     // 未提交和无权访问的研究都可能不在目录中。只核验原创建范围，不查询项目或回执。
@@ -120,25 +197,70 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     }
     const project = projectById(projectId);
     expect(project, "DENIED");
+    const cards = store.cards(project);
+    if (query.type === "search") return search(query, actor, project);
+    if (query.type === "search.state") return { ...readSearchState(db, projectId), projectRevision: project.revision, tags: readTags(db, projectId) };
+    if (query.type === "previews") {
+      const requested = query.ids.map(id => {
+        const card = cards.get(id);
+        expect(card, "DELETED");
+        return card;
+      });
+      return previews.read(projectId, requested);
+    }
+    if (query.type === "body.access") {
+      expect(cards.get(query.id)?.body.versionId === query.version, "PREVIEW_EXPIRED");
+      return true;
+    }
     if (query.type === "asset") {
       const { mime, base64 } = getAsset(db, projectId, query.id);
       return { mime, base64 };
     }
-    if (query.type === "body") {
+    if (query.type === "body" || query.type === "preview.body") {
+      if (query.type === "preview.body") previews.check(projectId, query.epoch, query.id, query.version);
       const card = currentCard(projectId, query.id);
       expect(card, "DELETED");
       const tip = store.readDocument(projectId, card.body.id);
       expect(tip, "NATIVE_MISSING");
-      return { id: query.id, ...publicTip(tip), blocks: card.body.blocks, version: card.body.versionId };
+      return { id: query.id, ...publicTip(tip), blocks: card.body.blocks, version: card.body.versionId, excerpt: cardExcerpt(card.body.blocks) };
     }
     const canvas = store.readDocument(projectId, "canvas");
     expect(canvas, "NATIVE_MISSING");
-    const history = store.readHistory(projectId) as Stack;
+    const legacy = directory.legacy.has(projectId);
+    const history: Stack = legacy ? { undo: [], redo: [] } : store.readHistory(projectId) as Stack;
     return {
-      project, history, canvas: publicTip(canvas), drawings: readDrawings(db, projectId),
-      cards: cards(projectId).map(c => ({ ...c, excerpt: cardExcerpt(c.body.blocks), body: { id: c.body.id, versionId: c.body.versionId }, versions: versions(c) })),
+      project, history, ...(legacy && { legacyHistory: true as const }), canvas: publicTip(canvas), drawings: readDrawings(db, projectId),
+      cards: structuredClone([...cards.values()]), tags: readTags(db, projectId),
       deleted: history.undo.filter(a => a.type === "card.delete").map(a => ({ id: a.target, action: a.id })),
     } satisfies Research;
+  }
+
+  async function cache(input: unknown, actor: Authority) {
+    const parsed = CacheCommand.safeParse(input);
+    expect(parsed.success, "INVALID_PREVIEW");
+    const cmd = parsed.data;
+    if (cmd.type === "preview.clear" || cmd.type === "preview.retry") {
+      authorize(actor, cmd.activation);
+      if (cmd.type === "preview.retry") return previews.retry();
+      for (const { id } of db.prepare<[], Project>(projectSql).iterate()) authorize(actor, cmd.activation, id);
+      return previews.clear();
+    }
+    const { projectId, id, version, epoch } = cmd;
+    const validate = () => {
+      authorize(actor, cmd.activation, projectId);
+      const project = projectById(projectId);
+      expect(project, "DENIED");
+      store.cards(project);
+      return previews.check(projectId, epoch, id, version);
+    };
+    const card = validate();
+    if (cmd.type === "preview.thumbnail") {
+      expect(directory.permits(projectId, id, cmd.asset), "DENIED");
+      return previews.thumbnail(projectId, cmd.asset, validate);
+    }
+    for (const asset of imageIds(cmd.preview.snapshot)) expect(directory.permits(projectId, id, asset), "DENIED");
+    previews.put(projectId, card, cmd.preview);
+    return previews.info();
   }
 
   async function execute(input: unknown, actor: Authority): Promise<Receipt> {
@@ -153,6 +275,11 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       auth();
       return prior(cmd, actor)!;
     }).immediate();
+    expect(!directory.legacy.has(id), "LEGACY_HISTORY");
+    if (cmd.type === "search.save" || cmd.type === "search.record" || cmd.type === "search.delete" ||
+        cmd.type === "search.clear" || cmd.type === "search.restore") {
+      return store.commitSearch(cmd, actor.id, auth, () => prior(cmd, actor));
+    }
     const assets: MediaAsset[] = [];
     if (cmd.type === "body.edit") {
       for (const upload of cmd.uploads) assets.push(await prepareImage(upload));
@@ -178,6 +305,8 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     if ("group" in cmd) meta.group = cmd.group;
     let before: Card | null = null;
     let after: Card | null = null;
+    let tagEdit: TagChanges | undefined;
+    const tags = readTags(db, id);
     let projectEdit = false;
     let targetCanvas: number | undefined;
     let targetPage: number | undefined;
@@ -203,7 +332,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       for (let n = action.first; n <= action.last; n++) travel.push(changeAt(db, id, n));
       if (!undo) travel.reverse();
       const target = undo ? travel[0]!.before : travel[0]!.after;
-      if (action.type === "project.rename") {
+      if (action.type.startsWith("tag.") || action.type === "card.tags") {
+        tagEdit = tagChanges({ original: travel[0]!, undo }, tags, store.cards(base!), key => currentCard(id, key));
+      } else if (action.type === "project.rename") {
         expect(target && "name" in target, "HISTORY_MISSING");
         projectEdit = true;
         project.name = target.name;
@@ -214,6 +345,11 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         if (after) {
           after = structuredClone(after);
           after.versionId = before && before.title === after.title ? before.versionId : randomUUID();
+          if (before?.cardTags) after.cardTags = before.cardTags;
+          else if (after.cardTags && !before) after.cardTags.versionId = randomUUID();
+          else delete after.cardTags;
+          if (action.type !== "card.preview" && before?.appearance) after.appearance = before.appearance;
+          else if (after.appearance && after.appearance.versionId !== before?.appearance?.versionId) after.appearance.versionId = randomUUID();
           if (before && isDeepStrictEqual(before.body.blocks, after.body.blocks)) after.body = before.body;
           else after.body.versionId = randomUUID();
           if (before && isDeepStrictEqual(before.item.pose, after.item.pose) &&
@@ -238,6 +374,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
           }
         }
       }
+    } else if (cmd.type === "tag.update" || cmd.type === "tag.create" || cmd.type === "tag.delete" || cmd.type === "card.tags") {
+      if (cmd.type !== "tag.update") expect(cmd.revision === base!.revision, "TAG_SCOPE_CHANGED");
+      tagEdit = tagChanges(cmd, tags, store.cards(base!), key => currentCard(id, key));
     } else if (cmd.type === "card.create") {
       expect(!db.prepare("SELECT 1 FROM mapping_card_ids WHERE id=?").get(cmd.id), "IDENTITY_USED");
       after = {
@@ -265,12 +404,24 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         if (cmd.layout) {
           expect(cmd.layout.pose === before.item.versionId);
           checkFollowers(before, cmd.layout.followers);
-          const layout = cardLayout(before, cmd.layout.height);
+          const layout = cardLayout(before, cmd.layout.height + (before.cardTags?.tagIds.length ? 26 : 0));
           if (layout) {
             after.item.pose.height = layout.height;
             after.item.heightPolicy = layout.heightPolicy;
             after.item.versionId = randomUUID();
           }
+        }
+      } else if (cmd.type === "card.preview") {
+        expect((before.appearance?.versionId ?? null) === cmd.expected && before.item.versionId === cmd.pose);
+        expect((before.appearance?.showPreview ?? true) !== cmd.enabled, "NO_CHANGE");
+        checkFollowers(before, cmd.followers);
+        after.appearance = { id: before.appearance?.id ?? randomUUID(), versionId: randomUUID(),
+          titleColor: before.appearance?.titleColor ?? DEFAULT_APPEARANCE.titleColor, showPreview: cmd.enabled };
+        const layout = cardLayout(after, after.item.heightPolicy?.necessaryHeight ?? 52);
+        if (layout) {
+          after.item.pose.height = layout.height;
+          after.item.heightPolicy = layout.heightPolicy;
+          after.item.versionId = randomUUID();
         }
       } else if (cmd.type === "card.delete") {
         expect(isDeepStrictEqual(cmd.expected, versions(before)));
@@ -278,9 +429,15 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         after = null;
       } else if (cmd.type === "card.move") {
         expect(cmd.expected === before.item.versionId && (!cmd.native || cmd.native.previous === canvas?.digest));
-        expect(cmd.x !== before.item.pose.x || cmd.y !== before.item.pose.y, "NO_CHANGE");
+        const pose = { ...before.item.pose, x: cmd.x, y: cmd.y, ...cmd.size };
+        expect(!isDeepStrictEqual(pose, before.item.pose), "NO_CHANGE");
         checkFollowers(before, cmd.followers);
-        after.item.pose = { ...before.item.pose, x: cmd.x, y: cmd.y };
+        if (cmd.size) {
+          const necessaryHeight = before.item.heightPolicy?.necessaryHeight ?? 52;
+          expect(pose.height >= necessaryHeight, "INVALID_SIZE");
+          after.item.heightPolicy = { necessaryHeight, manualHeight: pose.height };
+        }
+        after.item.pose = pose;
         after.item.versionId = randomUUID();
       } else {
         expect(cmd.expected === before.body.versionId);
@@ -322,7 +479,16 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       }
       expect(meta.media.length === assets.length, "MEDIA_MISMATCH");
     }
-    if (!travel.length && before) {
+    const tagCards = tagEdit?.cardChanges ?? [];
+    for (const { before, after } of tagCards) {
+      const lines = Number(!!after.cardTags?.tagIds.length) - Number(!!before.cardTags?.tagIds.length);
+      if (!lines) continue;
+      const layout = cardLayout(after, Math.max(52, (before.item.heightPolicy?.necessaryHeight ?? 52) + lines * 26));
+      if (layout) after.item = { ...before.item, versionId: randomUUID(),
+        pose: { ...before.item.pose, height: layout.height }, heightPolicy: layout.heightPolicy };
+    }
+    const changes = before ? [{ before, after }] : tagCards;
+    if (!travel.length) for (const { before, after } of changes) {
       const a = before.item.pose, b = after?.item.pose ?? a;
       const motions = attachmentMotions(beforeDrawings.flatMap(d => d.attachment ?? []), [{
         itemId: before.item.id, dx: b.x - a.x + (b.width - a.width) / 2, dy: b.y - a.y + (b.height - a.height) / 2,
@@ -343,13 +509,14 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       }
     }
     const needsCanvas = cmd.type === "project.create" || cmd.type === "canvas.draw" || cmd.type === "annotation.add" ||
-      !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
+      !isDeepStrictEqual(before?.item.pose, after?.item.pose) || tagCards.some(p => p.before.item.pose.height !== p.after.item.pose.height) ||
       targetCanvas !== undefined && (next.size !== beforeDrawings.length ||
         beforeDrawings.some(row => !isDeepStrictEqual(row.native, next.get(row.id)?.native)));
     if (needsCanvas) {
-      const allCards = new Map(cards(id).map(c => [c.id, c]));
+      const allCards = new Map<string, Pick<Card, "item"> & { body: { id: string } }>(base && store.cards(base));
       if (before) allCards.delete(before.id);
       if (after) allCards.set(after.id, after);
+      for (const pair of tagCards) allCards.set(pair.after.id, pair.after);
       const update = canvasUpdate(canvas, doc => {
         if (targetCanvas !== undefined) {
           restoreBoard(doc, readNative(db, id, "canvas", targetCanvas).state);
@@ -371,9 +538,12 @@ export function research(db: Database.Database, store: ReturnType<typeof records
             if (!value) next.delete(key);
             else next.set(key, drawing(key, value, revision, old));
           }
-        } else if (before || after) {
+        } else if (before || after || tagCards.length) {
           if (cmd.type === "card.move" && cmd.native) applyDrawing(doc, cmd.native.update, after!);
-          else changeRef(doc, before, after);
+          else if (before || after) changeRef(doc, before, after);
+          else for (const pair of tagCards) if (pair.before.item.pose.height !== pair.after.item.pose.height) {
+            changeRef(doc, pair.before, pair.after);
+          }
           const shapes = elements(tree(doc).surface);
           for (const row of beforeDrawings) {
             const moved = next.get(row.id)!;
@@ -393,13 +563,14 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     }
     meta.drawings = pairs;
     const changedIds = projectEdit ? [id] : [
+      ...(tagEdit?.tagChange ? [tagEdit.tagChange.after.id] : []), ...tagCards.map(pair => pair.after.cardTags!.id),
       ...((after ?? before) ? [(after ?? before)!.id] : []), ...pairs.map(p => (p.before ?? p.after)!.id),
     ];
     const receipt: Receipt = { projectId: id, commandId, revision, changedIds };
     if (before && !after) receipt.deletedIds = [before.id];
     if (after) receipt.versions = versions(after);
     const change: DesktopChange = {
-      ...receipt, before: projectEdit ? base ?? null : before, after: projectEdit ? project : after,
+      ...receipt, ...tagEdit, before: projectEdit ? base ?? null : before, after: projectEdit ? project : after,
       actor: { id: actor.id, type: "human" }, writtenAt: new Date().toISOString(), desktop: meta,
     };
     Object.assign(meta, appendAction(stack, change, n => changeAt(db, id, n)));
@@ -409,10 +580,11 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       check() {
         expect(isDeepStrictEqual(base, projectById(id)));
         expect(isDeepStrictEqual(previousStack, store.readHistory(id)), "HISTORY_CHANGED");
+        if (tagEdit) expect(isDeepStrictEqual(readTags(db, id), tags), "TAG_SCOPE_CHANGED");
         checkDrawings(db, id, originalRows, beforeDrawings);
         for (const [asset, digest] of uploadRefs) expect(getAsset(db, id, asset).hash === digest, "MEDIA_MISMATCH");
       },
     });
   }
-  return { execute, read, activation };
+  return { execute, read, cache, activation };
 }

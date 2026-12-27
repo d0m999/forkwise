@@ -299,3 +299,62 @@ test("在可信目录回收上次未清理的检查文件，遇到符号链接�
   assert.throws(() => openWorkspace(profile), /未知检查文件/);
   assert.deepEqual(entries(stage), before);
 });
+
+test("低层 W3 旧 change 栈保留原件，画布不下发正文或覆盖旧栈", async t => {
+  const { profile } = setup(t);
+  fill(profile);
+  const actor = { id: "local", validate() {} };
+  for (const pass of ["full", "verified"]) {
+    const store = openWorkspace(profile);
+    try {
+      assert.equal(store.admission, pass);
+      const scope = { projectId: "p", activation: store.activation };
+      const scene = store.read({ type: "project", ...scope }, actor);
+      assert.equal(scene.legacyHistory, true);
+      assert.deepEqual(scene.history, { undo: [], redo: [] });
+      assert.ok(!JSON.stringify(scene).includes("观察“需求”"));
+      const original = store.readHistory("p");
+      assert.equal(original.undo[0].after.body.blocks[0].text, long + "。");
+      await assert.rejects(store.execute({ ...scope, commandId: "refuse", type: "project.rename",
+        expected: scene.project.versionId, name: "保留历史" }, actor), /LEGACY_HISTORY/);
+      assert.deepEqual(store.readHistory("p"), original);
+      store.ownerSession().close();
+    } finally { store.close(); }
+  }
+});
+
+test("低层首版空栈在完整准入和快开均保持只读", async t => {
+  const { profile } = setup(t);
+  const first = openWorkspace(profile);
+  first.commit(writeSet(1));
+  first.close();
+  for (const mode of ["full", "verified"]) {
+    const store = openWorkspace(profile);
+    const actor = store.ownerSession();
+    try {
+      assert.equal(store.admission, mode);
+      const scope = { projectId: "p", activation: store.activation };
+      assert.equal(store.read({ type: "project", ...scope }, actor).legacyHistory, true);
+      await assert.rejects(store.execute({ ...scope, type: "project.rename", expected: "v1", name: "不改", commandId: "check" }, actor),
+        /LEGACY_HISTORY/);
+    } finally { actor.close(); store.close(); }
+  }
+});
+
+test("授权项目的卡片目录只展示附件名称和关联版本，不传原文件身份或正文", t => {
+  const { profile } = setup(t);
+  const store = openWorkspace(profile);
+  try {
+    store.commit(writeSet(1));
+    const set = writeSet(2);
+    set.change.after.attachments = { id: "files", versionId: "fv", items: [{ id: "attachment", assetId: "original", name: "年报.pdf" }] };
+    set.updates.push({ doc: "canvas", bytes: addCard, previous: store.readDocument("p", "canvas").digest });
+    store.commit(set);
+    const request = { type: "project", projectId: "p", activation: store.activation };
+    assert.throws(() => store.read(request, { id: "guest", validate() { throw new Error("DENIED"); } }), /DENIED/);
+    const scene = store.read(request, { id: "owner", validate(project) { assert.equal(project, "p"); } });
+    assert.deepEqual(scene.cards[0].attachments, { items: [{ name: "年报.pdf" }] });
+    assert.equal(scene.cards[0].versions.attachments, "fv");
+    assert.equal(scene.cards[0].body.blocks, undefined);
+  } finally { store.close(); }
+});

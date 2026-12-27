@@ -6,7 +6,7 @@ import notices from "./licenses/editor.json" with { type: "json" };
 
 const orca = resolve(".upstream/orca/src");
 const result = await build({
-  entryPoints: ["src/renderer.tsx"], bundle: true, metafile: true, minify: true,
+  entryPoints: ["src/renderer.tsx"], nodePaths: [resolve("node_modules")], bundle: true, metafile: true, minify: true,
   banner: { js: notices.banner },
   outfile: process.argv[2], target: "es2022", jsx: "automatic",
   tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } },

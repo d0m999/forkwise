@@ -12,19 +12,24 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 const entry = join(root, "queue.cjs");
 await build({
   stdin: { contents: `
+    export { CanvasPreviews } from "./src/canvas-previews";
+    export { limitPreview } from "./src/preview-slice";
+    export { SearchSession } from "./src/search-session";
     export { SaveQueue } from "./src/save-queue";
     export { MAX_COMMAND } from "./src/bridge";
     export { pageUpdate } from "./src/documents";
     export { editorPage, projectBody } from "./src/blocks";
     export * as Y from "yjs";
   `, resolveDir: process.cwd() },
-  outfile: entry, platform: "node", format: "cjs", bundle: true,
+  outfile: entry, nodePaths: [join(process.cwd(), "node_modules")], platform: "node", format: "cjs", bundle: true,
   plugins: [{ name: "test-journal", setup(context) {
+    context.onResolve({ filter: /^\.\/static-preview$/ }, () => ({ path: "preview", namespace: "test" }));
+    context.onLoad({ filter: /^preview$/, namespace: "test" }, () => ({ contents: "export function fitPreview() {}" }));
     context.onResolve({ filter: /^idb$/ }, () => ({ path: "idb", namespace: "test" }));
     context.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export function openDB() {}" }));
   } }],
 });
-const { SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
+const { CanvasPreviews, limitPreview, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
   const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
@@ -1343,4 +1348,84 @@ test("收到随动集合过期后核对原号，回查失联不能抹掉待确�
   await queue.cancelCommand();
   assert.ok(await queue.drain());
   assert.equal(journal.size, 0);
+});
+
+test("离屏空卡的新草稿优先，早到回执不抢占新稿，重读冲突不复用未确认片段", async t => {
+  let observer, draft;
+  const drawn = [];
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.IntersectionObserver = class { constructor(callback) { observer = callback; } disconnect() {} };
+  globalThis.window = { setTimeout };
+  t.after(() => { delete globalThis.ResizeObserver; delete globalThis.IntersectionObserver; delete globalThis.window; });
+  const queue = { protectedBody() { return draft; } };
+  const views = new CanvasPreviews(queue, { render: async input => { drawn.push(input); return {}; }, dispose() {} }, () => {});
+  const card = (versionId, empty = false) => ({ id: "a", empty, body: { id: "body:a", versionId } });
+  const target = { dataset: { card: "a" }, isConnected: true, closest() { return null; } };
+  views.update([card("blank", true)]);
+  const first = { card: "a", kind: "body", generation: 1 };
+  draft = { ...first, generation: 2 };
+  views.draft("a", 2, "new");
+  assert.deepEqual(drawn, []);
+  observer([{ target, isIntersecting: true }]);
+  await Promise.resolve();
+  assert.deepEqual(drawn, ["new"]);
+  views.update([card("first")], first, "a");
+  assert.equal(views.views.get("body:a").draft.preview, "new");
+  observer([{ target, isIntersecting: false }]);
+  views.update([card("other")], draft);
+  assert.equal(views.views.get("body:a").pending, undefined);
+  views.draft("a", 2, "confirmed");
+  views.update([card("saved")], draft, "a");
+  assert.equal(views.views.get("body:a").pending, "confirmed");
+  views.dispose();
+});
+
+test("C2 跨行内格式的区间不能拆开，表格末列为单位时整表省略，附件保留文件名", () => {
+  const apply = (...content) => limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content });
+  const block = (flavour, props) => ({ type: "block", id: flavour, flavour: "affine:" + flavour, props, children: [] });
+  for (const value of ["3元/股至5元/股", "3%到5%", "−12.50%"]) {
+    const start = "甲".repeat(598);
+    const item = apply(block("paragraph", { text: { delta: [
+      { insert: start + value.slice(0, 2), attributes: { bold: true } }, { insert: value.slice(2) },
+    ] } }));
+    assert.equal(item.truncated, true);
+    assert.equal(item.snapshot.content[0].props.text.delta.map(d => d.insert).join(""), start);
+  }
+  const unit = block("table", {
+    rows: { h: { order: "1" }, r: { order: "2" } },
+    columns: Object.fromEntries(["a", "b", "c", "d", "e"].map(order => [order, { order }])),
+    cells: { "h:e": { text: { delta: [{ insert: "单位" }] } }, "r:b": { text: "10" }, "r:e": { text: "亿元" } },
+  });
+  const image = block("attachment", { name: "年报.pdf" });
+  const result = apply(block("divider", {}), image, unit);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.snapshot.content.map(item => item.id), ["divider", "attachment"]);
+  assert.equal(result.snapshot.content[1].props.name, "年报.pdf");
+});
+
+test("搜索记录回执丢失时核对原命令，再按新版本排队写入，不重发旧记录", async t => {
+  const writes = [], reads = [];
+  let state = { versionId: null, current: { text: "", tagIds: [] } };
+  globalThis.window = { forkwise: {
+    readResearch: async query => {
+      if (query.type === "search.state") return state;
+      reads.push(query.request);
+      return { searchState: state };
+    },
+    applyCommand: async request => {
+      writes.push(request);
+      assert.equal(request.expected, state.versionId);
+      state = { ...state, versionId: request.commandId, current: request.payload.query };
+      if (writes.length === 1) throw new Error("OFFLINE");
+      return { searchState: state };
+    },
+  } };
+  t.after(() => { delete globalThis.window; });
+  const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+  await session.load();
+  const save = text => session.write({ type: "search.save", payload: { query: { text, tagIds: [] } } }, result => assert.ok(result));
+  await Promise.all([save("多头"), save("平仓")]);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(reads, [writes[0]]);
+  assert.equal(state.current.text, "平仓");
 });

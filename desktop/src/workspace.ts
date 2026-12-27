@@ -11,6 +11,8 @@ import { isAbsolute, join } from "node:path";
 import Database from "better-sqlite3";
 import { checkCurrent, reconcile } from "./reconcile";
 import { fileDigest, inventory, verification, VerifiedRows } from "./verified-rows";
+import { PreviewCache } from "./preview-cache";
+import { CardDirectory } from "./card-directory";
 import { records } from "./records";
 import { research } from "./research";
 import { hash } from "./history-codec";
@@ -115,15 +117,10 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
     assert.ok(!shm || wal, "缺少 WAL");
     let admission = "new";
     if (fresh) assert.equal(lstatSync(file).size, 0);
-    const rows = fresh ? new Map<string, string>() : inspectSnapshot(file, wal, stage, attempt, (db, copy) => {
-      if (!wal && !shm && proof.matches(copy)) {
-        checkCurrent(db);
-        admission = "verified";
-      } else {
-        reconcile(db);
-        admission = "full";
-      }
-      return inventory(db);
+    const { rows, directory } = fresh ? { rows: new Map<string, string>(), directory: new CardDirectory() } : inspectSnapshot(file, wal, stage, attempt, (db, copy) => {
+      admission = !wal && !shm && proof.matches(copy) ? "verified" : "full";
+      const directory = admission === "verified" ? checkCurrent(db) : reconcile(db);
+      return { rows: inventory(db), directory };
     });
     assert.deepEqual(activation(), expected, "工作台已替换");
     const db = new Database(file, { ...binding, fileMustExist: true });
@@ -137,8 +134,10 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
         writeFileSync(marker, JSON.stringify(expected), { flag: "wx", mode: 0o600 });
       }
       const verified = new VerifiedRows(db, rows);
-      const store = records(db, verified);
-      const { canvas, ...workspace } = store;
+      const cache = new PreviewCache(profile, db, activationId, (project, doc) => directory.document(project, doc));
+      directory.cache = cache;
+      const store = records(db, verified, directory);
+      const { canvas, cards: _, commitSearch: _search, ...workspace } = store;
       const active = () => JSON.stringify(activation()) === batch && readFileSync(marker, "utf8") === batch;
       let firstSession = true;
       function ownerSession() {
@@ -171,7 +170,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
         };
       }
       return {
-        ...workspace, ...research(db, store, activationId, active), ownerSession, admission,
+        ...workspace, ...research(db, store, activationId, active, directory, cache), ownerSession, admission,
         // 测试夹具和旧接口没有走完整业务命令。调用过它们的会话不能签认快开。
         commit(input: Parameters<typeof store.commit>[0]) {
           verified.valid = false;
@@ -179,6 +178,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
         },
         close() {
           try {
+            cache.close();
             canvas.clear();
             const publish = verified.canPublish() && active();
             const truncate = publish && (db.pragma("wal_checkpoint(TRUNCATE)") as [{ busy: number }])[0].busy === 0;
