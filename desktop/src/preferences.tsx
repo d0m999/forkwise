@@ -22,15 +22,18 @@ export function usePreferences() {
     return () => query.removeEventListener("change", update);
   }, []);
   useLayoutEffect(() => {
+    document.documentElement.lang = language;
+    localStorage.setItem("language", language);
+  }, [language]);
+  useLayoutEffect(() => {
     const root = document.documentElement;
-    root.lang = language;
     root.dataset.theme = theme;
     const useDark = mode === "system" ? dark : mode === "dark";
     editorScheme.value = useDark ? ColorScheme.Dark : ColorScheme.Light;
     root.dataset.scheme = editorScheme.value;
     root.dataset.dots = String(dots);
-    for (const [key, value] of Object.entries({ theme, mode, language, dots })) localStorage.setItem(key, String(value));
-  }, [theme, mode, dark, dots, language]);
+    for (const [key, value] of Object.entries({ theme, mode, dots })) localStorage.setItem(key, String(value));
+  }, [theme, mode, dark, dots]);
   const t: Translate = (zh, en) => language === "en" ? en : zh;
   return { t, language, setLanguage, mode, setMode, dots, setDots, theme, setTheme };
 }

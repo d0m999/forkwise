@@ -1,5 +1,6 @@
 import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
+import type { Tooltip } from "@blocksuite/affine-components/tooltip";
 import type { GfxController } from "@blocksuite/std/gfx";
 import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
@@ -76,6 +77,28 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
   frames.createFrameOnViewportCenter = unavailable;
   frames.createFrameOnElements = () => { unavailable(); return undefined; };
+
+  // 横移时 pointerover 可能只在同一 ShadowRoot 内派发。沿首次进入的路径逐层监听。
+  const hoverOptions = { capture: true, signal };
+  const prepareTooltip = (event: Event) => {
+    const path = event.composedPath();
+    for (let i = path.indexOf(event.currentTarget!) - 1; i >= 0; i--) {
+      const node = path[i];
+      if (node instanceof ShadowRoot) {
+        node.addEventListener("pointerover", prepareTooltip, hoverOptions);
+        return;
+      }
+      if (!(node instanceof HTMLElement)) continue;
+      const tip = node.querySelector<Tooltip>(":scope > affine-tooltip");
+      // 上游浮层的内联 pointer-events 会盖过提示默认样式。只让普通提示透传点击。
+      if (tip && !tip.allowInteractive && !tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host { pointer-events: none !important; }`;
+    }
+  };
+  canvas.addEventListener("pointerover", event => {
+    if (event.target instanceof EdgelessToolbarWidget) {
+      event.target.shadowRoot?.addEventListener("pointerover", prepareTooltip, hoverOptions);
+    }
+  }, hoverOptions);
 
   const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
   // 菜单挂在工具篮的 ShadowRoot 中。只在展开期间避让工作台两侧的按钮和随时出现的反馈。
