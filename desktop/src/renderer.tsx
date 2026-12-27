@@ -76,6 +76,7 @@ function Workbench() {
   const [text, setText] = useState("");
   const [denied, setDenied] = useState(false);
   const [copyIndex, setCopyIndex] = useState<number>();
+  const [copyTarget, setCopyTarget] = useState<{ version: string; status: "ready" | "readOnly" | "unavailable" }>();
   const [closed, setClosed] = useState(false);
   const [notice, setNotice] = useState("");
   const [toolBlocked, setToolBlocked] = useState(false);
@@ -120,6 +121,7 @@ function Workbench() {
     setText("");
     setClosed(false);
     setCopyIndex(undefined);
+    setCopyTarget(undefined);
     failedImages.current = [];
     setMedia(undefined);
     setLoadingImage(false);
@@ -608,13 +610,16 @@ function Workbench() {
   };
   const importImage = (entry: ImageImport, retry = false) => {
     const editor = host.current, q = queue.current;
-    if (!editor || !q || q.recovering(entry.card, "body")) return;
+    if (!editor || !q || q.recovering(entry.card, "body") || editor.isReadOnlyOriginal(entry.card)) return;
     setLoadingImage(true);
     setError("");
     const prior = pendingImage.current;
     const task = (async () => {
       await prior;
-      if (host.current !== editor || queue.current !== q) return;
+      // 已接收的图片先保护到原卡。正文仍在加载或读取失败时，交给相同的待办重试。
+      const slot = "image:" + entry.ticket;
+      if (!retry || !await q.journal.get(slot)) await q.journal.put(slot, entry);
+      if (host.current !== editor || queue.current !== q) throw new Error("MEDIA_CANCELLED");
       if (retry) {
         if (!q.scene.cards.some(c => c.id === entry.card)) throw new Error("DELETED");
         setWriting(entry.card);
@@ -622,18 +627,14 @@ function Workbench() {
         setChatActive(false);
         await editor.show(entry.card);
       }
-      if (!editor.canImport(entry.card)) {
-        if (retry) throw new Error("MEDIA_CANCELLED");
-        return;
-      }
-      await q.journal.put("image:" + entry.ticket, entry);
       await editor.image(entry);
-      await q.journal.remove("image:" + entry.ticket);
+      await q.journal.remove(slot);
       if (queue.current !== q) return;
       failedImages.current = failedImages.current.filter(img => img.ticket !== entry.ticket);
       setMedia(failedImages.current[0]);
-    })().catch(() => {
+    })().catch(failure => {
       if (queue.current !== q) return;
+      if (errorCode(failure) === "DENIED") { fault("DENIED"); return; }
       if (!failedImages.current.includes(entry)) failedImages.current.push(entry);
       setMedia(failedImages.current[0]);
     }).finally(() => {
@@ -645,7 +646,7 @@ function Workbench() {
     pendingImage.current = task;
   };
   const upload = (file?: File) => {
-    if (!file || !written || !host.current?.canImport(written.id)) return;
+    if (!file || !written) return;
     importImage({ file, card: written.id, id: crypto.randomUUID(), block: crypto.randomUUID(), ticket: crypto.randomUUID() });
   };
   const removeImage = async (entry: ImageImport) => {
@@ -682,15 +683,41 @@ function Workbench() {
       if (!q.paused) setClosed(false);
     } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
   };
+  const copy = copyIndex === undefined ? undefined : queue.current?.copy(copyIndex);
+  const target = copy?.kind === "body" ? scene?.cards.find(card => card.id === copy.card) : undefined;
+  // 副本可跨版本、跨卡查看。用目标卡当前正文核对恢复能力，不依赖正在显示的写字板。
+  useEffect(() => {
+    const q = queue.current;
+    if (!target || !q) { setCopyTarget(undefined); return; }
+    const version = target.body.versionId;
+    let active = true;
+    void q.bodyReadOnly(target.id).then(locked => {
+      if (active && q === queue.current) setCopyTarget({ version, status: locked ? "readOnly" : "ready" });
+    }).catch(failure => {
+      if (q !== queue.current) return;
+      if (errorCode(failure) === "DENIED") revoke();
+      else if (active) setCopyTarget({ version, status: "unavailable" });
+    });
+    return () => { active = false; };
+  }, [copyIndex, target?.id, target?.body.versionId]);
+  const targetStatus = !target ? "ready" : copyTarget?.version === target.body.versionId ? copyTarget.status : "checking";
   const compareCopy = async (mine: boolean) => {
     if (copyIndex === undefined || !queue.current) return;
     const q = queue.current;
     try {
-      await q.compareCopy(copyIndex, mine);
-      if (q === queue.current) setCopyIndex(undefined);
+      const result = await q.compareCopy(copyIndex, mine);
+      if (q !== queue.current) return;
+      if (result === "readOnly" && target) setCopyTarget({ version: target.body.versionId, status: "readOnly" });
+      else setCopyIndex(undefined);
     } catch (failure) { if (q === queue.current) fault(errorCode(failure)); }
   };
-  const copy = copyIndex !== undefined && queue.current?.copy(copyIndex);
+  const resolveConflict = async (mine: boolean) => {
+    const q = queue.current;
+    if (q && await q.resolve(mine) === "readOnly" && q === queue.current) {
+      setNotice(t("当前正文已变为只读，未执行恢复。原副本已保留。",
+        "The current page became read-only. Nothing was restored. Your copy is safe."));
+    }
+  };
   const unreadable = t("当前版本无法读取这份内容，已保留原始副本。", "This version cannot read the content. The original copy is retained.");
   const indicator = loadingImage ? "saving" : media ? "failed" : saving.status;
   const titleLocked = !!current && !!queue.current?.recovering(current.id, "title");
@@ -866,22 +893,33 @@ function Workbench() {
         <button disabled={!copyIndex} onClick={() => setCopyIndex(copyIndex! - 1)}>{t("上一份", "Previous")}</button>
         <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
       </div>}
-      <h3>{t("我的草稿", "My draft")}</h3><pre>{copy.draft ?? unreadable}</pre>
-      <h3>{t("已保存的内容", "Saved version")}</h3>
+      <h3>{t("我的草稿", "My draft")}{copy.draftReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
+      <pre>{copy.draft ?? unreadable}</pre>
+      <h3>{t("已保存的内容", "Saved version")}{copy.originalReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
       <pre>{copy.hasSaved ? copy.original ?? unreadable : t("没有可确认的已保存版本。", "No confirmed saved version.")}</pre>
+      {targetStatus === "readOnly" && <p role="status">{t("当前正文为只读原件。可以查看副本，无法恢复到这张卡片。",
+        "The current page is read-only. You can view this copy but cannot restore it to this card.")}</p>}
+      {targetStatus === "unavailable" && <p role="status">{t("暂时无法核对当前正文，副本已保留。请稍后重新打开。",
+        "The current page could not be checked. Your copy is safe. Reopen it later.")}</p>}
       {scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
-        {copy.draft !== undefined && <button onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
-        {copy.hasSaved && copy.original !== undefined && <button onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}
+        {copy.draft !== undefined && <button disabled={copy.draftReadOnly || targetStatus !== "ready"}
+          onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
+        {copy.hasSaved && copy.original !== undefined && <button disabled={copy.originalReadOnly || targetStatus !== "ready"}
+          onClick={() => void compareCopy(false)}>{t("对比并恢复旧版", "Compare saved version")}</button>}
       </div>}
     </Modal>}
     {saving.status === "conflict" && <Modal t={t} title={saveCaption.conflict}
       close={() => setSaving({ status: "failed", error: "CONFLICT" })}>
       <h3>{t("已保存的内容", "Saved version")}</h3><pre>{saving.original}</pre>
       <h3>{t("我的草稿", "My draft")}</h3><pre>{saving.draft}</pre>
-      <p>{t("选择前会另存恢复副本。", "A recovery copy will be kept before applying your choice.")}</p>
+      <p>{saving.originalReadOnly || saving.draftReadOnly
+        ? t("有一份正文是只读原件，无法用草稿覆盖。保留已保存的内容后，草稿会另存为可查看的副本。",
+          "One version is read-only. Keep the saved version to retain your draft as a viewable copy.")
+        : t("选择前会另存恢复副本。", "A recovery copy will be kept before applying your choice.")}</p>
       <div className="actions">
-        <button onClick={() => void queue.current?.resolve(false)}>{t("保留已保存的内容", "Keep saved version")}</button>
-        <button onClick={() => void queue.current?.resolve(true)}>{t("保留我的草稿", "Keep my draft")}</button>
+        <button onClick={() => void resolveConflict(false)}>{t("保留已保存的内容", "Keep saved version")}</button>
+        <button disabled={saving.originalReadOnly || saving.draftReadOnly}
+          onClick={() => void resolveConflict(true)}>{t("保留我的草稿", "Keep my draft")}</button>
       </div>
     </Modal>}
   </>;

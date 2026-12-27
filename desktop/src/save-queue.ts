@@ -6,7 +6,8 @@ import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture
   type Revisions, type SavedCopy } from "./recovery";
 
 export type SaveStatus = "saved" | "saving" | "failed" | "conflict" | "recover" | "denied";
-export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string };
+export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string;
+  originalReadOnly?: boolean; draftReadOnly?: boolean };
 const cardKey = (card: string, kind: string) => kind + ":" + card;
 
 export function errorCode(error: unknown) {
@@ -40,7 +41,7 @@ export class SaveQueue {
   private block = "";
   private outstanding = 0;
   private copies: SavedCopy[] = [];
-  private conflict: { version: string; state: string } | undefined;
+  private conflict: { version: string; state: string; readOnly: boolean; fromCopy?: boolean } | undefined;
   private unrecovered = false;
 
   constructor(activation: string, public scene: Research,
@@ -293,8 +294,10 @@ export class SaveQueue {
                   continue;
                 }
               } else {
-                this.conflict = await this.saved(draft);
-                await this.reportFailure({ status: "conflict", error: code, ...this.comparison(this.conflict.state, draft) });
+                const current = await this.saved(draft);
+                const comparison = this.comparison(current.state, draft);
+                this.conflict = { ...current, readOnly: comparison.originalReadOnly || comparison.draftReadOnly };
+                await this.reportFailure({ status: "conflict", error: code, ...comparison });
                 return;
               }
             } catch { /* 失联时保留请求，待重新连接后查看 */ }
@@ -314,13 +317,14 @@ export class SaveQueue {
   }
 
   private comparison(saved: string, draft: Draft, copy = false) {
-    if (draft.kind === "title") return { original: saved, draft: draft.state };
+    if (draft.kind === "title") return { original: saved, draft: draft.state, draftReadOnly: false, originalReadOnly: false };
     const describe = (state: string) => {
       const doc = new Y.Doc();
       try {
         Y.applyUpdate(doc, decodeBytes(state));
         const blocks = projectBody(doc);
-        return { text: editableTables(doc) ? bodyDetails(doc, blocks) : JSON.stringify(blocks, null, 2), blocks };
+        const readOnly = !editableTables(doc);
+        return { text: readOnly ? JSON.stringify(blocks, null, 2) : bodyDetails(doc, blocks), blocks, readOnly };
       } catch (error) {
         if (!copy) throw error;
         return undefined;
@@ -337,7 +341,8 @@ export class SaveQueue {
         original.text += "\n" + theirs;
       }
     }
-    return { ...(local && { draft: local.text }), ...(original ? { original: original.text } : !saved ? { original: "" } : {}) };
+    return { draftReadOnly: !!local?.readOnly, originalReadOnly: !!original?.readOnly,
+      ...(local && { draft: local.text }), ...(original ? { original: original.text } : !saved ? { original: "" } : {}) };
   }
   private async saved(draft: Draft) {
     if (draft.kind === "body") {
@@ -352,6 +357,10 @@ export class SaveQueue {
 
   body(id: string): Promise<BodyView> {
     return window.forkwise.readResearch({ ...this.scope, type: "body", id });
+  }
+  async bodyReadOnly(id: string) {
+    const body = await this.body(id);
+    return editorPage(decodeBytes(body.state), body.blocks).readOnly;
   }
   read() { return window.forkwise.readResearch({ ...this.scope, type: "project" }); }
   async refresh(request?: Command, settled?: Draft, version?: string, revision?: number, revisions?: Revisions) {
@@ -650,10 +659,18 @@ export class SaveQueue {
   async compareCopy(index: number, mine: boolean) {
     const copy = this.copies[index];
     if (!copy || (!mine && !(copy.hasSaved ?? !!copy.saved)) || !await this.drain()) return;
-    const draft: Draft = { ...copy.draft, state: mine ? copy.draft.state : copy.saved,
-      generation: ++this.generation, group: crypto.randomUUID(), uploads: [] };
+    const draft: Draft = { ...copy.draft, state: mine ? copy.draft.state : copy.saved, uploads: [] };
+    return this.compareRecovery(draft, mine ? copy.draft.uploads : []);
+  }
+
+  private async compareRecovery(draft: Draft, uploads: Upload[] = []) {
     const current = await this.saved(draft);
-    if (mine) for (const upload of copy.draft.uploads) {
+    const comparison = this.comparison(current.state, draft);
+    // 副本中的已保存版不代表当前正文。只读的一侧仍可查看，不登记新草稿或暂停保存队列。
+    if (comparison.originalReadOnly || comparison.draftReadOnly) return "readOnly";
+    draft.generation = ++this.generation;
+    draft.group = crypto.randomUUID();
+    for (const upload of uploads) {
       try { await window.forkwise.readResearch({ ...this.scope, type: "asset", id: upload.id }); }
       catch (error) {
         if (errorCode(error) !== "MEDIA_MISSING") throw error;
@@ -661,17 +678,18 @@ export class SaveQueue {
       }
     }
     // 查看旧版不会写入。选择保留草稿时 resolve 还会核对用户刚看到的对应版本。
-    this.conflict = current;
+    this.conflict = { ...current, readOnly: false, fromCopy: true };
     this.stopped = { draft, error: "CONFLICT" };
-    this.report({ status: "conflict", error: "CONFLICT", ...this.comparison(current.state, draft) });
+    this.report({ status: "conflict", error: "CONFLICT", ...comparison });
   }
 
   async resolve(keepMine: boolean) {
     const pending = this.stopped?.command;
     const original = this.stopped?.draft ?? pending?.draft;
     const seen = this.conflict;
-    if (!original || !seen || this.stopped?.error !== "CONFLICT") return;
+    if (!original || !seen || this.stopped?.error !== "CONFLICT" || keepMine && seen.readOnly) return;
     const draft = this.drafts.get(cardKey(original.card, original.kind)) ?? original;
+    let blocked = false;
     this.boundary();
     await this.enqueue(async () => {
       this.conflict = undefined;
@@ -680,6 +698,11 @@ export class SaveQueue {
         const card = this.scene.cards.find(c => c.id === draft.card);
         if (!card) throw new Error("DELETED");
         const version = draft.kind === "title" ? card.versionId : card.body.versionId;
+        // 旧副本已持久保存。确认前正文换版时重新核对，变只读则无须再留一份或阻塞队列。
+        if (version !== seen.version && seen.fromCopy && draft.kind === "body") {
+          blocked = await this.compareRecovery(draft) === "readOnly";
+          return;
+        }
         if (version !== seen.version) throw new Error("CONFLICT");
         await this.keepCopy(draft, seen.state, pending, !keepMine);
       } catch (error) {
@@ -695,5 +718,6 @@ export class SaveQueue {
       }
       await this.resumeDrafts();
     }, { recovering: true });
+    if (blocked) return "readOnly";
   }
 }

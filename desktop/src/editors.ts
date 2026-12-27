@@ -672,7 +672,7 @@ export class Editors {
     this.docs.next(inventory(this.scene));
   }
   private get pageId() { return this.page?.id ?? this.originalId; }
-  canImport(card: string) { return this.page?.id === "body:" + card && !this.page.readonly; }
+  isReadOnlyOriginal(card: string) { return this.originalId === "body:" + card; }
   async reloadBody(card: string, removed: Upload[]) {
     for (const upload of removed) this.uploads.delete(upload.id);
     const id = "body:" + card;

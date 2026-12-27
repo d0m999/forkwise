@@ -1001,6 +1001,97 @@ for (const strip of [false, true]) test((strip ? "删除旧扩展" : "保留旧�
   assert.equal(copy.draft.state, draft.state);
   assert.match(queue.copy(0).draft, /旧稿另写的一段/);
   assert.match(queue.copy(0).original, /#fedcba/);
+  for (const mine of [true, false]) {
+    await queue.compareCopy(0, mine);
+    await queue.resolve(true);
+    assert.equal(queue.copyCount, 1);
+    assert.equal(queue.paused, false);
+    assert.ok(await queue.drain());
+    assert.deepEqual([...journal.values()], [copy]);
+    assert.equal(writes.length, 0);
+  }
+  assert.equal(queue.copy(0).draftReadOnly, !strip);
+  assert.equal(queue.copy(0).originalReadOnly, true);
+});
+
+test("副本恢复按当前正文和所选版本判断只读，可写的另一侧仍可对比", async t => {
+  const { queue, scene, writes, journal, states } = fixture(t);
+  const { doc, table, state } = tablePage(t, true);
+  const editable = state();
+  table.get("prop:cells").get("r:c").set("backgroundColor", "#fedcba");
+  const locked = state();
+  const stored = { version: "v2", state: editable };
+  scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: "v2" };
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async q => q.type === "body" ? stored : read(q);
+  const draft = { card: "a", kind: "body", state: locked, expected: "v1", group: "g", generation: 1, uploads: [] };
+  queue.initialize({ drafts: [], pending: [], copies: [{ draft, saved: editable, time: 1 }], images: [] });
+  assert.equal(await queue.bodyReadOnly("a"), false);
+  assert.equal(await queue.compareCopy(0, true), "readOnly");
+  assert.equal(queue.paused, false);
+  stored.state = locked;
+  assert.equal(await queue.bodyReadOnly("a"), true);
+  assert.equal(await queue.compareCopy(0, false), "readOnly");
+  assert.equal(queue.paused, false);
+  assert.equal(queue.copyCount, 1);
+  assert.equal(journal.size, 0);
+  assert.equal(writes.length, 0);
+  table.get("prop:cells").get("r:c").delete("backgroundColor");
+  doc.getMap("blocks").get(projectBody(doc)[0].id).get("prop:text").insert(0, "另一个版本");
+  stored.state = state();
+  await queue.compareCopy(0, false);
+  assert.equal(states.at(-1).status, "conflict");
+  assert.match(states.at(-1).original, /另一个版本/);
+  assert.ok(!states.at(-1).originalReadOnly && !states.at(-1).draftReadOnly);
+  // 换成另一份可写正文，仍须核对新内容，不能沿用上一版的选择。
+  doc.getMap("blocks").get(projectBody(doc)[0].id).get("prop:text").insert(0, "可写新版");
+  stored.state = state();
+  stored.version = "v3";
+  scene.cards[0].body = { id: "body:a", versionId: "v3" };
+  await queue.resolve(true);
+  assert.equal(states.at(-1).status, "conflict");
+  assert.match(states.at(-1).original, /可写新版/);
+  // 对比时仍可写，确认前原件变成只读。旧副本已保护，无须再生成副本或暂停队列。
+  stored.state = locked;
+  stored.version = "v4";
+  scene.cards[0].body = { id: "body:a", versionId: "v4" };
+  assert.equal(await queue.resolve(true), "readOnly");
+  assert.equal(queue.paused, false);
+  assert.equal(queue.copyCount, 1);
+  assert.equal(journal.size, 0);
+  assert.equal(writes.length, 0);
+});
+
+test("旧草稿遇到只读新版可对比，不能覆盖，保留已保存版后仅存一份副本并继续", async t => {
+  const { queue, scene, writes, journal, states } = fixture(t);
+  const { doc, table, state } = tablePage(t, true);
+  const draft = { card: "a", kind: "body", state: state(), expected: "v1", group: "g", generation: 1, uploads: [] };
+  table.get("prop:cells").get("r:c").set("backgroundColor", "#fedcba");
+  const stored = { version: "v2", state: state(), blocks: projectBody(doc) };
+  scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: "v2" };
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async q => q.type === "body" ? stored : read(q);
+  queue.initialize({ drafts: [draft], pending: [], copies: [], images: [] });
+  journal.set("draft:body:a", draft);
+  await queue.retry();
+  const conflict = states.at(-1);
+  assert.equal(conflict.status, "conflict");
+  assert.match(conflict.draft, /甲/);
+  assert.match(conflict.original, /#fedcba/);
+  await queue.resolve(true);
+  assert.equal(queue.copyCount, 0);
+  assert.equal(conflict.originalReadOnly, true);
+  assert.equal(conflict.draftReadOnly, false);
+  assert.deepEqual([...journal.values()], [draft]);
+  await queue.resolve(false);
+  assert.ok(await queue.drain());
+  assert.equal(queue.recovering("a", "body"), false);
+  assert.equal(queue.copyCount, 1);
+  assert.equal(journal.size, 1);
+  assert.equal(writes.length, 0);
+  const [copy] = journal.values();
+  assert.equal(copy.saved, stored.state);
+  assert.equal(copy.draft.state, draft.state);
 });
 
 test("冲突副本逐格列出位置、格式、行列底色和列宽，区分列表类型和勾选", t => {
