@@ -230,6 +230,30 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .welcome { top: 42%; width: max-content; max-width: 90vw; pointer-events: none; }
 .welcome h1 { font-size: 22px; margin: 0 0 14px; letter-spacing: .01em; }
 .welcome button { pointer-events: auto; padding-inline: 20px; }
+/* 反馈可能占满画布中部。空态和放置提示共用顶栏下方、第二行导航右侧的画布空间。 */
+main:has(> .welcome, > .placement):has(> .feedback) {
+  & .canvas { anchor-name: --welcome-canvas; }
+  @media (max-width: 885px) {
+    & .topbar nav { anchor-name: --welcome-nav; }
+  }
+  & > :is(.welcome, .placement) {
+    left: calc(anchor(--welcome-canvas center, 50%) + anchor(--welcome-nav right, 0px) / 2);
+    top: 68px;
+    @media (max-height: 313px) { top: 61px; }
+    @media (max-width: 560px) { top: 57px; }
+  }
+  & > .placement {
+    width: max-content;
+    @media (max-width: 560px) { max-width: calc(100vw - anchor-size(--welcome-nav width) - 24px); }
+  }
+  & > .welcome {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    & h1 { margin: 0; font-size: 14px; line-height: 16px; }
+    @media (max-width: 560px) { flex-direction: column; gap: 2px; }
+  }
+}
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
 .actions-bar { position: fixed; left: 16px; bottom: 18px; }
 .card-tools, .title-anchor { position: fixed; z-index: 8; }
@@ -333,7 +357,7 @@ main:has(.canvas:not([hidden]) ~ :not([hidden])):has(.actions-bar) { --feedback-
 }
 .feedback button { color: var(--focus); }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
-:where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback {
+:where(main:has(.canvas:not([hidden])[data-empty=false], > .welcome)) .feedback {
   overflow-wrap: anywhere;
   overflow-y: auto;
   max-height: calc(100vh - var(--feedback-bottom, 90px) - 126px);
