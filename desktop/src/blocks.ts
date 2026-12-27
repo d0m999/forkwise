@@ -59,7 +59,6 @@ export function plain(value: unknown): unknown {
 // 旧投影的字段、次序和空值处理参与不可变历史哈希。只在显示时转换，不追改旧版本。
 function nestedTable(block: NativeBlock) {
   if (!["rows", "columns", "cells"].some(group => block.has("prop:" + group))) return;
-  requireNative(![...block.keys()].some(key => /^prop:(rows|columns|cells)\./.test(key)));
   const cells = block.get("prop:cells");
   requireNative(cells instanceof Y.Map);
   const ordered = (what: string) => {
@@ -71,8 +70,57 @@ function nestedTable(block: NativeBlock) {
   return { rows: ordered("rows"), columns: ordered("columns"), cells };
 }
 
+// 旧表可能缺轴。显示或对比时先找回仍有内容的格子，只给完全空的轴补一个位置。
+function visibleNestedTable(block: NativeBlock) {
+  const table = nestedTable(block);
+  if (!table) return;
+  const { rows, columns, cells } = table;
+  for (const key of cells.keys()) {
+    const [row, column] = key.split(":");
+    if (!rows.includes(row!)) rows.push(row!);
+    if (!columns.includes(column!)) columns.push(column!);
+  }
+  if (!rows.length) rows.push("empty");
+  if (!columns.length) columns.push("empty");
+  return table;
+}
+
+// 旧版按三个嵌套 Map 投影，额外属性仍是原件的一部分。历史读取与撤重做沿用该投影。
+// 新编辑只能接收能无损交给当前 Page 的表格，提交时基版和结果都须满足。
+export function editableTables(doc: Y.Doc) {
+  for (const block of doc.getMap<NativeBlock>("blocks").values()) {
+    if (block.get("sys:flavour") !== "affine:table" || !block.has("prop:cells")) continue;
+    for (const [key, value] of block) {
+      if (!key.startsWith("prop:") || ["prop:rows", "prop:columns", "prop:cells"].includes(key)) continue;
+      if (/^prop:(rows|columns|cells)\./.test(key) || value instanceof Y.Map) return false;
+    }
+    for (const [group, identity] of [["rows", "rowId"], ["columns", "columnId"]]) {
+      const entries = block.get("prop:" + group);
+      if (!(entries instanceof Y.Map)) return false;
+      for (const [id, item] of entries) {
+        if (!id || /[.:]/.test(id) || !(item instanceof Y.Map)) return false;
+        for (const [key, value] of item) {
+          if (key === identity && value === id || key === "order" && typeof value === "string") continue;
+          if (key === "backgroundColor" && typeof value === "string") continue;
+          if (group === "columns" && key === "width" && Number.isFinite(value)) continue;
+          return false;
+        }
+      }
+    }
+    const cells = block.get("prop:cells");
+    if (!(cells instanceof Y.Map)) return false;
+    for (const [key, item] of cells) {
+      if (!/^[^.:]+:[^.:]+$/.test(key) || !(item instanceof Y.Map)) return false;
+      for (const [field, value] of item) {
+        if (field !== "text" || !(value instanceof Y.Text || typeof value === "string")) return false;
+      }
+    }
+  }
+  return true;
+}
+
 // TableBlockSchema.isFlatData 将每个叶子存成 prop:rows.<id>.order 等独立键。
-function flatTableRows(block: NativeBlock) {
+function flatTable(block: NativeBlock) {
   const rows = new Map<string, string>(), columns = new Map<string, string>();
   const cells = new Map<string, Y.Text>();
   for (const [key, value] of block) {
@@ -101,32 +149,24 @@ function flatTableRows(block: NativeBlock) {
     requireNative(row && column && extra === undefined && rows.has(row) && columns.has(column));
   }
   const ordered = (axis: Map<string, string>) => [...axis].sort(([, a], [, b]) => a === b ? 0 : a > b ? 1 : -1);
-  const cols = ordered(columns);
-  return ordered(rows).map(([row]) => cols.map(([col]) => ({ text: cells.get(row + ":" + col)?.toString() ?? "" })));
+  return { rows: ordered(rows).map(([id]) => id), columns: ordered(columns).map(([id]) => id), cells };
 }
 
 export function editorPage(bytes: Uint8Array, blocks?: Block[]) {
   if (blocks && !blocks.some(b => b.type === "table" && Object.hasOwn((b.native as { props: object }).props, "rows"))) {
-    return { bytes, blocks };
+    return { bytes, blocks, readOnly: false as const };
   }
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, bytes);
+    if (!editableTables(doc)) return { bytes, blocks: blocks ?? projectBody(doc), readOnly: true as const };
     let changed = false;
     for (const block of tree(doc).blocks.values()) {
       if (block.get("sys:flavour") !== "affine:table") continue;
-      const table = nestedTable(block);
+      const table = visibleNestedTable(block);
       if (!table) continue;
       const { rows, columns, cells } = table;
-      // 旧表可能缺轴。先找回仍有内容的格子，只给完全空的轴补一个可编辑位置。
-      for (const key of cells.keys()) {
-        const [row, column, extra] = key.split(":");
-        requireNative(row && column && extra === undefined);
-        if (!rows.includes(row)) rows.push(row);
-        if (!columns.includes(column)) columns.push(column);
-      }
       for (const [group, axis, identity] of [["rows", rows, "rowId"], ["columns", columns, "columnId"]] as const) {
-        if (!axis.length) axis.push("empty");
         const entries = block.get("prop:" + group) as Y.Map<NativeBlock>;
         // 旧键允许缺失、重复，且 localeCompare 与上游顺序不同。按旧显示顺序确定性重排。
         const keys = generateNKeysBetween(null, null, axis.length);
@@ -148,7 +188,7 @@ export function editorPage(bytes: Uint8Array, blocks?: Block[]) {
       block.delete("prop:cells");
       changed = true;
     }
-    return { bytes: changed ? Y.encodeStateAsUpdate(doc) : bytes, blocks: projectBody(doc) };
+    return { bytes: changed ? Y.encodeStateAsUpdate(doc) : bytes, blocks: projectBody(doc), readOnly: false as const };
   } finally { doc.destroy(); }
 }
 
@@ -187,8 +227,11 @@ export function projectBody(doc: Y.Doc) {
         mapped.caption = props.caption;
       }
       if (flavour === "affine:table") {
-        mapped.rows = nested ? nested.rows.map(row => nested.columns.map(col =>
-          ({ text: nested.cells.get(row + ":" + col)?.get("text")?.toString() ?? "" }))) : flatTableRows(block);
+        const table = nested ?? flatTable(block);
+        mapped.rows = table.rows.map(row => table.columns.map(col => {
+          const cell = table.cells.get(row + ":" + col);
+          return { text: (nested ? cell?.get("text") : cell)?.toString() ?? "" };
+        }));
       }
       result.push(mapped);
       walk(block, id);
@@ -197,6 +240,66 @@ export function projectBody(doc: Y.Doc) {
   walk(note);
   requireNative(result.length && visited.size === blocks.size);
   return result;
+}
+
+// 版本对比保留每格位置和文字格式，不能沿用画布上的纯文字摘录。
+export function bodyDetails(doc: Y.Doc, projected: Block[]) {
+  const blocks = tree(doc).blocks;
+  const richText = (text: unknown) => {
+    if (!(text instanceof Y.Text)) return text?.toString() ?? "";
+    return text.toDelta().map((run: { insert: string; attributes?: Record<string, unknown> }) => {
+      const flags = Object.entries(run.attributes ?? {}).map(([key, value]) => value === true ? key
+        : key + "=" + (typeof value === "object" ? JSON.stringify(value) : value));
+      return flags.length ? "〔" + flags.join(", ") + "〕" + run.insert + "〔/〕" : run.insert;
+    }).join("");
+  };
+  const describe = (block: Block) => {
+    const native = blocks.get(block.id)!;
+    if (block.type === "image") {
+      const size = ["width", "height"].filter(key => native.has("prop:" + key))
+        .map(key => key + "=" + native.get("prop:" + key));
+      return "🖼 " + block.assetId + (block.caption ? " · " + block.caption : "") + (size.length ? " 〔" + size.join(", ") + "〕" : "");
+    }
+    if (block.type === "table") {
+      const nested = visibleNestedTable(native);
+      const { rows, columns, cells } = nested ?? flatTable(native);
+      const style = (group: string, id: string, field: string) => nested
+        ? (native.get("prop:" + group) as Y.Map<NativeBlock>).get(id)?.get(field)
+        : native.get("prop:" + group + "." + id + "." + field);
+      return "[table]\n" + rows.map((row, r) => columns.map((col, c) => {
+        const cell = cells.get(row + ":" + col);
+        const details = ["R" + (r + 1) + "C" + (c + 1)];
+        const rowColor = style("rows", row, "backgroundColor");
+        const colColor = style("columns", col, "backgroundColor");
+        const width = style("columns", col, "width");
+        if (rowColor !== undefined) details.push("row.backgroundColor=" + rowColor);
+        if (colColor !== undefined) details.push("column.backgroundColor=" + colColor);
+        if (width !== undefined) details.push("width=" + width);
+        return "〔" + details.join(", ") + "〕" + richText(nested ? cell?.get("text") : cell);
+      }).join("\n")).join("\n");
+    }
+    const text = native.get("prop:text");
+    if (!(text instanceof Y.Text)) return block.type;
+    let label = block.type;
+    if (block.type === "listItem") {
+      label = String(native.get("prop:type"));
+      if (label === "todo") label += ", checked=" + native.get("prop:checked");
+    } else if (block.type === "code") {
+      for (const field of ["language", "wrap", "caption"]) {
+        if (native.has("prop:" + field)) label += ", " + field + "=" + native.get("prop:" + field);
+      }
+    }
+    return (label === "text" ? "" : "[" + label + "] ") + richText(text);
+  };
+  // projectBody 按父块在先的顺序遍历。缩进也属于内容，不能把嵌套列表看成平级列表。
+  const levels = new Map<string, number>();
+  return projected.map(block => {
+    const level = typeof block.parentId === "string" ? levels.get(block.parentId)! + 1 : 0;
+    levels.set(block.id, level);
+    const indent = "  ".repeat(level);
+    const text = describe(block);
+    return indent ? indent + text.replaceAll("\n", "\n" + indent) : text;
+  }).join("\n");
 }
 
 // S04 卡面只展示轻量文字摘录。完整正文和媒体仍按正文身份读取。

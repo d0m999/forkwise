@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import type { Card } from "../../backend/src/mapping/contracts";
-import { children, elements, plain, projectBody, projectDrawing, projectDrawings, requireNative, tree, type NativeBlock } from "./blocks";
+import { children, editableTables, elements, plain, projectBody, projectDrawing, projectDrawings, requireNative, tree, type NativeBlock } from "./blocks";
 import type { Drawing } from "./commands";
 import type { NativeInput } from "./native-chain";
 
@@ -73,8 +73,10 @@ export function pageUpdate(card: Card, base: Tip | undefined, input?: { update: 
         return [root.toJSON(), surface.toJSON(), fixed];
       };
       const previous = shell();
+      requireNative(editableTables(doc));
       bytes = fromBase64(input.update);
       Y.applyUpdate(doc, bytes);
+      requireNative(editableTables(doc));
       const next = shell();
       // 已有正文若尚无样式，BlockSuite 首次挂载会严格补齐 NoteBlockSchema 默认值。
       if (!("prop:edgeless" in previous[2]!) && isDeepStrictEqual(next[2]!["prop:edgeless"], { style: noteStyle })) {

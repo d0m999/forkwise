@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { followerVersions, type Command, type Directory, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState } from "./save-queue";
@@ -9,7 +10,7 @@ import { CardControls } from "./card-controls";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
 import { Draft } from "./draft";
-import { Editors } from "./editors";
+import { Editors, type OriginalBody } from "./editors";
 import "@toeverything/theme/style.css";
 import "./renderer.css";
 
@@ -63,6 +64,7 @@ function Workbench() {
   const [placement, setPlacement] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [writing, setWriting] = useState<string>();
+  const [original, setOriginal] = useState<OriginalBody>();
   const [openFromCard, setOpenFromCard] = useState(0);
   const [title, setTitle] = useState<{ id: string; group: string }>();
   const [primary, setPrimary] = useState<"canvas" | "page">("canvas");
@@ -108,6 +110,7 @@ function Workbench() {
     setSelected(null);
     setTitle(undefined);
     setWriting(undefined);
+    setOriginal(undefined);
     setPlacement(false);
     setPrimary("canvas");
     setTogether(false);
@@ -223,6 +226,7 @@ function Workbench() {
       if (writing) void editor.show(writing).catch(error => { if (editor === host.current) fault(errorCode(error)); });
     };
     return new Editors(canvas.current!, paper.current!, {
+      original: setOriginal,
       select(id) {
         setSelected(id);
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id);
@@ -611,7 +615,6 @@ function Workbench() {
     const task = (async () => {
       await prior;
       if (host.current !== editor || queue.current !== q) return;
-      await q.journal.put("image:" + entry.ticket, entry);
       if (retry) {
         if (!q.scene.cards.some(c => c.id === entry.card)) throw new Error("DELETED");
         setWriting(entry.card);
@@ -619,6 +622,11 @@ function Workbench() {
         setChatActive(false);
         await editor.show(entry.card);
       }
+      if (!editor.canImport(entry.card)) {
+        if (retry) throw new Error("MEDIA_CANCELLED");
+        return;
+      }
+      await q.journal.put("image:" + entry.ticket, entry);
       await editor.image(entry);
       await q.journal.remove("image:" + entry.ticket);
       if (queue.current !== q) return;
@@ -637,7 +645,7 @@ function Workbench() {
     pendingImage.current = task;
   };
   const upload = (file?: File) => {
-    if (!file || !written) return;
+    if (!file || !written || !host.current?.canImport(written.id)) return;
     importImage({ file, card: written.id, id: crypto.randomUUID(), block: crypto.randomUUID(), ticket: crypto.randomUUID() });
   };
   const removeImage = async (entry: ImageImport) => {
@@ -686,7 +694,8 @@ function Workbench() {
   const unreadable = t("当前版本无法读取这份内容，已保留原始副本。", "This version cannot read the content. The original copy is retained.");
   const indicator = loadingImage ? "saving" : media ? "failed" : saving.status;
   const titleLocked = !!current && !!queue.current?.recovering(current.id, "title");
-  const bodyLocked = !!written && !!queue.current?.recovering(written.id, "body");
+  const readOnly = written && original?.id === written.id ? original : undefined;
+  const bodyLocked = !!readOnly || !!written && !!queue.current?.recovering(written.id, "body");
   const isEditing = !!current && !titleLocked && title?.id === current.id;
   let waiting: string | undefined;
   if (denied) waiting = lost;
@@ -732,7 +741,8 @@ function Workbench() {
         onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
         <header>
           <h1>{written ? <>
-            <span>{bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
+            <span>{readOnly ? t("只读原件", "Read-only original") :
+              bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
             {written.title || name}
           </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
           <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
@@ -751,7 +761,16 @@ function Workbench() {
           <button disabled={scene?.history.undo.at(-1)?.id !== deleted.action}
             onClick={() => void travel("undo", deleted.action)}>{t("撤销删除", "Undo deletion")}</button>
         </div>}
-        <div className="affine-page-viewport" ref={paper} hidden={!written} tabIndex={-1}/>
+        {readOnly && <article className="original-body" tabIndex={0}>
+          <p>{t("这份正文含有当前编辑器无法完整保留的旧版表格内容，已保留原件，暂时只读。",
+            "This page is read-only because the editor cannot preserve every detail of its older table. The original is intact.")}</p>
+          <pre>{readOnly.blocks.map(block => block.type === "image" ? "🖼 " + block.assetId + " " + blockPlainText(block)
+            : blockPlainText(block)).join("\n")}</pre>
+          <details><summary>{t("查看完整原件", "View full original")}</summary>
+            <pre>{JSON.stringify(readOnly.blocks, null, 2)}</pre>
+          </details>
+        </article>}
+        <div className="affine-page-viewport" ref={paper} hidden={!written || !!readOnly} tabIndex={-1}/>
       </section>
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} onPointerDownCapture={() => setChatActive(true)}>
         <Draft key={scene?.project.id ?? "welcome"} english={prefs.language === "en"} />
@@ -810,7 +829,7 @@ function Workbench() {
         </>}
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
-          <button disabled={loadingImage || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
+          <button disabled={loadingImage || readOnly?.id === media.card || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
         {feedback && (denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")

@@ -278,7 +278,10 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .paper > header input[hidden] { display: none; }
 .paper h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 18px; }
 .paper h1 span { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
-.paper .affine-page-viewport { max-width: 720px; margin: 12px auto 0; height: calc(100% - 68px); overflow-y: auto; }
+.paper .affine-page-viewport, .paper .original-body { max-width: 720px; margin: 12px auto 0; height: calc(100% - 68px); overflow-y: auto; }
+.original-body { padding: 0 12px; user-select: text; }
+.original-body p { color: var(--muted); }
+.original-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .deletion { margin: 48px auto; text-align: center; }
 .codex:not([hidden]) { display: flex; flex-direction: column; padding: 78px 18px 36px; }
 .panes > :not([hidden]) ~ .codex { flex: 0 0 320px; }

@@ -930,6 +930,177 @@ for (const nested of [true, false]) {
   });
 }
 
+test("已准入的旧表扩展可原样读取和恢复，新编辑不能新增扩展或删掉旧字段", t => {
+  for (const kind of ["mixed", "comments", "cell", "rowId", "columnId", "plainRow"]) {
+    const { card, base, doc, table, state } = tablePage(t, true);
+    const rows = table.get("prop:rows"), columns = table.get("prop:columns"), cells = table.get("prop:cells");
+    if (kind === "mixed") table.set("prop:rows.r.order", "a9");
+    if (kind === "comments") table.set("prop:comments", new Y.Map([["comment-id", true]]));
+    if (kind === "cell") cells.get("r:c").set("backgroundColor", "#bbffff");
+    if (kind === "rowId") rows.get("r").set("rowId", "z");
+    if (kind === "columnId") columns.get("c").set("columnId", "z");
+    if (kind === "plainRow") {
+      rows.clear();
+      rows.set("r", { rowId: "r", order: "a0" });
+    }
+    const original = projectBody(doc);
+    const props = original.at(-1).native.props;
+    assert.equal(original.at(-1).rows[0][0].text, "甲");
+    if (kind === "mixed") assert.equal(props["rows.r.order"], "a9");
+    if (kind === "comments") assert.deepEqual(props.comments, { "comment-id": true });
+    if (kind === "cell") assert.equal(props.cells["r:c"].backgroundColor, "#bbffff");
+    if (kind === "rowId") assert.equal(props.rows.r.rowId, "z");
+    if (kind === "columnId") assert.equal(props.columns.c.columnId, "z");
+    if (kind === "plainRow") assert.deepEqual(props.rows.r, { rowId: "r", order: "a0" });
+    const bytes = Buffer.from(state(), "base64");
+    const view = editorPage(bytes, original);
+    assert.equal(view.readOnly, true);
+    assert.equal(view.bytes, bytes);
+    assert.deepEqual(view.blocks, original);
+    const restored = pageUpdate(card, base, { state: bytes });
+    assert.equal(JSON.stringify(restored.blocks), JSON.stringify(original));
+    assert.throws(() => pageUpdate(card, base, {
+      update: Buffer.from(Y.diffUpdate(bytes, Y.encodeStateVectorFromUpdate(base.state))).toString("base64"), blocks: original,
+    }), /NATIVE_MISMATCH/);
+    const vector = Y.encodeStateVector(doc);
+    table.delete("prop:rows.r.order");
+    table.delete("prop:comments");
+    cells.get("r:c").delete("backgroundColor");
+    if (kind === "plainRow") rows.set("r", new Y.Map([["order", "a0"]]));
+    else rows.get("r").delete("rowId");
+    columns.get("c").delete("columnId");
+    doc.getMap("blocks").get(original[0].id).get("prop:text").insert(0, "只改其他段落");
+    const stripped = { blocks: projectBody(doc), update: Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") };
+    assert.throws(() => pageUpdate(card, { state: bytes }, stripped), /NATIVE_MISMATCH/);
+  }
+});
+
+for (const strip of [false, true]) test((strip ? "删除旧扩展" : "保留旧扩展") + "的恢复草稿都能留副本，不发送正文命令", async t => {
+  const { queue, scene, journal, writes, states } = fixture(t);
+  const { doc, table, state } = tablePage(t, true);
+  const cell = table.get("prop:cells").get("r:c");
+  cell.set("backgroundColor", "#fedcba");
+  const stored = { version: "v1", state: state(), blocks: projectBody(doc) };
+  if (strip) cell.delete("backgroundColor");
+  doc.getMap("blocks").get(stored.blocks[0].id).get("prop:text").insert(0, "旧稿另写的一段");
+  const draft = { card: "a", kind: "body", state: state(), expected: "v1", group: "g", generation: 1, uploads: [] };
+  scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: "v1" };
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async q => q.type === "body" ? stored : read(q);
+  queue.initialize({ drafts: [draft], pending: [], copies: [], images: [] });
+  journal.set("draft:body:a", draft);
+  await queue.retry();
+  assert.equal(states.at(-1).error, "NATIVE_MISMATCH");
+  assert.equal(queue.canKeepDraft, true);
+  assert.equal(await queue.cancelCommand(), "a");
+  assert.ok(await queue.drain());
+  assert.equal(writes.length, 0);
+  assert.equal(journal.size, 1);
+  const [copy] = journal.values();
+  assert.equal(copy.saved, stored.state);
+  assert.equal(copy.draft.state, draft.state);
+  assert.match(queue.copy(0).draft, /旧稿另写的一段/);
+  assert.match(queue.copy(0).original, /#fedcba/);
+});
+
+test("冲突副本逐格列出位置、格式、行列底色和列宽，区分列表类型和勾选", t => {
+  const { queue } = fixture(t);
+  const compare = (local, saved) => {
+    queue.initialize({ drafts: [], pending: [], images: [], copies: [
+      { draft: { card: "a", kind: "body", state: local }, time: 1, saved },
+    ] });
+    const copy = queue.copy(0);
+    assert.notEqual(copy.draft, copy.original);
+    return copy;
+  };
+  for (const nested of [true, false]) {
+    const { table, state } = tablePage(t, nested);
+    const original = state();
+    const text = nested ? table.get("prop:cells").get("r:c").get("text") : table.get("prop:cells.r:c.text");
+    text.format(0, 1, { bold: null, italic: true });
+    const copy = compare(state(), original);
+    assert.match(copy.draft, /R1C1.*italic.*甲/);
+    assert.match(copy.original, /R1C1.*bold.*甲/);
+    for (const [axis, id, key, value] of [["rows", "r", "backgroundColor", "#ffeedd"],
+      ["columns", "c", "backgroundColor", "#aabbcc"], ["columns", "c", "width", 234], ["rows", "r", "order", "a9"]]) {
+      const previous = state();
+      if (nested) table.get("prop:" + axis).get(id).set(key, value);
+      else table.set("prop:" + axis + "." + id + "." + key, value);
+      const changed = compare(state(), previous);
+      if (key === "order") assert.match(changed.draft, /R2C1.*甲/);
+      else assert.ok(changed.draft.includes(key + "=" + value));
+    }
+  }
+  const { doc, state } = tablePage(t, true);
+  const list = [...doc.getMap("blocks").values()].find(b => b.get("sys:flavour") === "affine:paragraph");
+  list.set("sys:flavour", "affine:list");
+  list.set("prop:type", "bulleted");
+  list.get("prop:text").insert(0, "相同文字");
+  const bullets = state();
+  list.set("prop:type", "todo");
+  list.set("prop:checked", false);
+  const todo = state();
+  assert.match(compare(todo, bullets).original, /bulleted.*相同文字/);
+  list.set("prop:checked", true);
+  const done = compare(state(), todo);
+  assert.match(done.draft, /todo.*checked=true.*相同文字/);
+  assert.match(done.original, /todo.*checked=false.*相同文字/);
+});
+
+test("恢复对比沿用旧表可见格，代码注解、语言、换行和图片宽高可独立核对", t => {
+  const { queue } = fixture(t);
+  const { table, doc, state } = tablePage(t, true);
+  const change = (apply, detail) => {
+    const saved = state();
+    apply();
+    queue.initialize({ drafts: [], pending: [], images: [], copies: [
+      { draft: { card: "a", kind: "body", state: state() }, time: 1, saved },
+    ] });
+    const copy = queue.copy(0);
+    assert.notEqual(copy.draft, copy.original);
+    assert.match(copy.draft, detail);
+  };
+  table.set("prop:rows", new Y.Map());
+  table.set("prop:cells", new Y.Map([["r:c", new Y.Map([["text", "旧值"]])]]));
+  change(() => table.get("prop:cells").get("r:c").set("text", "保留"), /R1C1.*保留/);
+  const block = [...doc.getMap("blocks").values()].find(b => b.get("sys:flavour") === "affine:paragraph");
+  block.set("sys:flavour", "affine:code");
+  block.set("prop:caption", "");
+  block.set("prop:language", "python");
+  block.set("prop:wrap", false);
+  block.get("prop:text").insert(0, "x");
+  change(() => block.set("prop:caption", "实际注解"), /实际注解/);
+  change(() => block.set("prop:language", "typescript"), /typescript/);
+  change(() => block.set("prop:wrap", true), /wrap=true/);
+  block.set("sys:flavour", "affine:image");
+  block.set("prop:sourceId", "img");
+  change(() => block.set("prop:width", 360), /width=360/);
+  change(() => block.set("prop:height", 240), /height=240/);
+  change(() => block.set("prop:meta:updatedBy", "作者乙"), /作者乙/);
+});
+
+test("同文无序列表只改父子关系时，对比显示每一级缩进", t => {
+  const { queue } = fixture(t);
+  const { doc, state } = tablePage(t);
+  const blocks = doc.getMap("blocks");
+  const items = [...blocks.values()].find(b => b.get("sys:flavour") === "affine:note").get("sys:children");
+  for (const id of ["A", "B", "C"]) {
+    blocks.set(id, new Y.Map([["sys:id", id], ["sys:flavour", "affine:list"], ["sys:children", new Y.Array()],
+      ["prop:type", "bulleted"], ["prop:text", new Y.Text("同文")]]));
+    items.push([id]);
+  }
+  const flat = state();
+  items.delete(items.length - 2, 2);
+  blocks.get("A").get("sys:children").push(["B"]);
+  blocks.get("B").get("sys:children").push(["C"]);
+  queue.initialize({ drafts: [], pending: [], images: [], copies: [
+    { draft: { card: "a", kind: "body", state: state() }, time: 1, saved: flat },
+  ] });
+  const copy = queue.copy(0);
+  assert.match(copy.original, /\[bulleted\] 同文\n\[bulleted\] 同文\n\[bulleted\] 同文/);
+  assert.match(copy.draft, /\[bulleted\] 同文\n  \[bulleted\] 同文\n    \[bulleted\] 同文/);
+});
+
 test("恢复对比保留同文异格式、表格内容和无图注图片身份", t => {
   const { queue } = fixture(t);
   function body(format, cell, image) {

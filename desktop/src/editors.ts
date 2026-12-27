@@ -25,7 +25,7 @@ import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { cardExcerpt, decodeBytes, editorPage, encodeBytes, projectBody, projectDrawings, tree } from "./blocks";
-import { followerVersions, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
+import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import type { SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
@@ -97,7 +97,9 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 customElements.define("fw-reference-card", ReferenceCard);
 
 type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
+export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
+  original(value?: OriginalBody): void;
   select(id: string | null): void;
   open(id: string): void;
   title(id: string): void;
@@ -128,7 +130,7 @@ function toolHit(event: MouseEvent) {
 }
 function externalControl(target: EventTarget | null) {
   return target instanceof Element && !target.closest("editor-host") &&
-    target.closest("button,input,textarea,select,[contenteditable=true],.affine-page-viewport");
+    target.closest("button,input,textarea,select,[contenteditable=true],.affine-page-viewport,.original-body");
 }
 
 export class Editors {
@@ -147,6 +149,7 @@ export class Editors {
   private readonly recent: string[] = [];
   private scene: Research | undefined;
   private page: Store | undefined;
+  private originalId: string | undefined;
   private reading = 0;
   private boardTimer = 0;
   private previewTimer = 0;
@@ -668,10 +671,12 @@ export class Editors {
     this.docs.next(inventory(this.scene, id));
     this.docs.next(inventory(this.scene));
   }
+  private get pageId() { return this.page?.id ?? this.originalId; }
+  canImport(card: string) { return this.page?.id === "body:" + card && !this.page.readonly; }
   async reloadBody(card: string, removed: Upload[]) {
     for (const upload of removed) this.uploads.delete(upload.id);
     const id = "body:" + card;
-    const active = this.page?.id === id;
+    const active = this.pageId === id;
     if (active) this.closePage();
     this.release(id);
     if (active) await this.show(card);
@@ -681,6 +686,11 @@ export class Editors {
     this.queue?.boundary();
     this.paper.replaceChildren();
     this.page = undefined;
+    if (this.originalId) {
+      this.versions.delete(this.originalId);
+      this.originalId = undefined;
+      this.events.original();
+    }
   }
   syncReadOnly() {
     for (const [id, store] of this.stores) store.readonly = !!this.queue?.recovering(id.slice(5), "body");
@@ -689,7 +699,7 @@ export class Editors {
     if (!this.queue || !this.scene) return;
     const card = this.scene.cards.find(c => c.id === id);
     if (!card) return;
-    if (this.page?.id === card.body.id && this.versions.get(card.body.id) === card.body.versionId) return;
+    if (this.pageId === card.body.id && this.versions.get(card.body.id) === card.body.versionId) return;
     this.closePage();
     const reading = this.reading;
     let store = this.stores.get(card.body.id);
@@ -700,12 +710,20 @@ export class Editors {
     if (!store) {
       const body = await this.queue.body(id);
       if (reading !== this.reading || this.abort.signal.aborted || this.scene.cards.find(c => c.id === id)?.body.versionId !== body.version) return;
-      const doc = this.workspace.getDoc(card.body.id)!;
-      store = doc.getStore({ id: card.body.id });
       const draft = this.queue.protectedBody(id);
       const local = draft && draft !== settled ? draft : undefined;
+      const saved = editorPage(decodeBytes(body.state), body.blocks);
+      const page = local && !saved.readOnly ? editorPage(decodeBytes(local.state)) : saved;
+      // 不能无损表达的原件只走只读视图。不要先交给上游构建可写 Store。
+      if (page.readOnly) {
+        this.originalId = card.body.id;
+        this.versions.set(card.body.id, body.version);
+        this.events.original({ id, blocks: page.blocks });
+        return;
+      }
+      const doc = this.workspace.getDoc(card.body.id)!;
+      store = doc.getStore({ id: card.body.id });
       if (local) for (const image of local.uploads) this.uploads.set(image.id, image);
-      const page = editorPage(decodeBytes(local?.state ?? body.state), local ? undefined : body.blocks);
       Y.applyUpdate(store.spaceDoc, page.bytes, remote);
       store.load();
       this.routeHistory(store);
@@ -762,7 +780,7 @@ export class Editors {
     this.scene = scene;
     for (const card of old.cards) {
       if (scene.cards.some(c => c.id === card.id)) continue;
-      if (this.page?.id === card.body.id) this.closePage();
+      if (this.pageId === card.body.id) this.closePage();
       this.release(card.body.id);
     }
     this.directory(scene, settled);
@@ -771,9 +789,9 @@ export class Editors {
       for (const upload of command.uploads) this.uploads.delete(upload.id);
     }
     for (const item of scene.cards) {
-      if (command?.type === "body.edit" && command.id === item.id) {
+      if (command?.type === "body.edit" && command.id === item.id && item.body.id !== this.originalId) {
         this.versions.set(item.body.id, item.body.versionId);
-      } else if (this.page?.id === item.body.id && this.versions.get(item.body.id) !== item.body.versionId) {
+      } else if (this.pageId === item.body.id && this.versions.get(item.body.id) !== item.body.versionId) {
         await this.show(item.id, settled);
       }
     }
@@ -781,6 +799,7 @@ export class Editors {
   }
   dispose() {
     this.abort.abort();
+    if (this.originalId) this.events.original();
     this.resumeUpdate?.();
     clearTimeout(this.boardTimer);
     clearTimeout(this.previewTimer);

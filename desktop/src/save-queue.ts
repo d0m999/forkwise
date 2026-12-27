@@ -1,7 +1,6 @@
 import * as Y from "yjs";
-import { blockPlainText } from "../../backend/src/mapping/body-text";
 import { MAX_COMMAND } from "./bridge";
-import { children, decodeBytes, editorPage, encodeBytes, projectBody, tree } from "./blocks";
+import { bodyDetails, children, decodeBytes, editableTables, editorPage, encodeBytes, projectBody, tree } from "./blocks";
 import { followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
   type Revisions, type SavedCopy } from "./recovery";
@@ -82,13 +81,8 @@ export class SaveQueue {
   copy(index: number) {
     const value = this.copies[index];
     if (!value) return;
-    const preview = (state: string) => {
-      try { return this.excerpt(state, value.draft.kind); }
-      catch { return undefined; }
-    };
     return { card: value.draft.card, kind: value.draft.kind, time: value.time,
-      hasSaved: value.hasSaved ?? !!value.saved, draft: preview(value.draft.state),
-      original: value.saved ? preview(value.saved) : "" };
+      hasSaved: value.hasSaved ?? !!value.saved, ...this.comparison(value.saved, value.draft, true) };
   }
   recovering(card: string, kind: Draft["kind"]) {
     return this.recoverySlots.has(cardKey(card, kind));
@@ -300,8 +294,7 @@ export class SaveQueue {
                 }
               } else {
                 this.conflict = await this.saved(draft);
-                await this.reportFailure({ status: "conflict", error: code, original: this.excerpt(this.conflict.state, draft.kind),
-                  draft: this.excerpt(draft.state, draft.kind) });
+                await this.reportFailure({ status: "conflict", error: code, ...this.comparison(this.conflict.state, draft) });
                 return;
               }
             } catch { /* 失联时保留请求，待重新连接后查看 */ }
@@ -320,24 +313,31 @@ export class SaveQueue {
     return next;
   }
 
-  private excerpt(state: string, kind: Draft["kind"]) {
-    if (kind === "title") return state;
-    const doc = new Y.Doc();
-    try {
-      Y.applyUpdate(doc, decodeBytes(state));
-      const blocks = tree(doc).blocks;
-      return projectBody(doc).map(block => {
-        if (block.type === "image") return "🖼 " + block.assetId + (block.caption ? " · " + block.caption : "");
-        if (block.type === "table") return blockPlainText(block);
-        const text = blocks.get(block.id)?.get("prop:text");
-        if (!(text instanceof Y.Text)) return block.type;
-        const runs = text.toDelta().map((run: { insert: string; attributes?: Record<string, unknown> }) => {
-          const flags = Object.entries(run.attributes ?? {}).map(([key, value]) => value === true ? key : key + "=" + value);
-          return flags.length ? "〔" + flags.join(", ") + "〕" + run.insert + "〔/〕" : run.insert;
-        });
-        return (block.type === "text" ? "" : "[" + block.type + "] ") + runs.join("");
-      }).join("\n");
-    } finally { doc.destroy(); }
+  private comparison(saved: string, draft: Draft, copy = false) {
+    if (draft.kind === "title") return { original: saved, draft: draft.state };
+    const describe = (state: string) => {
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, decodeBytes(state));
+        const blocks = projectBody(doc);
+        return { text: editableTables(doc) ? bodyDetails(doc, blocks) : JSON.stringify(blocks, null, 2), blocks };
+      } catch (error) {
+        if (!copy) throw error;
+        return undefined;
+      } finally { doc.destroy(); }
+    };
+    const local = describe(draft.state);
+    const original = saved ? describe(saved) : undefined;
+    if (local && original && local.text === original.text) {
+      // 自定义属性也可能是唯一差异。只在可读说明相同时补上原始属性，避免用相同内容询问取舍。
+      const mine = JSON.stringify(local.blocks, null, 2);
+      const theirs = JSON.stringify(original.blocks, null, 2);
+      if (mine !== theirs) {
+        local.text += "\n" + mine;
+        original.text += "\n" + theirs;
+      }
+    }
+    return { ...(local && { draft: local.text }), ...(original ? { original: original.text } : !saved ? { original: "" } : {}) };
   }
   private async saved(draft: Draft) {
     if (draft.kind === "body") {
@@ -465,6 +465,7 @@ export class SaveQueue {
           try {
             Y.applyUpdate(doc, decodeBytes(draft.state));
             blocks = projectBody(doc);
+            if (!editableTables(doc)) throw new Error("NATIVE_MISMATCH");
           }
           catch { throw new Error("NATIVE_MISMATCH"); }
           if (original.version !== expected) throw new Error("CONFLICT");
@@ -473,6 +474,7 @@ export class SaveQueue {
           const bytes = decodeBytes(original.state);
           // 旧表格的显示适配只用于比较。首笔真正的编辑仍基于持久原稿的时钟生成增量。
           const base = editorPage(bytes, original.blocks);
+          if (base.readOnly) throw new Error("NATIVE_MISMATCH");
           if (base.bytes !== bytes && projected === JSON.stringify(base.blocks)) return this.clearDraft(draft);
           const vector = Y.encodeStateVectorFromUpdate(bytes);
           const update = encodeBytes(Y.encodeStateAsUpdate(doc, vector));
@@ -661,8 +663,7 @@ export class SaveQueue {
     // 查看旧版不会写入。选择保留草稿时 resolve 还会核对用户刚看到的对应版本。
     this.conflict = current;
     this.stopped = { draft, error: "CONFLICT" };
-    this.report({ status: "conflict", error: "CONFLICT", original: this.excerpt(current.state, draft.kind),
-      draft: this.excerpt(draft.state, draft.kind) });
+    this.report({ status: "conflict", error: "CONFLICT", ...this.comparison(current.state, draft) });
   }
 
   async resolve(keepMine: boolean) {
