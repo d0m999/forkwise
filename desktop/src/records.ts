@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CardDirectory } from "./card-directory";
 import type { Command } from "./commands";
-import { saveSearchState } from "../../backend/src/mapping/search-state";
+import { readSearchState, saveSearchState } from "../../backend/src/mapping/search-state";
 import { readTags } from "../../backend/src/mapping/tags";
 import type { VerifiedRows } from "./verified-rows";
 import type Database from "better-sqlite3";
@@ -43,7 +43,14 @@ export function checkDocuments(change: Change | DesktopChange, docs: Set<string>
     const before = cardIn(change.before);
     const after = cardIn(change.after);
     // 旧 W3 会在仅预览下限改变时重复写入同一位置。新提交只允许真实几何变化。
-    const canvas = change.desktop.type === "project.create" ||
+    const pose = change.desktop.poseChange;
+    if (pose && (change.before || change.after || change.tagChange || change.cardChanges || change.desktop.page ||
+        !["card.move", "history.undo", "history.redo"].includes(change.desktop.type) ||
+        pose.before.id !== pose.after.id || pose.before.createdOrder !== pose.after.createdOrder ||
+        pose.before.versionId === pose.after.versionId || isDeepStrictEqual(pose.before.pose, pose.after.pose))) {
+      throw new Error("NATIVE_MISMATCH");
+    }
+    const canvas = !!pose || change.desktop.type === "project.create" ||
       change.cardChanges?.some(pair => !isDeepStrictEqual(pair.before.item.pose, pair.after.item.pose)) || !isDeepStrictEqual(before?.item.pose, after?.item.pose) ||
       historical && !!change.desktop.canvas && !isDeepStrictEqual(before?.item.heightPolicy, after?.item.heightPolicy) ||
       change.desktop.drawings.some(pair => !isDeepStrictEqual(pair.before?.native, pair.after?.native));
@@ -130,7 +137,13 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
       if (existing) return existing;
       const revision = db.prepare<[string], number>("SELECT revision FROM mapping_projects WHERE id=?").pluck().get(projectId);
       if (!revision) throw new Error("DENIED");
+      const previous = command.type === "search.restore" ? readSearchState(db, projectId) : undefined;
       const state = saveSearchState(db, command);
+      // 恢复 B 时不能解除先前删除当前条件 A 的保护。只修正本次事务的当前态和新回执。
+      if (previous?.blockedIdentity && !previous.removed?.entries.some(entry => entry.id === previous.blockedIdentity)) {
+        state.blockedIdentity = previous.blockedIdentity;
+        db.prepare("UPDATE mapping_search_state SET value=? WHERE project_id=?").run(JSON.stringify(state), projectId);
+      }
       batch?.put("mapping_search_state", projectId, JSON.stringify(state));
       const result: Receipt = { projectId, commandId, revision, changedIds: [],
         searchState: { ...state, projectRevision: revision, tags: readTags(db, projectId) } };
@@ -172,6 +185,8 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
         (!card && (!desktop || after) && !isDeepStrictEqual(after, project))) throw new Error("写入对象不一致");
     checkDocuments(change, new Set(updates.map(u => u.doc)));
     const entries: [string, Version][] = [];
+    const pose = desktop?.desktop.poseChange;
+    if (pose) entries.push(["pose", pose.after]);
     if (card) {
       entries.push(["body", card.body], ["pose", card.item]);
       if (card.cardTags) entries.push(["cardTags", card.cardTags]);
@@ -224,6 +239,19 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
       }
 
       batch?.put("mapping_projects", id, project.name, project.versionId, revision);
+      if (pose) {
+        if (!batch) throw new Error("READMISSION_REQUIRED");
+        const first = JSON.stringify(pose.before), last = JSON.stringify(pose.after);
+        // 保持整行 W3 原格式。锁内只替换顶层 item，反向替换须逐字节还原，正文不出库。
+        const result = db.prepare(`UPDATE mapping_cards SET value=json_replace(value,'$.item',json(@last))
+          WHERE project_id=@project AND id=@id AND value ->> '$.id' = @id
+          AND value ->> '$.body.id' = @body AND value ->> '$.body.versionId' = @version
+          AND value -> '$.item' = @first
+          AND json_replace(json_replace(value,'$.item',json(@last)),'$.item',json(@first)) = value COLLATE BINARY`)
+          .run({ project: id, id: pose.id, body: pose.body.id, version: pose.body.versionId, first, last });
+        if (result.changes !== 1) throw new Error("CONFLICT");
+        batch.move(pose.id, id, first, last);
+      }
       if (oldCard && !card) {
         const deleted = db.prepare("DELETE FROM mapping_cards WHERE project_id=? AND id=? AND value=?")
           .run(id, oldCard.id, JSON.stringify(oldCard));
@@ -332,7 +360,7 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
       }
       const result = write.immediate();
       if (result === receipt) {
-        directory?.committed(project, oldCard, card, !!desktop, cardChanges);
+        directory?.committed(project, oldCard, card, !!desktop, cardChanges, pose);
         batch?.publish();
         for (const { doc, seq, digest, state } of prepared) if (doc === "canvas") heads.set(JSON.stringify([id, doc]), { seq, digest, state });
         if (candidate) {

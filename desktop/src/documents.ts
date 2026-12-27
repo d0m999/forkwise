@@ -171,7 +171,8 @@ export function restoreBoard(doc: Y.Doc, state: Uint8Array) {
   } finally { original.destroy(); }
 }
 
-export function changeRef(doc: Y.Doc, before: Card | null, after: Card | null) {
+type CanvasRef = Pick<Card, "item"> & { body: { id: string } };
+export function changeRef(doc: Y.Doc, before: CanvasRef | null, after: CanvasRef | null) {
   const { blocks, surface } = tree(doc);
   if (!before && after) {
     add(doc, surface, after.item.id, "embed-linked-doc", 1, {
@@ -188,7 +189,7 @@ export function changeRef(doc: Y.Doc, before: Card | null, after: Card | null) {
 }
 
 // 原生工具产生的候选只允许改变声明的几何或绘图，其余字段逐一核对。
-export function applyDrawing(doc: Y.Doc, update: string, move?: Card) {
+export function applyDrawing(doc: Y.Doc, update: string, move?: Pick<Card, "item">) {
   const shell = () => {
     const { blocks, surface } = tree(doc);
     const snapshot = blocks.toJSON();

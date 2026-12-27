@@ -1,3 +1,4 @@
+import type { PoseChange } from "./actions";
 import type Database from "better-sqlite3";
 import type { Card, Project } from "../../backend/src/mapping/contracts";
 import { hasPreviewText } from "../../backend/src/mapping/body-text";
@@ -64,13 +65,17 @@ export class CardDirectory {
     return current.cards;
   }
 
-  committed({ id, revision }: Project, before: Card | null, after: Card | null, desktop: boolean, changed: { after: Card }[]) {
+  committed({ id, revision }: Project, before: Card | null, after: Card | null, desktop: boolean, changed: { after: Card }[], pose?: PoseChange) {
     if (!desktop) this.legacy.add(id);
     if (revision === 1) this.projects.set(id, { revision: 0, cards: new Map() });
     const current = this.projects.get(id);
     if (!current || current.revision !== revision - 1) {
       this.projects.delete(id);
       return;
+    }
+    if (pose) {
+      const card = current.cards.get(pose.id)!;
+      current.cards.set(pose.id, { ...card, item: pose.after, versions: { ...card.versions, pose: pose.after.versionId } });
     }
     if (after) this.admit(id, after);
     else if (before) {

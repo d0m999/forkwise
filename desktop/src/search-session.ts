@@ -9,13 +9,24 @@ export type SearchEdit = { [K in Write["type"]]: Omit<Extract<Write, { type: K }
 export class SearchSession {
   private tail = Promise.resolve();
   private state?: SearchStateView;
-  private pending?: Command;
+  private pending?: { request: Command; edit: SearchEdit };
+  private failures = new Set<SearchEdit>();
   query?: SearchConditions;
   selected = "";
   index = 0;
   listTop = 0;
+  listLimit = 40;
+  readingText = "";
   scroll: { top?: number } = {};
-  retry?: SearchEdit;
+  get retry() { return this.failures.values().next().value; }
+
+  private confirmed(edit: SearchEdit) {
+    for (const failure of this.failures) {
+      // 新条件可以代替旧条件保存，不能代替历史记录、删除、清空或恢复。
+      if (failure === edit || failure.type === "search.save" && "query" in edit.payload ||
+          failure.type === edit.type && JSON.stringify(failure.payload) === JSON.stringify(edit.payload)) this.failures.delete(failure);
+    }
+  }
 
   constructor(private q: SaveQueue) {}
 
@@ -31,15 +42,17 @@ export class SearchSession {
     this.tail = this.tail.then(async () => {
       if (!this.state) return;
       if (this.pending) {
-        const previous = await window.forkwise.readResearch({ ...scope, type: "receipt", request: this.pending });
+        const pending = this.pending;
+        const previous = await window.forkwise.readResearch({ ...scope, type: "receipt", request: pending.request });
         delete this.pending;
         if (previous?.searchState) {
           this.state = previous.searchState;
-          if (this.retry === edit) { delete this.retry; update(this.state); return; }
+          this.confirmed(pending.edit);
+          if (pending.edit === edit) { update(this.state); return; }
         }
       }
       const request: Command = { ...scope, ...edit, commandId: crypto.randomUUID(), expected: this.state.versionId };
-      this.pending = request;
+      this.pending = { request, edit };
       const receipt = await window.forkwise.applyCommand(request).catch(async error => {
         const saved = await window.forkwise.readResearch({ ...scope, type: "receipt", request });
         delete this.pending;
@@ -49,11 +62,11 @@ export class SearchSession {
       delete this.pending;
       if (!receipt.searchState) throw new Error("SEARCH_CONFLICT");
       this.state = receipt.searchState;
-      delete this.retry;
+      this.confirmed(edit);
       update(this.state);
     }).catch(error => {
       if (errorCode(error) === "DENIED") this.q.report({ status: "denied", error: "DENIED" });
-      this.retry = edit;
+      this.failures.add(edit);
       update();
     });
     return this.tail;

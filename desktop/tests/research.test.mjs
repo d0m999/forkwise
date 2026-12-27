@@ -1033,3 +1033,112 @@ test("重启后直接删除卡片，不等首次预览读取就清掉片段和�
   await f.run(f.command("card.delete", { id: "one", expected: f.card().versions, followers: [] }));
   assert.deepEqual(count(), [0, 0]);
 });
+
+test("删卡后的合批旧请求仍返回另一张卡的命中或待补片段", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "继续可用"));
+  const scope = { projectId: "first", activation: f.store.activation };
+  const read = () => f.store.read({ type: "previews", ...scope, ids: ["two", "one"] }, f.actor);
+  const remove = async () => {
+    await f.run(f.command("card.create", { id: "two", x: 400, y: 0, group: "other" }));
+    const card = f.read().cards[1];
+    assert.equal(read().items.length, 2);
+    await f.run(f.command("card.delete", { id: card.id, expected: card.versions, followers: [] }));
+  };
+  await remove();
+  const batch = read();
+  assert.deepEqual(batch.items.map(i => [i.id, i.status]), [["one", "waiting"]]);
+  await f.store.cache({ type: "preview.put", ...scope, id: "one", version: f.card().body.versionId, epoch: batch.epoch,
+    preview: { truncated: false, snapshot: { type: "slice", workspaceId: "first", pageId: "body:one", content: [
+      { type: "block", id: "p", flavour: "affine:paragraph", props: { text: "继续可用" }, children: [] },
+    ] } } }, f.actor);
+  await f.history("undo");
+  assert.equal(read().items.length, 2);
+  await f.history("redo");
+  assert.deepEqual(read().items.map(i => [i.id, i.status]), [["one", "ready"]]);
+});
+
+test("历史清理保护只由对应的恢复解除，恢复 B 后退出不补回先删的 A", async t => {
+  const f = fixture(t);
+  await f.create();
+  const scope = { projectId: "first", activation: f.store.activation };
+  const state = () => f.store.read({ type: "search.state", ...scope }, f.actor);
+  const run = (type, payload) => f.run(f.command(type, { expected: state().versionId, payload }));
+  const record = text => run("search.record", { query: { text, tagIds: [] }, intent: "exit" });
+  await record("B");
+  await record("A");
+  const { current: query, history: [a, b] } = state();
+  await run("search.delete", { query, id: a.id });
+  const deleted = await run("search.delete", { query, id: b.id });
+  await run("search.restore", { undoId: deleted.commandId });
+  assert.equal(state().blockedIdentity, a.id);
+  await record("A");
+  assert.deepEqual(state().history, [b]);
+  f.reopen();
+  assert.deepEqual(state().history, [b]);
+  assert.equal(state().blockedIdentity, a.id);
+  await run("search.record", { query, intent: "open" });
+  assert.deepEqual(state().history.map(item => item.id), [a.id, b.id]);
+});
+
+test("调宽只改位置版本，撤销正文后再撤销调宽仍保留现行正文与关联", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "原文含 .item、引号与换行\n原文"));
+  await f.run(f.command("tag.create", { payload: { id: "tagA", name: "GPU", cardId: "one" },
+    expected: { cardTags: null }, revision: f.read().project.revision }));
+  const original = f.card();
+  for (const width of [150, 450]) {
+    const previous = f.card();
+    const move = f.command("card.move", { id: "one", expected: previous.item.versionId, x: 40, y: 30,
+      followers: [], size: { width, height: 200 } });
+    const receipt = await f.run(move);
+    assert.deepEqual(receipt.versions, { ...previous.versions, pose: f.card().item.versionId });
+    assert.deepEqual(await f.run(move), receipt);
+    assert.deepEqual(f.store.readVersion("first", "pose", original.item.id, receipt.versions.pose), f.card().item);
+  }
+  const wide = f.read();
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  assert.deepEqual(f.read(), wide);
+  await f.run(edit(f, "改稿"));
+  await f.history("undo");
+  const restored = f.body();
+  assert.notEqual(restored.version, original.body.versionId);
+  const current = f.card().versions;
+  const receipt = await f.history("undo");
+  assert.deepEqual(receipt.versions, { ...current, pose: f.card().item.versionId });
+  assert.equal(f.card().item.pose.width, 150);
+  assert.deepEqual(f.body(), restored);
+  f.close();
+  const file = join(f.profile, "Workspace Verified.json");
+  const marker = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(marker[0], "forkwise.w3.verified.2");
+  marker[0] = "forkwise.w3.verified.1";
+  writeFileSync(file, JSON.stringify(marker));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.body(), restored);
+  await f.history("redo");
+  assert.equal(f.card().item.pose.width, 450);
+  assert.deepEqual(f.body(), restored);
+  await f.history("redo");
+  assert.equal(f.body().blocks[0].text, "改稿");
+});
+
+test("几何提交在锁内拒绝另一连接未换版本的正文修改，原件、目录与回执不前进", async t => {
+  const f = fixture(t);
+  await f.create();
+  const before = f.read();
+  const move = f.command("card.move", { id: "one", expected: f.card().item.versionId, x: 9, y: 10, followers: [] });
+  const external = f.inspect(db => db.prepare(`UPDATE mapping_cards SET value=json_set(value,'$.body.blocks[0].text','外部修改')
+    WHERE id='one' RETURNING value`).pluck().get());
+  assert.equal(JSON.parse(external).body.blocks[0].text, "外部修改");
+  await assert.rejects(f.run(move), /CONFLICT/);
+  assert.deepEqual(f.read(), before);
+  f.inspect(db => {
+    assert.equal(db.prepare("SELECT value FROM mapping_cards WHERE id='one'").pluck().get(), external);
+    assert.equal(db.prepare("SELECT count(*) FROM mapping_receipts WHERE command_id=?").pluck().get(move.commandId), 0);
+  });
+});

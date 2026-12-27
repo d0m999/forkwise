@@ -129,7 +129,9 @@ export class SaveQueue {
     if (failure?.gesture) return true;
     if (this.settlingDeletion || !failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
-      ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED"].includes(failure.error));
+      failure.command.request.type === "card.move" && failure.error === "INVALID_SIZE" ||
+      ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED",
+        "TAG_SCOPE_CHANGED", "TAG_NAME_CONFLICT", "INVALID_TAGS"].includes(failure.error));
   }
   get canRetry() { return !this.settlingDeletion && (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
   get canReloadCanvas() {

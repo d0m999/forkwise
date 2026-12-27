@@ -1383,8 +1383,8 @@ test("离屏空卡的新草稿优先，早到回执不抢占新稿，重读冲�
 test("C2 跨行内格式的区间不能拆开，表格末列为单位时整表省略，附件保留文件名", () => {
   const apply = (...content) => limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content });
   const block = (flavour, props) => ({ type: "block", id: flavour, flavour: "affine:" + flavour, props, children: [] });
-  for (const value of ["3元/股至5元/股", "3%到5%", "−12.50%"]) {
-    const start = "甲".repeat(598);
+  for (const value of ["3元/股至5元/股", "3%到5%", "−12.50%", "30 m²", "30 m³", "12万kWh", "18 GWh/年", "10 kg·m⁻²", "20 Wh/m²", "65 kW⋅h", "15万千瓦时／年"]) {
+    const start = "甲".repeat(601 - value.length);
     const item = apply(block("paragraph", { text: { delta: [
       { insert: start + value.slice(0, 2), attributes: { bold: true } }, { insert: value.slice(2) },
     ] } }));
@@ -1429,3 +1429,78 @@ test("搜索记录回执丢失时核对原命令，再按新版本排队写入�
   assert.deepEqual(reads, [writes[0]]);
   assert.equal(state.current.text, "平仓");
 });
+
+test("过期标签确认可重开后回查并取消，未知结果保留原请求，刷新后可继续写", async t => {
+  const { queue, scene, journal, states, writes } = fixture(t, request => {
+    if (request.type === "tag.delete") throw new Error("TAG_SCOPE_CHANGED");
+  });
+  const request = { type: "tag.delete", revision: 1, expected: { tag: "v", cardTags: {} }, payload: { id: "x" } };
+  await queue.command(request);
+  assert.equal(states.at(-1).error, "TAG_SCOPE_CHANGED");
+  assert.equal(queue.canCancelCommand, true);
+  const restored = new SaveQueue(queue.scope.activation, queue.scene, async () => {}, state => states.push(state));
+  restored.journal = queue.journal;
+  restored.initialize({ pending: [...journal.values()], drafts: [], copies: [], images: [] });
+  await restored.retry();
+  assert.equal(restored.canCancelCommand, true);
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async query => {
+    assert.equal(query.type, "receipt");
+    assert.deepEqual(query.request, writes[0]);
+    throw new Error("OFFLINE");
+  };
+  await restored.cancelCommand();
+  assert.equal(journal.size, 1);
+  assert.equal(restored.canCancelCommand, false);
+  window.forkwise.readResearch = read;
+  await restored.retry();
+  scene.project.revision = 2;
+  await restored.cancelCommand();
+  assert.equal(restored.scene.project.revision, 2);
+  assert.equal(journal.size, 0);
+  await restored.command({ type: "card.title", id: "a", expected: "a0", title: "继续工作", group: "g" });
+  assert.equal(scene.cards[0].title, "继续工作");
+  assert.ok(await restored.drain());
+});
+
+test("拖动尺寸低于必要高度被拒后允许回查放弃并继续保存", async t => {
+  const { queue, scene, states, journal, title } = fixture(t, request => {
+    if (request.type === "card.move") throw new Error("INVALID_SIZE");
+  });
+  await queue.command({ type: "card.move", id: "a", expected: "p", x: 0, y: 0, size: { width: 152, height: 40 }, followers: [] });
+  assert.equal(states.at(-1).error, "INVALID_SIZE");
+  assert.ok(queue.canReloadCanvas);
+  await queue.cancelCommand();
+  assert.ok(await queue.drain());
+  assert.equal(journal.size, 0);
+  title("a", "再编辑");
+  assert.ok(await queue.drain());
+  assert.equal(scene.cards[0].title, "再编辑");
+});
+
+for (const type of ["search.record", "search.delete", "search.clear"]) {
+  test(type + " 失败后自动保存条件不能抹去历史重试", async t => {
+    const query = { text: "甲", tagIds: [] };
+    const state = { current: query, versionId: "v1" };
+    let first = true;
+    globalThis.window = { forkwise: {
+      readResearch: async input => input.type === "receipt" ? null : structuredClone(state),
+      applyCommand: async () => {
+        if (first) { first = false; throw new Error("OFFLINE"); }
+        return { searchState: { ...state, versionId: "v2" } };
+      },
+    } };
+    t.after(() => { delete globalThis.window; });
+    const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+    await session.load();
+    const edit = { type, payload: { query, ...(type === "search.record" ? { intent: "exit" } :
+      type === "search.delete" ? { id: "entry" } : {}) } };
+    await session.write(edit, () => {});
+    assert.equal(session.retry, edit);
+    await session.load();
+    await session.write({ type: "search.save", payload: { query } }, () => {});
+    assert.equal(session.retry, edit);
+    await session.write(edit, () => {});
+    assert.equal(session.retry, undefined);
+  });
+}

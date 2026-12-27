@@ -11,8 +11,12 @@ const encoder = new TextEncoder();
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // 行内格式可以把符号、整数、小数和单位分成多个 Delta。截取和排版共享连续文本的边界。
-const amount = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:\s*[%％‰])?(?:\s*(?:[a-zA-Zμ]+|(?:(?![至到])\p{Script=Han}){1,6})(?:[/／](?:(?![至到])\p{L})+)?)?/u;
-export const quantity = new RegExp(amount.source + "(?:\\s*[–—~～至到－-]\\s*" + amount.source + ")?", "gu");
+// 单位允许倍率、跨文字系统的字母、组合符、上标和乘除连接符。保守地连同相接的单位文字一起保留。
+const unit = /(?:(?![至到])[\p{L}\p{M}\p{No}°℃℉⁺⁻])+(?:\^[-+]?\d+)?/u;
+const compound = unit.source + "(?:\\s*[/／⁄·⋅×*]\\s*" + unit.source + ")*";
+const value = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:\s*[%％‰])?/u;
+const amount = value.source + "(?:\\s*" + compound + ")?";
+export const quantity = new RegExp(amount + "(?:\\s*[–—~～至到－-]\\s*" + amount + ")?", "gu");
 type Run = { insert: string; attributes?: Record<string, unknown> };
 type Rich = string | { delta: Run[] };
 type Axis = Record<string, { order: string }>;

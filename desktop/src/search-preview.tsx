@@ -70,13 +70,20 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   useLayoutEffect(() => {
     const node = body.current;
     if (!blocks || !node) return;
-    if (scroll.top !== undefined) {
-      node.scrollTop = scroll.top;
-      delete scroll.top;
-    } else {
-      node.scrollTop = 0;
-      node.querySelector("mark[data-current=true]")?.scrollIntoView({ block: "center" });
-    }
+    const locate = () => {
+      if (!node.clientHeight) return false;
+      if (scroll.top !== undefined) node.scrollTop = scroll.top;
+      else {
+        node.scrollTop = 0;
+        node.querySelector("mark[data-current=true]")?.scrollIntoView({ block: "center" });
+      }
+      return true;
+    };
+    if (locate()) return;
+    // 窄窗先渲染隐藏的整栏阅读区。首次显示时再定位一次，随后允许自由滚动。
+    const visible = new ResizeObserver(() => { if (locate()) visible.disconnect(); });
+    visible.observe(node);
+    return () => visible.disconnect();
   }, [blocks, index, scroll]);
   const current = row.bodyHits[index];
   const hits = new Map<number, SearchRange[]>();
@@ -87,7 +94,7 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   let segment = 0;
   const content = (text: string) => marked(text, hits.get(segment++) ?? [], 0, current);
   return <article className="search-body" tabIndex={0} ref={body} onScroll={event => {
-    if (blocks) scroll.top = event.currentTarget.scrollTop;
+    if (blocks && event.currentTarget.clientHeight) scroll.top = event.currentTarget.scrollTop;
   }}>
     <h2>{marked(row.title || t("未命名卡片", "Untitled card"), row.titleHits)}</h2>
     {failed ? <button onClick={() => setAttempt(n => n + 1)}>{t("预览失败 · 重试", "Preview failed · Retry")}</button> :
@@ -119,17 +126,47 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
     const viewport = paper.current!;
     let frame = 0;
     let positioned = false;
+    const expanded = new Set<HTMLElement>();
+    const captions = new Map<HTMLTextAreaElement, HTMLElement>();
     const update = () => {
       const other = new Highlight(), current = new Highlight();
       for (const [i, hit] of row.bodyHits.entries()) {
         const block = viewport.querySelector<HTMLElement>('[data-block-id="' + CSS.escape(hit.blockId) + '"]');
         const target = hit.row === undefined ? block : block?.querySelectorAll("tr[data-row-id]")[hit.row]
           ?.querySelectorAll("td[data-column-id]")[hit.column!];
-        const editor = target?.querySelector("rich-text")?.inlineEditor;
-        const range = editor?.toDomRange({ index: hit.start, length: hit.end - hit.start });
+        if (!target) continue;
+        if (i === index) {
+          // 展开仅对这次阅读生效。退出或切换命中后，仍由上游按原有折叠值控制。
+          for (let parent = target.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
+            if (!parent.matches(".affine-block-children-container[id^=list-children-]")) continue;
+            parent.classList.add("search-expanded");
+            expanded.add(parent);
+          }
+        }
+        const caption = target.querySelector<HTMLTextAreaElement>("textarea.block-caption-editor");
+        let range: Range | null | undefined;
+        if (caption && caption.closest("[data-block-id]") === block) {
+          // textarea 内部不是 DOM 文本节点。查找期间使用同位置的只读文字层，保持焦点及原件。
+          let layer = captions.get(caption);
+          if (!layer?.isConnected) {
+            layer = document.createElement("div");
+            layer.className = "search-caption";
+            layer.textContent = caption.value;
+            caption.after(layer);
+            captions.set(caption, layer);
+          }
+          if (layer.firstChild && hit.end <= layer.textContent.length) {
+            range = document.createRange();
+            range.setStart(layer.firstChild, hit.start);
+            range.setEnd(layer.firstChild, hit.end);
+          }
+        } else {
+          const editor = target.querySelector("rich-text")?.inlineEditor;
+          range = editor?.toDomRange({ index: hit.start, length: hit.end - hit.start });
+        }
         if (range) (i === index ? current : other).add(range);
         if (!positioned && i === index && target) {
-          if (range) {
+          if (range && range.getClientRects().length) {
             const box = range.getBoundingClientRect();
             viewport.scrollTop += box.top - viewport.getBoundingClientRect().top - viewport.clientHeight / 2;
             positioned = true;
@@ -148,6 +185,8 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      for (const parent of expanded) parent.classList.remove("search-expanded");
+      for (const layer of captions.values()) layer.remove();
       CSS.highlights.delete("forkwise-hits");
       CSS.highlights.delete("forkwise-current");
     };

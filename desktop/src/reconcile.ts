@@ -10,7 +10,7 @@ import { projectBody, elements, tree } from "./blocks";
 import { Command, type Drawing, type Stack } from "./commands";
 import { readDrawings, getAsset } from "./objects";
 import { changeAt, checkDocuments, owners, records } from "./records";
-import { CardDirectory } from "./card-directory";
+import { CardDirectory, versions as cardVersions } from "./card-directory";
 
 type Stored = string | Buffer;
 
@@ -143,9 +143,24 @@ export function reconcile(db: Database.Database) {
     }
     if ("desktop" in change) {
       assert.equal(command.operation, change.desktop.type);
-      const { page, canvas } = change.desktop;
+      const { page, canvas, poseChange } = change.desktop;
+      if (poseChange) {
+        const { id, title, body, before, after } = poseChange;
+        const key = JSON.stringify([p, id]);
+        const current = latestCards.get(key);
+        assert.ok(current && current.title === title && body.id === current.body.id &&
+          body.versionId === current.body.versionId, "位置变更引用不符");
+        assert.deepEqual(current.item, before, "位置变更前态不连续");
+        version("pose", after);
+        const moved = { ...current, item: after };
+        assert.deepEqual(command.receipt.versions, cardVersions(moved), "位置变更回执版本不符");
+        assert.equal(command.receipt.changedIds[0], id);
+        latestCards.set(key, moved);
+      }
       if (page || canvas) desktopCommands.set(JSON.stringify([p, command.cmd]), {
-        before: before?.id, after: card && { id: card.id, item: card.item, body: { id: card.body.id } },
+        before: poseChange?.id ?? before?.id,
+        after: poseChange ? { id: poseChange.id, item: poseChange.after, body: poseChange.body } :
+          card && { id: card.id, item: card.item, body: { id: card.body.id } },
         tagged: (change.cardChanges ?? []).map(({ after }) => ({ id: after.id, item: after.item, body: { id: after.body.id } })),
         blocks: page && card ? hash(JSON.stringify(card.body.blocks)) : undefined,
         page, canvas, drawings: change.desktop.drawings,

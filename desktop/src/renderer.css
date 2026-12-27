@@ -553,3 +553,9 @@ main .search-panel .narrow-only { display: none; }
 .paper .writing-find { font-size: 13px; justify-content: flex-end; }
 ::highlight(forkwise-hits) { background: #ffefac; color: #382716; }
 ::highlight(forkwise-current) { background: #ffc66f; color: #382716; text-decoration: underline #a75a15; }
+.search-row > div { flex: 1; }
+.result-tags .tag-pill[hidden] { display: none; }
+.result-tags .tag-more { flex: none; font: 12px/20px system-ui; color: var(--muted); }
+.affine-page-viewport .search-expanded { display: block !important; }
+.affine-page-viewport textarea.block-caption-editor:has(+ .search-caption) { display: none; }
+.search-caption { display: block; font: var(--affine-font-sm) system-ui; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -187,7 +187,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
                 lstatSync(file + "-shm", { throwIfNoEntry: false })) return;
             const digest = inspectSnapshot(file, false, stage, attempt, (snapshot, copy) => {
               checkCurrent(snapshot);
-              const actual = inventory(snapshot);
+              const actual = inventory(snapshot, verified.moved);
               if (actual.size !== rows.size) return;
               for (const [key, value] of actual) if (rows.get(key) !== value) return;
               return fileDigest(copy);

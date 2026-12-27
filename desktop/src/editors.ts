@@ -12,7 +12,7 @@ import { TemplateViewExtension } from "@blocksuite/affine-gfx-template/view";
 import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view";
 import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, UIEventState, UIEventStateContext } from "@blocksuite/std";
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
-  SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
+  GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
 import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
@@ -261,7 +261,15 @@ export class Editors {
         }
       };
     }
-    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer, editorTheme,
+    const cardInteraction = GfxViewInteractionExtension<ReferenceCard>("affine:embed-linked-doc", {
+      handleResize: ({ view }) => ({
+        beforeResize: context => {
+          const card = this.scene?.cards.find(c => c.item.id === view.model.id);
+          context.set({ minHeight: card?.item.heightPolicy?.necessaryHeight ?? 52 });
+        },
+      }),
+    });
+    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer, editorTheme, cardInteraction,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);

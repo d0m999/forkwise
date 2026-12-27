@@ -100,7 +100,7 @@ export interface CardIndex extends Pick<Card, "id" | "versionId" | "title" | "it
   body: Pick<Card["body"], "id" | "versionId">;
   empty: boolean;
   attachments?: { items: { name: string }[] };
-  versions: z.infer<typeof versions>;
+  versions: ReturnType<typeof import("./card-directory").versions>;
 }
 export interface BodyView extends NativeState {
   id: string; version: string; blocks: Block[]; excerpt: string;

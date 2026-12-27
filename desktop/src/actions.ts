@@ -3,6 +3,11 @@ import { MAX_HISTORY_ACTIONS } from "../../backend/src/mapping/history-contracts
 import type { Action, Command, Drawing, Stack } from "./commands";
 
 export type Pair = { before: Drawing | null; after: Drawing | null };
+export interface PoseChange {
+  id: string; title: string;
+  body: Pick<Card["body"], "id" | "versionId">;
+  before: Card["item"]; after: Card["item"];
+}
 export interface DesktopChange extends Change {
   desktop: {
     type: Command["type"];
@@ -10,6 +15,7 @@ export interface DesktopChange extends Change {
     action?: string;
     revertedTitle?: true;
     displacedTitle?: Stack;
+    poseChange?: PoseChange;
     drawings: Pair[];
     media: { id: string; hash: string; ticket: string; block: string; card: string }[];
     page?: [number, number];
@@ -37,12 +43,12 @@ export function appendAction(stack: Stack, change: DesktopChange, firstChange?: 
   }
   const item = change.after ?? change.before;
   const drawing = change.desktop.drawings[0];
-  const target = item?.id ?? change.tagChange?.after.id ?? change.cardChanges?.[0]?.after.id ?? drawing?.after?.id ?? drawing?.before?.id;
+  const target = change.desktop.poseChange?.id ?? item?.id ?? change.tagChange?.after.id ?? change.cardChanges?.[0]?.after.id ?? drawing?.after?.id ?? drawing?.before?.id;
   if (!target) throw new Error("HISTORY_TARGET");
   const previous = stack.undo.at(-1);
   const last = change.revision;
   const actor = change.actor.id;
-  const title = item ? ("title" in item ? item.title : item.name) : change.tagChange?.after.name ?? change.cardChanges?.[0]?.after.title ?? "";
+  const title = item ? ("title" in item ? item.title : item.name) : change.desktop.poseChange?.title ?? change.tagChange?.after.name ?? change.cardChanges?.[0]?.after.title ?? "";
   const entry: Action = { id: change.commandId, actor, target, title, type, first: last, last };
   if (group) entry.group = group;
   if (group && previous?.group === group && previous.target === target && previous.actor === actor &&

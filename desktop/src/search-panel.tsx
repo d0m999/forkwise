@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Search, X } from "lucide-react";
 import type { SearchConditions, SearchStateView } from "../../backend/src/mapping/search-contracts";
+import type { Tag } from "../../backend/src/mapping/contracts";
 import type { Research, SearchResponse } from "./commands";
 import type { Translate } from "./preferences";
 import { errorCode, type SaveQueue } from "./save-queue";
@@ -34,7 +35,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const undoTime = useRef(8000);
-  const [limit, setLimit] = useState(40);
+  const [limit, setLimit] = useState(session.listLimit);
   const [selected, select] = useState(session.selected);
   const [index, setIndex] = useState(session.index);
   const [attempt, setAttempt] = useState(0);
@@ -53,7 +54,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   const cards = new Map(scene.cards.map(card => [card.id, card]));
   const untitled = t("未命名卡片", "Untitled card");
   const write = (edit: SearchEdit) => session.write(edit, saved => {
-    setSaveError(!saved);
+    setSaveError(!saved || !!session.retry);
     if (saved) {
       setState(saved);
       if (edit.type === "search.clear" || edit.type === "search.delete") {
@@ -88,7 +89,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
       setQuery(session.query);
       requestAnimationFrame(() => {
         const box = input.current;
-        if (!box) return;
+        if (!box || (document.activeElement !== box && document.activeElement !== dialog.current && dialog.current?.contains(document.activeElement))) return;
         box.focus();
         box.setSelectionRange(box.value.length, box.value.length);
       });
@@ -111,15 +112,17 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
         if (result.revision !== q.scene.project.revision) throw new Error("STALE_READ");
         const next = result.results.find((row: Match) => row.cardId === session.selected) ?? result.results[0];
         const id = next?.cardId ?? "";
-        if (id !== session.selected) {
+        // 旧结果仍可留在屏幕上。只有新结果到达时才重置相应的阅读位置。
+        if (id !== session.selected || query.text !== session.readingText) {
           session.index = 0;
           session.scroll = {};
-          setPreview(false);
+          session.readingText = query.text;
         }
+        if (id !== session.selected) setPreview(false);
         session.index = Math.min(session.index, Math.max(0, (next?.bodyHits.length ?? 0) - 1));
         setIndex(session.index);
         select(session.selected = id);
-        setLimit(Math.max(40, result.results.findIndex((row: Match) => row.cardId === id) + 10));
+        setLimit(Math.max(session.listLimit, result.results.findIndex((row: Match) => row.cardId === id) + 10));
         setResponse(result);
       } catch (error) {
         if (errorCode(error) === "DENIED") q.report({ status: "denied", error: "DENIED" });
@@ -129,10 +132,13 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     return () => { active = false; clearTimeout(timer); };
   }, [query, q, scene.project.revision, composing, session, attempt]);
   useEffect(() => {
-    if (!query || composing || query === state?.current) return;
+    if (!query || composing || JSON.stringify(query) === JSON.stringify(state?.current)) return;
     const timer = setTimeout(() => { void write({ type: "search.save", payload: { query } }); }, 250);
     return () => clearTimeout(timer);
   }, [query, composing]);
+  useLayoutEffect(() => {
+    session.listLimit = limit;
+  }, [session, limit]);
   useLayoutEffect(() => {
     if (response && restore.current && list.current) {
       list.current.scrollTop = session.listTop;
@@ -146,10 +152,8 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     return () => { clearTimeout(timer); undoTime.current -= performance.now() - start; };
   }, [removed, hover, focused]);
   const change = (next: SearchConditions, wait = 0) => {
-    if (query?.text !== next.text) {
-      setIndex(session.index = 0);
-      session.scroll = {};
-    }
+    session.listLimit = 40;
+    session.listTop = 0;
     delay.current = wait;
     setPending(true);
     setQuery(session.query = next);
@@ -194,7 +198,14 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     dialog.current?.querySelector<HTMLButtonElement>('[data-overlay="' + overlay + '"]')?.focus();
     setOverlay(undefined);
   };
-  const retry = () => { delay.current = 0; setPending(true); setFailed(false); setAttempt(n => n + 1); };
+  const retry = () => {
+    // 在重试按钮被移除前移交焦点。响应到达后不再打断用户的下一次操作。
+    input.current?.focus();
+    delay.current = 0;
+    setPending(true);
+    setFailed(false);
+    setAttempt(n => n + 1);
+  };
   const units = response?.query.units;
   const choices = tags.filter(tag => tag.name.toLowerCase().includes(filter.trim().toLowerCase()));
   return <dialog ref={dialog} className="modal search-panel" aria-label={t("搜索卡片", "Search cards")}
@@ -246,7 +257,14 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
           onClick={() => setOverlay(overlay === "help" ? undefined : "help")}>{t("匹配说明", "Match details")}</button>}
         {response?.query.unclosedQuote && <span>{t("可补全右引号", "Missing closing quote")}</span>}
       </div>}
-      {saveError && <button onClick={() => session.retry && void write(session.retry)}>{t("未能保存搜索记录 · 重试", "Save failed · Retry")}</button>}
+      {saveError && <button onClick={async () => {
+        const retry = session.retry;
+        if (!retry) return;
+        await write(retry);
+        if (session.retry !== retry && query && "query" in retry.payload && retry.payload.query !== query) {
+          await write({ type: "search.save", payload: { query } });
+        }
+      }}>{t("未能保存搜索记录 · 重试", "Save failed · Retry")}</button>}
       {removed && <div className="search-toast" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
         onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>{t("已删除历史记录", "History deleted")}
         <button onClick={() => { setHover(false); setFocused(false); void write({ type: "search.restore", payload: { undoId: removed } }); }}>{t("撤销", "Undo")}</button>
@@ -302,8 +320,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
               {row.summary && <p>{!!row.offset && "…"}{marked(row.summary, row.bodyHits.filter(h =>
                 h.segment === row.bodyHits[0]?.segment), row.offset)}{row.more && "…"}</p>}
               {!row.summary && row.imageCount > 0 && <small>{row.imageCount + t(" 张图片", " images")}</small>}
-              {ids.length > 0 && <div className="result-tags">{ids.map(id =>
-                <span className="tag-pill" key={id} style={{ backgroundColor: tags.find(tag => tag.id === id)?.color }} title={name(id)}>{name(id)}</span>)}</div>}
+              {ids.length > 0 && <ResultTags tags={ids.map(id => tags.find(tag => tag.id === id)!)} />}
             </div>
             {row.firstImage && <SearchImage key={row.firstImage} q={q} t={t} id={row.firstImage}/>}
           </div>;
@@ -327,4 +344,31 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
       </section>}
     </div>
   </dialog>;
+}
+
+function ResultTags({ tags }: { tags: Tag[] }) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const pills = [...el.querySelectorAll<HTMLElement>(".tag-pill")];
+    const more = el.querySelector<HTMLElement>(".tag-more")!;
+    const fit = () => {
+      if (!el.clientWidth) return;
+      for (const pill of pills) pill.hidden = false;
+      more.hidden = true;
+      for (let n = pills.length; n > 0 && el.scrollWidth > el.clientWidth; n--) {
+        pills[n - 1]!.hidden = true;
+        more.textContent = "+" + (pills.length - n + 1);
+        more.hidden = false;
+      }
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tags]);
+  return <div ref={list} className="result-tags">
+    {tags.map(tag => <span className="tag-pill" key={tag.id} style={{ backgroundColor: tag.color }} title={tag.name}>{tag.name}</span>)}
+    <span className="tag-more" hidden />
+  </div>;
 }

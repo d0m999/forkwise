@@ -201,11 +201,8 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     if (query.type === "search") return search(query, actor, project);
     if (query.type === "search.state") return { ...readSearchState(db, projectId), projectRevision: project.revision, tags: readTags(db, projectId) };
     if (query.type === "previews") {
-      const requested = query.ids.map(id => {
-        const card = cards.get(id);
-        expect(card, "DELETED");
-        return card;
-      });
+      // 递交请求之后可能刚删掉其中一张。只跳过已失效的身份，不能连带拒绝同批其他卡。
+      const requested = query.ids.flatMap(id => cards.get(id) ?? []);
       return previews.read(projectId, requested);
     }
     if (query.type === "body.access") {
@@ -312,7 +309,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     let targetPage: number | undefined;
     let travel: DesktopChange[] = [];
     const canvas = store.readDocument(id, "canvas");
-    const checkFollowers = (card: Card, expected: unknown) =>
+    const checkFollowers = (card: Pick<Card, "item">, expected: unknown) =>
       expect(isDeepStrictEqual(followerVersions(beforeDrawings, card.item.id), expected), "FOLLOWERS_CHANGED");
     const uploadRefs = new Map<string, string>();
 
@@ -332,7 +329,15 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       for (let n = action.first; n <= action.last; n++) travel.push(changeAt(db, id, n));
       if (!undo) travel.reverse();
       const target = undo ? travel[0]!.before : travel[0]!.after;
-      if (action.type.startsWith("tag.") || action.type === "card.tags") {
+      const priorPose = travel[0]!.desktop.poseChange;
+      if (priorPose) {
+        const current = store.cards(base!).get(action.target);
+        expect(current && current.id === priorPose.id && current.item.id === priorPose.before.id, "HISTORY_MISSING");
+        // 中间的正文或标签操作可能已撤回并产生新版本。只还原这次几何，沿用所有现行引用。
+        const desired = undo ? priorPose.before : priorPose.after;
+        meta.poseChange = { id: current.id, title: current.title, body: current.body, before: current.item,
+          after: { ...desired, versionId: randomUUID() } };
+      } else if (action.type.startsWith("tag.") || action.type === "card.tags") {
         tagEdit = tagChanges({ original: travel[0]!, undo }, tags, store.cards(base!), key => currentCard(id, key));
       } else if (action.type === "project.rename") {
         expect(target && "name" in target, "HISTORY_MISSING");
@@ -392,6 +397,21 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       expect(!next.has(cmd.id), "IDENTITY_USED");
     } else if (cmd.type === "canvas.draw") {
       expect(canvas && canvas.digest === cmd.previous);
+    } else if (cmd.type === "card.move") {
+      const current = store.cards(base!).get(cmd.id);
+      expect(current, "DELETED");
+      const item = current.item;
+      expect(cmd.expected === item.versionId && (!cmd.native || cmd.native.previous === canvas?.digest));
+      checkFollowers(current, cmd.followers);
+      const pose = { ...item.pose, x: cmd.x, y: cmd.y, ...cmd.size };
+      expect(!isDeepStrictEqual(pose, item.pose), "NO_CHANGE");
+      const moved = { ...item, pose, versionId: randomUUID() };
+      if (cmd.size) {
+        const necessaryHeight = item.heightPolicy?.necessaryHeight ?? 52;
+        expect(pose.height >= necessaryHeight, "INVALID_SIZE");
+        moved.heightPolicy = { necessaryHeight, manualHeight: pose.height };
+      }
+      meta.poseChange = { id: current.id, title: current.title, body: current.body, before: item, after: moved };
     } else {
       before = currentCard(id, cmd.id);
       expect(before, "DELETED");
@@ -427,18 +447,6 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         expect(isDeepStrictEqual(cmd.expected, versions(before)));
         checkFollowers(before, cmd.followers);
         after = null;
-      } else if (cmd.type === "card.move") {
-        expect(cmd.expected === before.item.versionId && (!cmd.native || cmd.native.previous === canvas?.digest));
-        const pose = { ...before.item.pose, x: cmd.x, y: cmd.y, ...cmd.size };
-        expect(!isDeepStrictEqual(pose, before.item.pose), "NO_CHANGE");
-        checkFollowers(before, cmd.followers);
-        if (cmd.size) {
-          const necessaryHeight = before.item.heightPolicy?.necessaryHeight ?? 52;
-          expect(pose.height >= necessaryHeight, "INVALID_SIZE");
-          after.item.heightPolicy = { necessaryHeight, manualHeight: pose.height };
-        }
-        after.item.pose = pose;
-        after.item.versionId = randomUUID();
       } else {
         expect(cmd.expected === before.body.versionId);
         checkFollowers(before, cmd.followers);
@@ -487,7 +495,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       if (layout) after.item = { ...before.item, versionId: randomUUID(),
         pose: { ...before.item.pose, height: layout.height }, heightPolicy: layout.heightPolicy };
     }
-    const changes = before ? [{ before, after }] : tagCards;
+    const pose = meta.poseChange;
+    const from = pose ? { item: pose.before, body: pose.body, id: pose.id } : before;
+    const to = pose ? { item: pose.after, body: pose.body, id: pose.id } : after;
+    const changes = from ? [{ before: from, after: to }] : tagCards;
     if (!travel.length) for (const { before, after } of changes) {
       const a = before.item.pose, b = after?.item.pose ?? a;
       const motions = attachmentMotions(beforeDrawings.flatMap(d => d.attachment ?? []), [{
@@ -509,13 +520,13 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       }
     }
     const needsCanvas = cmd.type === "project.create" || cmd.type === "canvas.draw" || cmd.type === "annotation.add" ||
-      !isDeepStrictEqual(before?.item.pose, after?.item.pose) || tagCards.some(p => p.before.item.pose.height !== p.after.item.pose.height) ||
+      !isDeepStrictEqual(from?.item.pose, to?.item.pose) || tagCards.some(p => p.before.item.pose.height !== p.after.item.pose.height) ||
       targetCanvas !== undefined && (next.size !== beforeDrawings.length ||
         beforeDrawings.some(row => !isDeepStrictEqual(row.native, next.get(row.id)?.native)));
     if (needsCanvas) {
       const allCards = new Map<string, Pick<Card, "item"> & { body: { id: string } }>(base && store.cards(base));
-      if (before) allCards.delete(before.id);
-      if (after) allCards.set(after.id, after);
+      if (from) allCards.delete(from.id);
+      if (to) allCards.set(to.id, to);
       for (const pair of tagCards) allCards.set(pair.after.id, pair.after);
       const update = canvasUpdate(canvas, doc => {
         if (targetCanvas !== undefined) {
@@ -538,9 +549,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
             if (!value) next.delete(key);
             else next.set(key, drawing(key, value, revision, old));
           }
-        } else if (before || after || tagCards.length) {
-          if (cmd.type === "card.move" && cmd.native) applyDrawing(doc, cmd.native.update, after!);
-          else if (before || after) changeRef(doc, before, after);
+        } else if (from || to || tagCards.length) {
+          if (cmd.type === "card.move" && cmd.native) applyDrawing(doc, cmd.native.update, to!);
+          else if (from || to) changeRef(doc, from, to);
           else for (const pair of tagCards) if (pair.before.item.pose.height !== pair.after.item.pose.height) {
             changeRef(doc, pair.before, pair.after);
           }
@@ -564,11 +575,12 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     meta.drawings = pairs;
     const changedIds = projectEdit ? [id] : [
       ...(tagEdit?.tagChange ? [tagEdit.tagChange.after.id] : []), ...tagCards.map(pair => pair.after.cardTags!.id),
-      ...((after ?? before) ? [(after ?? before)!.id] : []), ...pairs.map(p => (p.before ?? p.after)!.id),
+      ...((to ?? from) ? [(to ?? from)!.id] : []), ...pairs.map(p => (p.before ?? p.after)!.id),
     ];
     const receipt: Receipt = { projectId: id, commandId, revision, changedIds };
     if (before && !after) receipt.deletedIds = [before.id];
     if (after) receipt.versions = versions(after);
+    if (pose) receipt.versions = { ...store.cards(base!).get(pose.id)!.versions, pose: pose.after.versionId };
     const change: DesktopChange = {
       ...receipt, ...tagEdit, before: projectEdit ? base ?? null : before, after: projectEdit ? project : after,
       actor: { id: actor.id, type: "human" }, writtenAt: new Date().toISOString(), desktop: meta,
