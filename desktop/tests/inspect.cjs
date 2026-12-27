@@ -134,7 +134,10 @@ async function inspect(window) {
   }
   const body = "需求回升后，先观察库存变化。";
   const draft = "哪些数据可以验证这个判断？";
+  const visiblePreview = () => wait("document.querySelector('.canvas:not([hidden]) .reference-card p')?.innerText.trim() === " +
+    JSON.stringify(body), "可见卡面未显示正文");
   async function checkDrafts() {
+    await visiblePreview();
     const content = await run(`[".reference-card p", "affine-paragraph", "[data-native-chat-prompt-editor]"]
       .map(selector => document.querySelector(selector).innerText.trim())`);
     assert.deepEqual(content, [body, body, draft]);
@@ -241,7 +244,15 @@ async function inspect(window) {
   await press("e", 0, "e");
   assert.equal(await run("document.querySelector('affine-paragraph').innerText.trim()"), body + "e");
   await backspace();
+  // 写字板单栏不渲染离屏卡片。先核正文保存，再切换到并排核对卡面。
+  await wait("!!document.querySelector('[data-save=saved]') && document.querySelector('.paper affine-paragraph')?.innerText.trim() === " +
+    JSON.stringify(body), "写字板正文未保存");
+  await click("nav button:nth-child(3)");
+  await panels(["canvas", "paper"]);
   await wait("!!document.querySelector('[data-save=saved]') && document.querySelector('.reference-card p')?.innerText.trim() === " + JSON.stringify(body), "正文未保存或卡面未更新");
+  await click("nav button:nth-child(2)");
+  await panels(["paper"]);
+  await click(".paper affine-paragraph");
   async function pasteImage(invalid) {
     await run(`(async () => {
       const canvas = document.createElement("canvas");
@@ -294,6 +305,7 @@ async function inspect(window) {
   assert.equal(await run(project + ".then(s => s.project.revision)"), beforeImage + 3);
   console.log("合成粘贴的正文图片与原件已提交，撤销重做通过");
   await click("nav button:first-child");
+  await visiblePreview();
   await click(".reference-card p", 2);
   await panels(["paper"]);
   assert.notEqual(await run("document.activeElement.tagName"), "AFFINE-PAGE-ROOT");

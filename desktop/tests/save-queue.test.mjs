@@ -1575,3 +1575,61 @@ test("迟到的删除回执在下笔条件保存前通知撤销入口，无需�
   assert.deepEqual(events, [["search.delete", "undo2"], ["search.save", "undo2"]]);
   assert.equal(session.retry, undefined);
 });
+
+test("独立和复合中文单位、币种后直接接分母、跨字母与汉字时不在单位中间截断", () => {
+  for (const value of ["30 元/兆瓦时", "30兆瓦时", "100美元/桶", "$5/股", "5€/100桶", "10元/标准箱", "3.6元/万kWh", "6升/100公里", "₹5/kg", "JPY −12/件", "USD − 12.5/磅"]) {
+    for (let index = 1; index < value.length; index++) {
+      const prefix = "甲".repeat(600 - index);
+      const result = limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content: [
+        { type: "block", id: "p", flavour: "affine:paragraph", props: { text: prefix + value + "。下文" }, children: [] },
+      ] });
+      assert.equal(result.snapshot.content[0]?.props.text, prefix, value + " @" + index);
+    }
+  }
+});
+
+for (const failure of ["none", "missing", "unknown"]) {
+  test("快速连点清空或重试不覆盖首笔撤销记录 " + failure, async t => {
+    const query = { text: "甲", tagIds: [] };
+    const history = [{ id: "a" }, { id: "b" }];
+    let state = { current: query, versionId: "v1", history, removed: null };
+    const writes = [], reads = [];
+    const { promise, resolve } = Promise.withResolvers();
+    globalThis.window = { forkwise: {
+      readResearch: async input => {
+        if (input.type !== "receipt") return structuredClone(state);
+        reads.push(input.request.commandId);
+        if (failure === "unknown" && reads.length === 1) throw new Error("OFFLINE");
+        return failure === "unknown" ? { searchState: state } : null;
+      },
+      applyCommand: async cmd => {
+        if (cmd.type === "search.restore") {
+          assert.equal(cmd.payload.undoId, state.removed.id);
+          return { searchState: state = { ...state, history: state.removed.entries, removed: null } };
+        }
+        writes.push(cmd.commandId);
+        if (writes.length === 1 && failure === "missing") throw new Error("OFFLINE");
+        state = { ...state, versionId: cmd.commandId, history: [], removed: { id: cmd.commandId, entries: state.history } };
+        if (writes.length === 1 && failure === "unknown") throw new Error("OFFLINE");
+        await promise;
+        return { searchState: state };
+      },
+    } };
+    t.after(() => { delete globalThis.window; });
+    const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+    await session.load();
+    const clear = () => session.write(session.retry ?? { type: "search.clear", payload: { query } }, () => {});
+    if (failure !== "none") {
+      await clear();
+      assert.equal(session.retry.type, "search.clear");
+    }
+    const both = [clear(), clear()];
+    resolve();
+    await Promise.all(both);
+    assert.equal(writes.length, failure === "missing" ? 2 : 1);
+    assert.deepEqual(reads, failure === "none" ? [] : failure === "missing" ? [writes[0]] : [writes[0], writes[0]]);
+    assert.equal(session.retry, undefined);
+    await session.write({ type: "search.restore", payload: { undoId: state.removed.id } }, () => {});
+    assert.deepEqual(state.history, history);
+  });
+}

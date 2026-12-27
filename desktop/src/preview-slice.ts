@@ -14,10 +14,18 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 // 中文计量词在单位结束时停下，避免把“2026年市场预计…”整句包进不可换行的数值。
 const measure = /(?:个百分点|百分點|基点|基點|人民币|美元|欧元|日元|港币|港元|英镑|千瓦时|千瓦|瓦时|平方公里|平方米|立方米|平方千米|英尺|英寸|盎司|毫升|毫克|纳米|公斤|公顷|公里|小时|分钟|年度|季度|个月|[年月日天周季时分秒元股手吨克米升瓦度台辆套件个家人户份枚倍点次亩笔张])/u;
 const symbol = /(?:(?!\p{Script=Han})[\p{L}\p{M}\p{No}°℃℉⁺⁻㍱-㏿])+(?:\^[-+]?\d+)?/u;
-const unit = "(?:" + measure.source + "|" + symbol.source + "|[%％‰])";
-const compound = unit + "(?:\\s*[/／⁄·⋅×*]\\s*(?:\\p{Nd}+\\s*)?" + unit + ")*";
-const value = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u;
-const amount = value.source + "(?:\\s*(?:[十百千]?[万萬]?[亿億]|[十百千]?[万萬]|[十百千](?!瓦)))?(?:\\s*" + compound + ")?";
+// 单位可以混用中文与字母。先识别连接符之前或短而完整的单位串；遇到连续长句时
+// 优先用已知计量词收口，陌生单位也保守保护一小段，不能把整句当成不可换行内容。
+const letter = /(?:(?![至到])[\p{L}\p{M}\p{No}°℃℉⁺⁻㍱-㏿])/u.source;
+const operator = /[/／⁄·⋅×*]/u.source;
+const unit = "(?:" + letter + "+(?=\\s*" + operator + ")|" + letter + "{1,8}(?![\\p{L}\\p{M}\\p{No}⁺⁻^])|" +
+  measure.source + "|" + symbol.source + "|" + letter + "{1,8}|[%％‰\\p{Sc}])";
+const compound = "(?:\\s*" + unit + ")?(?:\\s*" + operator + "\\s*(?:\\p{Nd}+\\s*)?" + unit + ")*";
+const currency = "(?:\\p{Sc}|人民币|美元|欧元|日元|港币|港元|RMB|" + Intl.supportedValuesOf("currency").join("|") + ")";
+const sign = /(?:[+＋−–－-]\s*)?/u.source;
+const number = /\p{Nd}+(?:[,，]\p{Nd}+)*(?:[.．]\p{Nd}+)?(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u.source;
+const value = sign + "(?:" + currency + "\\s*" + sign + ")?" + number;
+const amount = value + "(?:\\s*(?:[十百千]?[万萬]?[亿億]|[十百千]?[万萬]|[十百千](?!瓦)))?" + compound;
 export const quantity = new RegExp(amount + "(?:\\s*[–—~～至到－-]\\s*" + amount + ")?", "gu");
 type Run = { insert: string; attributes?: Record<string, unknown> };
 type Rich = string | { delta: Run[] };

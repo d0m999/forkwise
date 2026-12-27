@@ -11,6 +11,7 @@ export class SearchSession {
   private state?: SearchStateView;
   private pending?: { request: Command; edit: SearchEdit };
   private failures = new Set<SearchEdit>();
+  private readonly queued = new Set<SearchEdit | "search.clear">();
   query?: SearchConditions;
   selected = "";
   index = 0;
@@ -43,9 +44,14 @@ export class SearchSession {
   }
 
   write(edit: SearchEdit, update: (state: SearchStateView | undefined, edit: SearchEdit) => void) {
+    // 连点清空不能让第二条命令将首笔可撤销内容替换为空。重复重试也复用同一在途任务。
+    const key = edit.type === "search.clear" ? edit.type : edit;
+    if (this.queued.has(key)) return this.tail;
+    this.queued.add(key);
+    const retry = this.failures.has(edit);
     const scope = this.q.scope;
     this.tail = this.tail.then(async () => {
-      if (!this.state) return;
+      if (!this.state || retry && !this.failures.has(edit)) return;
       if (this.pending) {
         const pending = this.pending;
         const previous = await window.forkwise.readResearch({ ...scope, type: "receipt", request: pending.request });
@@ -53,7 +59,7 @@ export class SearchSession {
         if (previous?.searchState) {
           this.confirmed(pending.edit, previous.searchState);
           update(previous.searchState, pending.edit);
-          if (pending.edit === edit) return;
+          if (pending.edit === edit || pending.edit.type === "search.clear" && edit.type === "search.clear") return;
         }
       }
       const request: Command = { ...scope, ...edit, commandId: crypto.randomUUID(), expected: this.state.versionId };
@@ -72,7 +78,7 @@ export class SearchSession {
       if (errorCode(error) === "DENIED") this.q.report({ status: "denied", error: "DENIED" });
       this.failures.add(edit);
       update(undefined, edit);
-    });
+    }).finally(() => { this.queued.delete(key); });
     return this.tail;
   }
 }

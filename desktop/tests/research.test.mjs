@@ -1047,6 +1047,7 @@ test("删卡后的合批旧请求仍返回另一张卡的命中或待补片段",
     await f.run(f.command("card.delete", { id: card.id, expected: card.versions, followers: [] }));
   };
   await remove();
+  assert.throws(() => f.store.read({ type: "previews", ...scope, ids: ["two"] }, f.actor), /DELETED/);
   const batch = read();
   assert.deepEqual(batch.items.map(i => [i.id, i.status]), [["one", "waiting"]]);
   await f.store.cache({ type: "preview.put", ...scope, id: "one", version: f.card().body.versionId, epoch: batch.epoch,
@@ -1219,7 +1220,7 @@ test("同版正文的旧规则片段失效，按需重建后可复用", async t 
     const old = JSON.parse(payload);
     old.snapshot.content[0].props.text += "30 m";
     const text = JSON.stringify(old);
-    const checksum = createHash("sha256").update(JSON.stringify([2, project, doc, version, text])).digest("hex");
+    const checksum = createHash("sha256").update(JSON.stringify([3, project, doc, version, text])).digest("hex");
     db.prepare("UPDATE slices SET payload=?,checksum=?").run(text, checksum);
   } finally { db.close(); }
   f.reopen();

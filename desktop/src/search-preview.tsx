@@ -54,7 +54,7 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const body = useRef<HTMLElement>(null);
-  const automatic = useRef<number | undefined>(undefined);
+  const position = useRef<{ top: number; width: number; height: number } | undefined>(undefined);
   useEffect(() => {
     let live = true;
     setFailed(false);
@@ -72,16 +72,11 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
     const node = body.current;
     if (!blocks || !node) return;
     const locate = () => {
-      if (!node.clientHeight) { automatic.current = undefined; return; }
-      if (scroll.top !== undefined) {
-        node.scrollTop = scroll.top;
-        return;
-      }
-      // 自动定位保存命中序号，不能把宽窗的像素位置当成窄窗里用户主动滚动的进度。
+      if (!node.clientHeight) { position.current = undefined; return; }
       const hit = node.querySelector("mark[data-current=true]");
-      node.scrollTop = hit ? node.scrollTop + hit.getBoundingClientRect().top -
-        node.getBoundingClientRect().top - node.clientHeight / 2 : 0;
-      automatic.current = node.scrollTop;
+      node.scrollTop = scroll.top ?? (hit ? node.scrollTop + hit.getBoundingClientRect().top -
+        node.getBoundingClientRect().top - node.clientHeight / 2 : 0);
+      position.current = { top: node.scrollTop, width: node.clientWidth, height: node.clientHeight };
     };
     locate();
     const visible = new ResizeObserver(locate);
@@ -98,9 +93,11 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   const content = (text: string) => marked(text, hits.get(segment++) ?? [], 0, current);
   return <article className="search-body" tabIndex={0} ref={body} onScroll={event => {
     const node = event.currentTarget;
-    if (blocks && node.clientHeight && (scroll.top !== undefined ||
-        automatic.current !== undefined && node.scrollTop !== automatic.current)) {
-      scroll.top = node.scrollTop;
+    // 收起筛选框时浏览器会先把越界的 scrollTop 夹回 0，再发尺寸通知。
+    // 只保留同一版布局上用户改变的阅读位置，布局变动交给 ResizeObserver 重新定位。
+    const prior = position.current;
+    if (prior && prior.width === node.clientWidth && prior.height === node.clientHeight && prior.top !== node.scrollTop) {
+      prior.top = scroll.top = node.scrollTop;
     }
   }}>
     <h2>{marked(row.title || t("未命名卡片", "Untitled card"), row.titleHits)}</h2>

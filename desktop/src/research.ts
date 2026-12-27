@@ -203,6 +203,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     if (query.type === "previews") {
       // 递交请求之后可能刚删掉其中一张。只跳过已失效的身份，不能连带拒绝同批其他卡。
       const requested = query.ids.flatMap(id => cards.get(id) ?? []);
+      expect(!query.ids.length || requested.length, "DELETED");
       return previews.read(projectId, requested);
     }
     if (query.type === "body.access") {
