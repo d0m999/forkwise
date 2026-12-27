@@ -241,16 +241,19 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
       batch?.put("mapping_projects", id, project.name, project.versionId, revision);
       if (pose) {
         if (!batch) throw new Error("READMISSION_REQUIRED");
-        const first = JSON.stringify(pose.before), last = JSON.stringify(pose.after);
-        // 保持整行 W3 原格式。锁内只替换顶层 item，反向替换须逐字节还原，正文不出库。
-        const result = db.prepare(`UPDATE mapping_cards SET value=json_replace(value,'$.item',json(@last))
-          WHERE project_id=@project AND id=@id AND value ->> '$.id' = @id
-          AND value ->> '$.body.id' = @body AND value ->> '$.body.versionId' = @version
-          AND value -> '$.item' = @first
-          AND json_replace(json_replace(value,'$.item',json(@last)),'$.item',json(@first)) = value COLLATE BINARY`)
-          .run({ project: id, id: pose.id, body: pose.body.id, version: pose.body.versionId, first, last });
-        if (result.changes !== 1) throw new Error("CONFLICT");
-        batch.move(pose.id, id, first, last);
+        const offset = directory!.offset(id, pose);
+        const first = Buffer.from(JSON.stringify(pose.before)), last = Buffer.from(JSON.stringify(pose.after));
+        // 同一语句固定锁内原始字节，只替换顶层 item。把返回行反拼成前态，逐字节核验未动部分。
+        const reversed = db.prepare(`WITH prior AS MATERIALIZED (
+          SELECT rowid AS rid, CAST(value AS BLOB) AS raw FROM mapping_cards WHERE project_id=@project AND id=@id
+        ) UPDATE mapping_cards SET value=CAST((
+          SELECT substr(raw,1,@offset)||@last||substr(raw,@offset+length(@first)+1) FROM prior
+        ) AS TEXT) WHERE rowid=(SELECT rid FROM prior WHERE substr(raw,@offset+1,length(@first))=@first)
+        RETURNING CAST(substr(CAST(value AS BLOB),1,@offset)||@first||
+          substr(CAST(value AS BLOB),@offset+length(@last)+1) AS BLOB)=(SELECT raw FROM prior)`)
+          .pluck().get({ project: id, id: pose.id, offset, first, last });
+        if (reversed !== 1) throw new Error("CONFLICT");
+        batch.move(pose.id, id, offset, first, last);
       }
       if (oldCard && !card) {
         const deleted = db.prepare("DELETE FROM mapping_cards WHERE project_id=? AND id=? AND value=?")

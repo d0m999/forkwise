@@ -360,7 +360,7 @@ export function reconcile(db: Database.Database) {
     assert.ok(db.prepare("SELECT 1 FROM mapping_card_ids WHERE project_id=? AND id=?").get(p, id), "卡片身份缺失");
     assert.ok(first.get(p, "body:" + id), "缺少正文");
     for (const tag of card.cardTags?.tagIds ?? []) assert.equal(currentTags.get(JSON.stringify([p, tag]))?.deleted, false);
-    directory.admit(p, card);
+    directory.admit(p, card, raw);
   }
   assert.equal(latestCards.size, 0, "变更缺少当前卡片");
   return directory;
@@ -415,7 +415,7 @@ export function checkCurrent(db: Database.Database) {
     if (card.appearance) assert.ok(versions.get(p, "appearance", card.appearance.id, card.appearance.versionId));
     for (const entry of owners(card.body)) assert.ok(owner.get(...entry, p));
     for (const tag of card.cardTags?.tagIds ?? []) assert.equal(currentTags.get(JSON.stringify([p, tag]))?.deleted, false);
-    directory.admit(p, card);
+    directory.admit(p, card, raw);
   }
   return directory;
 }

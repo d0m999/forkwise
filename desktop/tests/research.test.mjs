@@ -230,14 +230,14 @@ test("跨重启执行最近四十步，第 41 步拒绝，截断重做仍能读�
 });
 
 // 在真实的 Page 首版上产生 Yjs 增量。独立进程避免同进程重复加载打包版 Yjs。
-function edit(f, text, picture = false, transferId) {
+function edit(f, text, picture = false, transferId, attributes = { bold: true }) {
   const projectId = transferId ? "second" : "first";
   const page = transferId ? f.store.read({ type: "body", projectId, id: "two", activation: f.store.activation }, f.actor) : f.body();
   const input = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { readFileSync } from "node:fs";
     import * as Y from "yjs";
     import { createCanvas } from "@napi-rs/canvas";
-    const { page, text, picture, transferId } = JSON.parse(readFileSync(0, "utf8"));
+    const { page, text, picture, transferId, attributes } = JSON.parse(readFileSync(0, "utf8"));
     const doc = new Y.Doc();
     Y.applyUpdate(doc, Buffer.from(page.state, "base64"));
     const vector = Y.encodeStateVector(doc);
@@ -255,7 +255,7 @@ function edit(f, text, picture = false, transferId) {
     }
     const original = map.get(blocks[0].id).get("prop:text");
     original.delete(0, original.length);
-    original.insert(0, text, { bold: true });
+    original.insert(0, text, attributes);
     blocks[0].native.props.text.delta = original.toDelta();
     blocks[0].text = text;
     const uploads = [];
@@ -273,7 +273,7 @@ function edit(f, text, picture = false, transferId) {
       uploads.push({ id:"png", ticket:"ticket", block:"image", name:"原始图.png", mime:"image/png", base64:data });
     }
     console.log(JSON.stringify({ blocks, uploads, update:Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64") }));
-  `], { input: JSON.stringify({ page, text, picture, transferId }), encoding: "utf8" }));
+  `], { input: JSON.stringify({ page, text, picture, transferId, attributes }), encoding: "utf8" }));
   const followers = f.read(projectId).drawings.map(d => ({ id: d.id, pose: d.item.versionId, attachment: d.attachment.versionId }));
   return f.command("body.edit", { ...input, id: page.id, expected: page.version, previous: page.digest, group: randomUUID(), followers }, projectId);
 }
@@ -1114,8 +1114,8 @@ test("调宽只改位置版本，撤销正文后再撤销调宽仍保留现行�
   f.close();
   const file = join(f.profile, "Workspace Verified.json");
   const marker = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(marker[0], "forkwise.w3.verified.2");
-  marker[0] = "forkwise.w3.verified.1";
+  assert.equal(marker[0], "forkwise.w3.verified.3");
+  marker[0] = "forkwise.w3.verified.2";
   writeFileSync(file, JSON.stringify(marker));
   f.reopen();
   assert.equal(f.store.admission, "full");
@@ -1141,4 +1141,91 @@ test("几何提交在锁内拒绝另一连接未换版本的正文修改，原�
     assert.equal(db.prepare("SELECT value FROM mapping_cards WHERE id='one'").pluck().get(), external);
     assert.equal(db.prepare("SELECT count(*) FROM mapping_receipts WHERE command_id=?").pluck().get(move.commandId), 0);
   });
+});
+
+test("多字节标题与正文内存在完全相同的嵌套 item，移动只替换顶层并能重演", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("card.title", { id: "one", expected: f.card().versionId, group: "title", title: "甲🧭\n乙" }));
+  await f.run(edit(f, "先有预览，保持高度"));
+  const original = f.card().item;
+  await f.run(edit(f, "前缀🎯与中文", false, undefined, { item: original }));
+  const body = f.body();
+  const raw = () => f.inspect(db => db.prepare("SELECT value FROM mapping_cards WHERE id='one'").pluck().get());
+  const before = raw();
+  const token = '"item":' + JSON.stringify(original);
+  assert.equal(before.split(token).length, 3);
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  await f.run(f.command("card.move", { id: "one", expected: original.versionId, x: 12345.75, y: -33, followers: [] }));
+  const after = f.card().item;
+  assert.equal(raw(), before.slice(0, before.lastIndexOf(token)) + '"item":' + JSON.stringify(after) +
+    before.slice(before.lastIndexOf(token) + token.length));
+  assert.deepEqual(f.body(), body);
+  f.close();
+  writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.card().item, after);
+  await f.history("undo");
+  assert.deepEqual(f.card().item.pose, original.pose);
+  assert.deepEqual(f.body(), body);
+});
+
+test("只调宽按新标题和标签增高，保留手调下限，撤销重做与再调宽不改正文", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("card.title", { id: "one", expected: f.card().versionId, group: "title", title: "甲".repeat(12) }));
+  await f.run(f.command("tag.create", { payload: { id: "tagA", name: "GPU", cardId: "one" },
+    expected: { cardTags: null }, revision: f.read().project.revision }));
+  const move = size => f.run(f.command("card.move", { id: "one", expected: f.card().item.versionId,
+    x: 4, y: 6, followers: [], size }));
+  await move({ width: 300, height: 78 });
+  const body = f.body();
+  const original = f.card();
+  const narrow = { width: 150, height: 102, layout: { titleHeight: 76, widthOnly: true } };
+  await assert.rejects(move({ ...narrow, height: 78 }), /INVALID_SIZE/);
+  await move(narrow);
+  assert.deepEqual(f.card().item.heightPolicy, { manualHeight: 78, necessaryHeight: 102 });
+  assert.deepEqual(f.card().item.pose, { x: 4, y: 6, width: 150, height: 102 });
+  await f.history("undo");
+  assert.deepEqual(f.card().item.pose, original.item.pose);
+  await f.history("redo");
+  assert.equal(f.card().item.pose.height, 102);
+  f.reopen();
+  await move({ width: 300, height: 78, layout: { titleHeight: 52, widthOnly: true } });
+  assert.deepEqual(f.card().item.pose, original.item.pose);
+  assert.deepEqual(f.body(), body);
+});
+
+test("同版正文的旧规则片段失效，按需重建后可复用", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(edit(f, "甲".repeat(596) + "30 m²"));
+  const scope = { projectId: "first", activation: f.store.activation };
+  const read = () => f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
+  const body = f.body();
+  const put = () => f.store.cache({ type: "preview.put", ...scope, id: "one", version: body.version, epoch: read().epoch,
+    preview: { truncated: true, snapshot: { type: "slice", workspaceId: "first", pageId: "body:one", content: [
+      { type: "block", id: body.blocks[0].id, flavour: "affine:paragraph", props: { text: "甲".repeat(596) }, children: [] },
+    ] } } }, f.actor);
+  await put();
+  f.close();
+  const db = new Database(join(f.profile, "Canvas Previews/previews.sqlite"), {
+    fileMustExist: true, nativeBinding: join(app, "better_sqlite3.node"),
+  });
+  try {
+    const { project, doc, version, payload } = db.prepare("SELECT * FROM slices").get();
+    const old = JSON.parse(payload);
+    old.snapshot.content[0].props.text += "30 m";
+    const text = JSON.stringify(old);
+    const checksum = createHash("sha256").update(JSON.stringify([2, project, doc, version, text])).digest("hex");
+    db.prepare("UPDATE slices SET payload=?,checksum=?").run(text, checksum);
+  } finally { db.close(); }
+  f.reopen();
+  assert.equal(read().items[0].status, "waiting");
+  await put();
+  f.reopen();
+  assert.equal(read().items[0].status, "ready");
+  assert.deepEqual(f.body(), body);
 });

@@ -11,11 +11,13 @@ const encoder = new TextEncoder();
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // 行内格式可以把符号、整数、小数和单位分成多个 Delta。截取和排版共享连续文本的边界。
-// 单位允许倍率、跨文字系统的字母、组合符、上标和乘除连接符。保守地连同相接的单位文字一起保留。
-const unit = /(?:(?![至到])[\p{L}\p{M}\p{No}°℃℉⁺⁻])+(?:\^[-+]?\d+)?/u;
-const compound = unit.source + "(?:\\s*[/／⁄·⋅×*]\\s*" + unit.source + ")*";
-const value = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:\s*[%％‰])?/u;
-const amount = value.source + "(?:\\s*" + compound + ")?";
+// 中文计量词在单位结束时停下，避免把“2026年市场预计…”整句包进不可换行的数值。
+const measure = /(?:个百分点|百分點|基点|基點|人民币|美元|欧元|日元|港币|港元|英镑|千瓦时|千瓦|瓦时|平方公里|平方米|立方米|平方千米|英尺|英寸|盎司|毫升|毫克|纳米|公斤|公顷|公里|小时|分钟|年度|季度|个月|[年月日天周季时分秒元股手吨克米升瓦度台辆套件个家人户份枚倍点次亩笔张])/u;
+const symbol = /(?:(?!\p{Script=Han})[\p{L}\p{M}\p{No}°℃℉⁺⁻㍱-㏿])+(?:\^[-+]?\d+)?/u;
+const unit = "(?:" + measure.source + "|" + symbol.source + "|[%％‰])";
+const compound = unit + "(?:\\s*[/／⁄·⋅×*]\\s*(?:\\p{Nd}+\\s*)?" + unit + ")*";
+const value = /(?:[+＋−–－-]\s*)?(?:(?:人民币|美元|欧元|日元|港币|港元|USD|CNY|HKD|RMB|[$¥￥€£])\s*)?[+＋−－-]?\p{Nd}[\p{Nd},，]*(?:[.．]\p{Nd}+)?(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u;
+const amount = value.source + "(?:\\s*(?:[十百千]?[万萬]?[亿億]|[十百千]?[万萬]|[十百千](?!瓦)))?(?:\\s*" + compound + ")?";
 export const quantity = new RegExp(amount + "(?:\\s*[–—~～至到－-]\\s*" + amount + ")?", "gu");
 type Run = { insert: string; attributes?: Record<string, unknown> };
 type Rich = string | { delta: Run[] };

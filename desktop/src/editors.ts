@@ -194,6 +194,7 @@ export class Editors {
   private held = false;
   private blockedPointer: number | undefined;
   private changed = false;
+  private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Map<string, Gesture>();
   private resumeUpdate: (() => void) | undefined;
   private restoring = false;
@@ -266,6 +267,25 @@ export class Editors {
         beforeResize: context => {
           const card = this.scene?.cards.find(c => c.item.id === view.model.id);
           context.set({ minHeight: card?.item.heightPolicy?.necessaryHeight ?? 52 });
+        },
+        onResizeMove: context => {
+          const card = this.scene?.cards.find(c => c.item.id === view.model.id);
+          const title = view.querySelector<HTMLElement>(".reference-card > strong");
+          if (!card || !title) return context.default(context);
+          const { newBound, handle, constraint } = context;
+          const width = Math.max(constraint.minWidth, Math.min(newBound.w, constraint.maxWidth));
+          // 按实际标题样式在新宽度排版。只计两侧边框和一行标签，不测量正文预览。
+          title.style.width = width - 2 + "px";
+          const titleHeight = title.offsetHeight + 2;
+          title.style.removeProperty("width");
+          const minHeight = titleHeight + (card.cardTags?.tagIds.length ? 26 : 0);
+          const widthOnly = !context.lockRatio && (handle === "left" || handle === "right");
+          if (widthOnly) {
+            const policy = card.item.heightPolicy;
+            newBound.h = policy?.manualHeight ?? policy?.previewFloor ?? context.originalBound.h;
+          }
+          this.resize = { item: card.item.id, width, layout: { titleHeight, widthOnly } };
+          context.default({ ...context, constraint: { ...constraint, minHeight } });
         },
       }),
     });
@@ -505,6 +525,8 @@ export class Editors {
 
   private captureBoard(scene: Research): Gesture | undefined {
     const doc = this.board.spaceDoc;
+    const resize = this.resize;
+    delete this.resize;
     const { blocks } = tree(doc);
     const previous = scene.canvas.digest;
     const update = encodeBytes(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(decodeBytes(scene.canvas.state))));
@@ -525,7 +547,8 @@ export class Editors {
       const [x, y, width, height] = JSON.parse(String(block.get("prop:xywh")));
       const prior = moves.get(card.id)?.size ?? card.item.pose;
       const resized = width !== prior.width || height !== prior.height;
-      return { type: "card.move", id: card.id, x, y, expected: card.item.versionId, ...(resized && { size: { width, height } }),
+      const layout = resize?.item === card.item.id && resize.width === width ? resize.layout : undefined;
+      return { type: "card.move", id: card.id, x, y, expected: card.item.versionId, ...(resized && { size: { width, height, layout } }),
         followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } };
     }
     const drawn = projectDrawings(doc);

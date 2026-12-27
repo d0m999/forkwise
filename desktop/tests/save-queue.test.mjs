@@ -13,7 +13,7 @@ const entry = join(root, "queue.cjs");
 await build({
   stdin: { contents: `
     export { CanvasPreviews } from "./src/canvas-previews";
-    export { limitPreview } from "./src/preview-slice";
+    export { limitPreview, quantity } from "./src/preview-slice";
     export { SearchSession } from "./src/search-session";
     export { SaveQueue } from "./src/save-queue";
     export { MAX_COMMAND } from "./src/bridge";
@@ -29,7 +29,7 @@ await build({
     context.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export function openDB() {}" }));
   } }],
 });
-const { CanvasPreviews, limitPreview, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
+const { CanvasPreviews, limitPreview, quantity, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
   const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
@@ -1383,7 +1383,7 @@ test("离屏空卡的新草稿优先，早到回执不抢占新稿，重读冲�
 test("C2 跨行内格式的区间不能拆开，表格末列为单位时整表省略，附件保留文件名", () => {
   const apply = (...content) => limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content });
   const block = (flavour, props) => ({ type: "block", id: flavour, flavour: "affine:" + flavour, props, children: [] });
-  for (const value of ["3元/股至5元/股", "3%到5%", "−12.50%", "30 m²", "30 m³", "12万kWh", "18 GWh/年", "10 kg·m⁻²", "20 Wh/m²", "65 kW⋅h", "15万千瓦时／年"]) {
+  for (const value of ["3元/股至5元/股", "3%到5%", "−12.50%", "30 m²", "30 m³", "12万kWh", "18 GWh/年", "10 kg·m⁻²", "20 Wh/m²", "65 kW⋅h", "15万千瓦时／年", "12 ㎡", "10⁻³ mol/L"]) {
     const start = "甲".repeat(601 - value.length);
     const item = apply(block("paragraph", { text: { delta: [
       { insert: start + value.slice(0, 2), attributes: { bold: true } }, { insert: value.slice(2) },
@@ -1481,7 +1481,7 @@ test("拖动尺寸低于必要高度被拒后允许回查放弃并继续保存",
 for (const type of ["search.record", "search.delete", "search.clear"]) {
   test(type + " 失败后自动保存条件不能抹去历史重试", async t => {
     const query = { text: "甲", tagIds: [] };
-    const state = { current: query, versionId: "v1" };
+    const state = { current: query, versionId: "v1", history: [{ id: "entry" }], removed: null };
     let first = true;
     globalThis.window = { forkwise: {
       readResearch: async input => input.type === "receipt" ? null : structuredClone(state),
@@ -1504,3 +1504,74 @@ for (const type of ["search.record", "search.delete", "search.clear"]) {
     assert.equal(session.retry, undefined);
   });
 }
+
+test("数量保护跨倍率空格和数字分母，中文正文仍可换行和按 600 字切片", () => {
+  const apply = text => limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content: [
+    { type: "block", id: "p", flavour: "affine:paragraph", props: { text }, children: [] },
+  ] });
+  for (const [n, value] of [[597, "12万 kWh"], [596, "12 万 kWh"], [598, "5元/100股"], [594, "15 kWh/100km"]]) {
+    const prefix = "甲".repeat(n);
+    const result = apply(prefix + value);
+    assert.equal(result.snapshot.content[0]?.props.text, prefix, value);
+  }
+  for (const token of ["2026年", "30 平方米", "15 kWh/100km", "50%", "12万千瓦时"]) {
+    const text = token + "市场预计公司营业收入持续增长".repeat(60);
+    assert.equal([...text.matchAll(quantity)][0][0], token);
+    assert.equal(apply(text).snapshot.content[0]?.props.text, text.slice(0, 600));
+  }
+});
+
+test("清空历史或再次删除后淘汰失效的重试，不阻塞后续失败", async t => {
+  const query = { text: "甲", tagIds: [] };
+  let state = { current: query, versionId: "v1", history: [{ id: "a" }, { id: "b" }], removed: { id: "undo1" } };
+  globalThis.window = { forkwise: {
+    readResearch: async input => input.type === "receipt" ? null : structuredClone(state),
+    applyCommand: async cmd => {
+      if (cmd.type !== "search.clear") throw new Error("OFFLINE");
+      state = { ...state, versionId: "v2", history: [], removed: { id: "undo2" } };
+      return { searchState: state };
+    },
+  } };
+  t.after(() => { delete globalThis.window; });
+  const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+  await session.load();
+  const next = { type: "search.record", payload: { query, intent: "exit" } };
+  await session.write({ type: "search.delete", payload: { query, id: "a" } }, () => {});
+  await session.write({ type: "search.restore", payload: { undoId: "undo1" } }, () => {});
+  await session.write(next, () => {});
+  await session.write({ type: "search.clear", payload: { query } }, () => {});
+  assert.equal(session.retry, next);
+});
+
+test("迟到的删除回执在下笔条件保存前通知撤销入口，无需重发删除", async t => {
+  const query = { text: "甲", tagIds: [] };
+  let state = { current: query, versionId: "v1", history: [{ id: "a" }], removed: null };
+  let prior, attempts = 0;
+  globalThis.window = { forkwise: {
+    readResearch: async input => {
+      if (input.type !== "receipt") return structuredClone(state);
+      if (!attempts++) throw new Error("OFFLINE");
+      assert.deepEqual(input.request, prior);
+      return { searchState: state };
+    },
+    applyCommand: async cmd => {
+      if (cmd.type === "search.delete") {
+        assert.equal(prior, undefined);
+        prior = cmd;
+        state = { ...state, versionId: "v2", history: [], removed: { id: "undo2" } };
+        throw new Error("OFFLINE");
+      }
+      assert.equal(cmd.expected, "v2");
+      return { searchState: { ...state, versionId: "v3" } };
+    },
+  } };
+  t.after(() => { delete globalThis.window; });
+  const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+  await session.load();
+  await session.write({ type: "search.delete", payload: { query, id: "a" } }, () => {});
+  const events = [];
+  await session.write({ type: "search.save", payload: { query } }, (view, confirmed) =>
+    events.push([confirmed?.type, view?.removed?.id]));
+  assert.deepEqual(events, [["search.delete", "undo2"], ["search.save", "undo2"]]);
+  assert.equal(session.retry, undefined);
+});

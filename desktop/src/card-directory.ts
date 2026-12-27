@@ -29,6 +29,7 @@ function projectCard(card: Card): CardIndex {
 export class CardDirectory {
   cache?: PreviewCache;
   readonly legacy = new Set<string>();
+  private readonly offsets = new Map<string, number>();
   private readonly images = new Map<string, string[]>();
   private readonly projects = new Map<string, { revision: number; cards: Map<string, CardIndex> }>();
   constructor(db?: Database.Database) {
@@ -37,14 +38,30 @@ export class CardDirectory {
     }
   }
 
-  admit(project: string, card: Card) {
+  admit(project: string, card: Card, raw?: string) {
+    // W3 写入使用 JSON.stringify。按顶层键序构造前缀，不能在正文中查找第一个同名 item。
+    const fields = Object.entries(card);
+    const preceding = fields.slice(0, fields.findIndex(([key]) => key === "item"));
+    const prefix = JSON.stringify(Object.fromEntries(preceding)).slice(0, -1) + (preceding.length ? "," : "") + '"item":';
+    const key = JSON.stringify([project, card.id]);
+    // 准入使用原行核对。正常写入已在提交前逐字节核过整行，无需再次序列化整卡。
+    if (raw === undefined || raw.startsWith(prefix + JSON.stringify(card.item))) this.offsets.set(key, Buffer.byteLength(prefix));
+    else this.offsets.delete(key);
     this.projects.get(project)!.cards.set(card.id, projectCard(card));
     const ids: string[] = [];
     for (const block of card.body.blocks) {
       if (block.type === "image") ids.push(String(block.assetId));
       if (ids.length === 2) break;
     }
-    this.images.set(JSON.stringify([project, card.id]), ids);
+    this.images.set(key, ids);
+  }
+
+  offset(project: string, pose: PoseChange) {
+    const card = this.projects.get(project)?.cards.get(pose.id);
+    const offset = this.offsets.get(JSON.stringify([project, pose.id]));
+    if (offset === undefined || !card || card.body.id !== pose.body.id || card.body.versionId !== pose.body.versionId ||
+        card.item.versionId !== pose.before.versionId || card.item.id !== pose.before.id) throw new Error("CONFLICT");
+    return offset;
   }
 
   permits(project: string, id: string, asset: string) {
@@ -81,6 +98,7 @@ export class CardDirectory {
     else if (before) {
       current.cards.delete(before.id);
       this.images.delete(JSON.stringify([id, before.id]));
+      this.offsets.delete(JSON.stringify([id, before.id]));
     }
     for (const pair of changed) this.admit(id, pair.after);
     current.revision = revision;

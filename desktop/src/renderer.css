@@ -557,5 +557,9 @@ main .search-panel .narrow-only { display: none; }
 .result-tags .tag-pill[hidden] { display: none; }
 .result-tags .tag-more { flex: none; font: 12px/20px system-ui; color: var(--muted); }
 .affine-page-viewport .search-expanded { display: block !important; }
+.affine-list-rich-text-wrapper:has(+ .search-expanded) .toggle-icon[data-collapsed="true"] > svg,
+.affine-list-rich-text-wrapper:has(+ .search-toggle-expanded):has(.toggle-icon[data-collapsed="true"]) > .affine-list-block__prefix > svg {
+  rotate: 90deg;
+}
 .affine-page-viewport textarea.block-caption-editor:has(+ .search-caption) { display: none; }
 .search-caption { display: block; font: var(--affine-font-sm) system-ui; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -26,11 +26,10 @@ const keyOf = (table: string, keys: Key[]) => JSON.stringify([table, ...keys]);
 const rowHash = (row: Field[]) => hash(JSON.stringify(row.map(value =>
   Buffer.isBuffer(value) ? ["blob", value.length, hash(value)] : value)));
 
-type MovedRows = Map<string, { first: string; last: string }>;
+type Movement = { offset: number; first: Buffer; last: Buffer };
+type MovedRows = Map<string, Movement>;
 
 export function inventory(db: Database.Database, moved?: MovedRows) {
-  const prior = db.prepare<[string, string, string, string], string>(
-    "SELECT json_replace(?, '$.item', json(?)) WHERE (? -> '$.item') = ?").pluck();
   const rows: Inventory = new Map();
   for (const [table, ids] of primaryKeys(db)) {
     const scan = db.prepare<[], Field[]>("SELECT * FROM " + table).raw();
@@ -40,10 +39,11 @@ export function inventory(db: Database.Database, moved?: MovedRows) {
       const movement = moved?.get(key);
       if (movement) {
         // 只在原有全表核对阶段取完整行。以首个 item 还原整行，核对未动字节的原始摘要。
-        const text = row[2] as string;
-        const original = prior.get(text, movement.first, text, movement.last);
-        assert.ok(original, "几何与末版不一致");
-        row[2] = original;
+        const bytes = Buffer.from(row[2] as string);
+        const { offset, first, last } = movement;
+        const end = offset + last.length;
+        assert.ok(bytes.subarray(offset, end).equals(last), "几何与末版不一致");
+        row[2] = Buffer.concat([bytes.subarray(0, offset), first, bytes.subarray(end)]).toString();
       }
       rows.set(key, rowHash(row));
     }
@@ -73,7 +73,7 @@ export class VerifiedRows {
 
   batch() {
     const verified = new Map<string, string | undefined>();
-    let movement: { key: string; first: string; last: string } | undefined;
+    let movement: { key: string; value: Movement } | undefined;
     const verify = (table: string, keys: Key[], expected?: Field[]) => {
       let read = this.reads.get(table);
       if (!read) {
@@ -87,18 +87,21 @@ export class VerifiedRows {
       verified.set(keyOf(table, keys), row && rowHash(row));
     };
     return {
-      move: (id: string, project: string, first: string, last: string) => {
+      move: (id: string, project: string, offset: number, first: Buffer, last: Buffer) => {
         const key = keyOf("mapping_cards", [id]);
-        const current = this.db.prepare<[string, string], string>(
-          "SELECT value -> '$.item' FROM mapping_cards WHERE id=? AND project_id=?").pluck().get(id, project);
-        if (current !== last || this.db.pragma("data_version", { simple: true }) !== this.initialVersion ||
-            !this.rows.has(key) || (this.moved.get(key)?.last ?? first) !== first) throw new Error("CONFLICT");
-        movement = { key, first: this.moved.get(key)?.first ?? first, last };
+        const previous = this.moved.get(key);
+        if (this.db.pragma("data_version", { simple: true }) !== this.initialVersion || !this.rows.has(key) ||
+            previous && (previous.offset !== offset || !previous.last.equals(first))) throw new Error("CONFLICT");
+        const current = this.db.prepare<[number, number, string, string], Buffer>(
+          "SELECT substr(CAST(value AS BLOB),?,?) FROM mapping_cards WHERE id=? AND project_id=?")
+          .pluck().get(offset + 1, last.length, id, project);
+        if (!current?.equals(last)) throw new Error("CONFLICT");
+        movement = { key, value: { offset, first: previous?.first ?? first, last } };
       },
       put: (table: string, ...row: Field[]) => verify(table, this.keys.get(table)!.map(i => row[i] as Key), row),
       remove: (table: string, ...keys: Key[]) => verify(table, keys),
       publish: () => {
-        if (movement) this.moved.set(movement.key, { first: movement.first, last: movement.last });
+        if (movement) this.moved.set(movement.key, movement.value);
         for (const [key, digest] of verified) {
           this.moved.delete(key);
           if (digest) this.rows.set(key, digest);
@@ -132,8 +135,8 @@ export function fileDigest(file: string) {
 }
 
 export function verification(path: string, activation: string, schema: string) {
-  // 几何增量扩展了历史格式。旧版不能凭同一份 DDL 跳过这类操作的重演。
-  const record = (digest: (string | number)[]) => JSON.stringify(["forkwise.w3.verified.2", activation, schema, ...digest]);
+  // 几何增量及调宽时的标题测量扩展了历史格式。旧版不能凭同一份 DDL 跳过重演。
+  const record = (digest: (string | number)[]) => JSON.stringify(["forkwise.w3.verified.3", activation, schema, ...digest]);
   const safe = () => {
     const info = lstatSync(path, { throwIfNoEntry: false });
     return !info || info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 &&

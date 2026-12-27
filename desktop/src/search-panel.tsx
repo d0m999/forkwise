@@ -53,15 +53,15 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   };
   const cards = new Map(scene.cards.map(card => [card.id, card]));
   const untitled = t("未命名卡片", "Untitled card");
-  const write = (edit: SearchEdit) => session.write(edit, saved => {
+  const write = (edit: SearchEdit) => session.write(edit, (saved, confirmed) => {
     setSaveError(!saved || !!session.retry);
     if (saved) {
       setState(saved);
-      if (edit.type === "search.clear" || edit.type === "search.delete") {
+      if (confirmed.type === "search.clear" || confirmed.type === "search.delete") {
         undoTime.current = 8000;
         setRemoved(saved.removed!.id);
       }
-      if (edit.type === "search.restore") setRemoved("");
+      if (confirmed.type === "search.restore") setRemoved("");
     }
   });
   const exit = async () => {
@@ -71,6 +71,8 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     if (live.current) close();
   };
   useLayoutEffect(() => {
+    // 清词、移除标签或关闭浮层时，原按钮可能从 DOM 消失。保留仍在对话框内的焦点。
+    if (dialog.current?.open && document.activeElement === document.body) input.current?.focus();
     closing.current = exit;
     return () => { closing.current = undefined; };
   });
@@ -261,7 +263,8 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
         const retry = session.retry;
         if (!retry) return;
         await write(retry);
-        if (session.retry !== retry && query && "query" in retry.payload && retry.payload.query !== query) {
+        if (live.current && session.query === query && session.retry !== retry &&
+            query && "query" in retry.payload && retry.payload.query !== query) {
           await write({ type: "search.save", payload: { query } });
         }
       }}>{t("未能保存搜索记录 · 重试", "Save failed · Retry")}</button>}

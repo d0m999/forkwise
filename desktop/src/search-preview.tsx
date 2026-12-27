@@ -54,6 +54,7 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const body = useRef<HTMLElement>(null);
+  const automatic = useRef<number | undefined>(undefined);
   useEffect(() => {
     let live = true;
     setFailed(false);
@@ -71,17 +72,19 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
     const node = body.current;
     if (!blocks || !node) return;
     const locate = () => {
-      if (!node.clientHeight) return false;
-      if (scroll.top !== undefined) node.scrollTop = scroll.top;
-      else {
-        node.scrollTop = 0;
-        node.querySelector("mark[data-current=true]")?.scrollIntoView({ block: "center" });
+      if (!node.clientHeight) { automatic.current = undefined; return; }
+      if (scroll.top !== undefined) {
+        node.scrollTop = scroll.top;
+        return;
       }
-      return true;
+      // 自动定位保存命中序号，不能把宽窗的像素位置当成窄窗里用户主动滚动的进度。
+      const hit = node.querySelector("mark[data-current=true]");
+      node.scrollTop = hit ? node.scrollTop + hit.getBoundingClientRect().top -
+        node.getBoundingClientRect().top - node.clientHeight / 2 : 0;
+      automatic.current = node.scrollTop;
     };
-    if (locate()) return;
-    // 窄窗先渲染隐藏的整栏阅读区。首次显示时再定位一次，随后允许自由滚动。
-    const visible = new ResizeObserver(() => { if (locate()) visible.disconnect(); });
+    locate();
+    const visible = new ResizeObserver(locate);
     visible.observe(node);
     return () => visible.disconnect();
   }, [blocks, index, scroll]);
@@ -94,7 +97,11 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
   let segment = 0;
   const content = (text: string) => marked(text, hits.get(segment++) ?? [], 0, current);
   return <article className="search-body" tabIndex={0} ref={body} onScroll={event => {
-    if (blocks && event.currentTarget.clientHeight) scroll.top = event.currentTarget.scrollTop;
+    const node = event.currentTarget;
+    if (blocks && node.clientHeight && (scroll.top !== undefined ||
+        automatic.current !== undefined && node.scrollTop !== automatic.current)) {
+      scroll.top = node.scrollTop;
+    }
   }}>
     <h2>{marked(row.title || t("未命名卡片", "Untitled card"), row.titleHits)}</h2>
     {failed ? <button onClick={() => setAttempt(n => n + 1)}>{t("预览失败 · 重试", "Preview failed · Retry")}</button> :
@@ -140,6 +147,8 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
           for (let parent = target.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
             if (!parent.matches(".affine-block-children-container[id^=list-children-]")) continue;
             parent.classList.add("search-expanded");
+            const list = parent.closest("affine-list");
+            if (list?.model.props.type === "toggle") parent.classList.add("search-toggle-expanded");
             expanded.add(parent);
           }
         }
@@ -185,7 +194,7 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      for (const parent of expanded) parent.classList.remove("search-expanded");
+      for (const parent of expanded) parent.classList.remove("search-expanded", "search-toggle-expanded");
       for (const layer of captions.values()) layer.remove();
       CSS.highlights.delete("forkwise-hits");
       CSS.highlights.delete("forkwise-current");

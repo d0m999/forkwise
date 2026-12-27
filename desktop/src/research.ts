@@ -403,13 +403,20 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       const item = current.item;
       expect(cmd.expected === item.versionId && (!cmd.native || cmd.native.previous === canvas?.digest));
       checkFollowers(current, cmd.followers);
-      const pose = { ...item.pose, x: cmd.x, y: cmd.y, ...cmd.size };
+      const pose = { ...item.pose, x: cmd.x, y: cmd.y, ...(cmd.size && { width: cmd.size.width, height: cmd.size.height }) };
       expect(!isDeepStrictEqual(pose, item.pose), "NO_CHANGE");
       const moved = { ...item, pose, versionId: randomUUID() };
       if (cmd.size) {
-        const necessaryHeight = item.heightPolicy?.necessaryHeight ?? 52;
+        const { layout } = cmd.size;
+        const policy = item.heightPolicy;
+        const necessaryHeight = layout ? layout.titleHeight + (current.cardTags?.tagIds.length ? 26 : 0) :
+          policy?.necessaryHeight ?? 52;
         expect(pose.height >= necessaryHeight, "INVALID_SIZE");
-        moved.heightPolicy = { necessaryHeight, manualHeight: pose.height };
+        if (layout?.widthOnly) {
+          const floor = policy?.manualHeight ?? policy?.previewFloor ?? item.pose.height;
+          expect(pose.height === Math.max(floor, necessaryHeight), "INVALID_SIZE");
+          moved.heightPolicy = { ...(policy ?? { manualHeight: floor }), necessaryHeight };
+        } else moved.heightPolicy = { necessaryHeight, manualHeight: pose.height };
       }
       meta.poseChange = { id: current.id, title: current.title, body: current.body, before: item, after: moved };
     } else {
