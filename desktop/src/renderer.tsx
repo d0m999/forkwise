@@ -26,6 +26,10 @@ type ProjectLoad = {
 type PendingAccess = "pending" | "restricted" | "unverified";
 type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
 
+function awaitingReceipt(stage: CreationState["stage"]) {
+  return stage === "pending" || stage === "unverified" || stage === "restricted";
+}
+
 async function pendingAccess(dir: Directory, request: Creation): Promise<PendingAccess> {
   if (request.activation !== dir.activation) return "restricted";
   if (dir.projects.some(p => p.id === request.projectId)) return "pending";
@@ -50,7 +54,7 @@ function Workbench() {
   const queue = useRef<SaveQueue | undefined>(undefined);
   // 空闲状态也换一个标识，避免一次完整切换前发出的旧目录在切换失败后重新显示失权研究。
   const switching = useRef<{ load?: ProjectLoad }>({});
-  const directoryReads = useRef(new Set<Set<string>>());
+  const directoryReads = useRef(new Set<Map<string, Directory["projects"][number] | undefined>>());
   const pendingImage = useRef<Promise<void> | undefined>(undefined);
   const failedImages = useRef<ImageImport[]>([]);
   const creating = useRef(false);
@@ -309,11 +313,10 @@ function Workbench() {
     const active = queue.current;
     if (revoked.current || active && active.scope.activation !== activation) return;
     if (active?.scope.projectId === id) { revoke(); return; }
-    for (const hidden of directoryReads.current) hidden.add(id);
+    for (const changes of directoryReads.current) changes.set(id, undefined);
     setDirectory(prev => prev?.activation === activation ? { ...prev, projects: prev.projects.filter(p => p.id !== id) } : prev);
     const current = tracking.current;
-    const pending = current?.request.activation === activation && current.request.projectId === id &&
-      (current.stage === "pending" || current.stage === "unverified" || current.stage === "restricted");
+    const pending = current?.request.activation === activation && current.request.projectId === id && awaitingReceipt(current.stage);
     // 回执未确认时保留原号原参。换掉阶段对象，作废拒绝前已发出的创建权限查询。
     if (pending) track({ request: current.request, stage: "restricted" });
     else if (current?.request.activation === activation) withdrawProject(id);
@@ -329,15 +332,23 @@ function Workbench() {
   }
 
   async function readDirectory(creation?: ProjectScope) {
-    // 只屏蔽请求发出后明确被拒的项目。下一次目录可重新核准，其他项目仍按本次结果处理。
-    const hidden = new Set<string>();
-    directoryReads.current.add(hidden);
+    const q = queue.current;
+    const changes = new Map<string, Directory["projects"][number] | undefined>();
+    directoryReads.current.add(changes);
     try {
       const list = await window.forkwise.readResearch(creation ? { type: "directory", creation } : { type: "directory" });
-      if (!hidden.size) return list;
-      return { ...list, projects: list.projects.filter(p => !hidden.has(p.id)),
-        ...(creation && hidden.has(creation.projectId) && { creationAllowed: false }) };
-    } finally { directoryReads.current.delete(hidden); }
+      // 即使本次切换已经作废，也须处理服务对原创建的明确拒绝。目录缺项并不能说明创建被拒。
+      if (creation && list.creationAllowed === false && creation.activation === list.activation && q === queue.current) {
+        hideProject(creation);
+      }
+      if (!changes.size) return list;
+      const projects = new Map(list.projects.map(p => [p.id, p]));
+      for (const [id, project] of changes) {
+        if (project) projects.set(id, project);
+        else projects.delete(id);
+      }
+      return { ...list, projects: [...projects.values()] };
+    } finally { directoryReads.current.delete(changes); }
   }
 
   function refreshDirectory(list: Directory) {
@@ -345,6 +356,10 @@ function Workbench() {
     if (q && (list.activation !== q.scope.activation || !list.projects.some(p => p.id === q.scope.projectId))) {
       revoke();
       return;
+    }
+    // 先拒绝又重新授权时，在途旧目录既不能补回旧名称，也不能删掉新核准的项目。
+    for (const changes of directoryReads.current) {
+      for (const id of changes.keys()) changes.set(id, list.projects.find(p => p.id === id));
     }
     // 一旦观察到切换目标失权，本次读取始终作废。再次授权需要重新选择。
     const loading = switching.current.load;
@@ -360,11 +375,11 @@ function Workbench() {
     if (host.current) setDirectory(list);
   }
 
-  async function refreshAccess() {
+  async function refreshAccess(creation?: ProjectScope) {
     // 单个目标拒绝访问时，当前研究和整个会话可能仍有效。
     const q = queue.current;
     try {
-      const list = await readDirectory();
+      const list = await readDirectory(creation);
       if (!revoked.current && queue.current === q) refreshDirectory(list);
     } catch (failure) { if (queue.current === q && errorCode(failure) === "DENIED") revoke(); }
   }
@@ -544,10 +559,20 @@ function Workbench() {
                   }
                 } else if (stage !== "withdrawn") {
                   const access = await pendingAccess(list, request);
-                  if (transition === switching.current && q === queue.current && tracking.current === target) {
-                    if (transition.load) transition.load.creationPoll = { request, stage: access };
-                    if (access === "restricted" && request.activation === list.activation) hideProject(request);
-                    else if (stage !== access) track({ request, stage: access });
+                  const current = tracking.current;
+                  if (access === "restricted" && request.activation === list.activation) {
+                    // 改选研究或查回原号只会换阶段。原请求仍待确认时，明确拒绝依然有效。
+                    if (q === queue.current && current?.request === request && awaitingReceipt(current.stage)) hideProject(request);
+                    else if (q !== queue.current && queue.current?.scope.activation === request.activation &&
+                        (queue.current.scope.projectId === request.projectId || current?.request.commandId === request.commandId)) {
+                      void refreshAccess({ projectId: request.projectId, activation: request.activation });
+                    }
+                  } else if (transition === switching.current && q === queue.current && current === target) {
+                    if (transition.load) {
+                      transition.load.creationPoll = { request, stage: access };
+                      if (access === "pending") transition.load.denied?.delete(request.projectId);
+                    }
+                    if (stage !== access) track({ request, stage: access });
                   }
                 }
               }
