@@ -299,7 +299,7 @@ export class Editors {
           event.altKey || this.gfx.selection.editing) return;
       if (event.target === this.editor.host) {
         if (isSingleMindMapNode(this.gfx.selection.selectedElements)) return;
-      } else if (!(event.target instanceof Element && event.target.matches("edgeless-toolbar-widget"))) return;
+      } else if (!(event.target instanceof Element && event.target.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) return;
       event.stopPropagation();
     }, { signal: this.abort.signal });
     // 上游在 document 处理键盘和剪贴板。悬停激活的编辑器不能接管外部控件的输入。

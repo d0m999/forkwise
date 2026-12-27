@@ -333,6 +333,17 @@ main:has(.canvas:not([hidden]) ~ :not([hidden])):has(.actions-bar) { --feedback-
 }
 .feedback button { color: var(--focus); }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
+:where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: calc(100vh - var(--feedback-bottom, 90px) - 126px);
+}
+/* 跨页撤销可能带有很长的标题。让正文滚动，关闭按钮始终留在右上方。 */
+:where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback:has(> button:only-child > svg) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  & > button { position: sticky; top: 0; align-self: start; }
+}
 main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   max-height: max(50px, 100vh - var(--feedback-bottom, 90px) - 136px);
   overflow-y: auto;
@@ -389,4 +400,22 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   #project-navigation { gap: 0; padding: 4px; }
   #project-navigation section { display: flex; padding: 0; }
   .welcome h1 { font-size: 17px; }
+}
+@media (max-height: 325px) {
+  main:has(.canvas:not([hidden])[data-empty=false]) .feedback { padding-block: 0; }
+}
+/* 最低窗口的内容区只有 288px。借用导航下方、左侧操作栏上方的空位，保留 44px 按钮。 */
+@media (max-height: 313px) {
+  main:has(.canvas:not([hidden])[data-empty=false]) .feedback {
+    transform: none;
+    left: 8px;
+    bottom: 134px;
+    /* 三栏画布最窄 280px，右侧仍须容纳工具篮和两端的翻页箭头。 */
+    max-width: 128px;
+    max-height: calc(100vh - 242px);
+    padding-inline: 2px;
+    gap: 2px;
+    & button { white-space: normal; padding-inline: 2px; }
+    @media (560px < width <= 885px) { left: 174px; bottom: 136px; }
+  }
 }

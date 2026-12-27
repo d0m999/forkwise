@@ -530,9 +530,30 @@ function Workbench() {
   }
 
   useEffect(() => {
-    const resize = () => setWidth(window.innerWidth);
+    let frame: number | undefined;
+    const resize = () => {
+      setWidth(window.innerWidth);
+      // 只改高度也会裁掉已聚焦的操作。等反馈重排后只滚动它自身，不移动焦点。
+      const button = feedbackFocus.current;
+      if (frame !== undefined || !button || document.activeElement !== button) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (button.disabled || document.activeElement !== button) return;
+        const panel = button.closest<HTMLElement>(".feedback");
+        if (!panel) return;
+        const top = panel.getBoundingClientRect().top + panel.clientTop;
+        const rect = button.getBoundingClientRect();
+        const start = rect.top - top, end = rect.bottom - (top + panel.clientHeight);
+        if (start < 0 && end < 0) panel.scrollTop += Math.max(start, end);
+        else if (start > 0 && end > 0) panel.scrollTop += Math.min(start, end);
+      });
+    };
     window.addEventListener("resize", resize);
-    return () => { window.removeEventListener("resize", resize); host.current?.dispose(); };
+    return () => {
+      window.removeEventListener("resize", resize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      host.current?.dispose();
+    };
   }, []);
   useEffect(() => {
     if (denied) return;

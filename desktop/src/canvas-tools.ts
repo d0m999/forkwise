@@ -42,14 +42,117 @@ export function canvasTools(extensions: ExtensionType[]) {
     .concat(toolbar);
 }
 
+// 先保留原宽及对齐位置。向上也放不下时，找同一高度的横向空位，让上游菜单自己翻页。
+function menuPosition(bounds: DOMRect, anchor: number, right: number, height: number,
+  preferred: number, content: number, arrow: number, minimum: number, obstacles: DOMRect[]) {
+  const levels = obstacles.map(box => box.top).filter(y => y <= anchor).sort((a, b) => b - a);
+  obstacles.sort((a, b) => a.left - b.left);
+  let best: { width: number; x: number; y: number } | undefined;
+  for (const bottom of [anchor, ...levels.flatMap(y => [y - 4, y])]) {
+    if (bottom - height < bounds.top) continue;
+    const row = obstacles.filter(box => box.top < bottom && box.bottom > bottom - height);
+    let start = bounds.left;
+    for (const box of [...row, { left: bounds.right, right: bounds.right }]) {
+      const space = box.left - start;
+      // 翻页箭头悬停时有一半伸出面板，两端都要留出完整的命中区。
+      const inset = Math.min(space, preferred) < content ? arrow : 0;
+      // 上游以滚动区宽度翻页。收窄时只展示一个完整工具，避免任意步长跳过中间项。
+      const width = space - 2 * inset >= preferred ? preferred : minimum;
+      if (space - 2 * inset >= width) {
+        const x = Math.min(box.left - inset, Math.max(right, start + inset + width)) - right;
+        if (!best || width > best.width || width === best.width && Math.abs(x) < Math.abs(best.x)) {
+          best = { width, x, y: bottom - anchor };
+          if (width === preferred && !x) return best;
+        }
+      }
+      start = Math.max(start, box.right);
+    }
+  }
+  return best;
+}
+
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
 export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
   const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
   frames.createFrameOnViewportCenter = unavailable;
   frames.createFrameOnElements = () => { unavailable(); return undefined; };
 
+  const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
+  // 菜单挂在工具篮的 ShadowRoot 中。只在展开期间避让工作台两侧的按钮和随时出现的反馈。
+  let menuFrame: number | undefined;
+  const placeMenu = () => {
+    menuFrame = undefined;
+    if (canvas.hidden) return;
+    const basket = toolBasket();
+    const menu = basket?.shadowRoot?.querySelector("edgeless-mindmap-menu");
+    const clip = menu?.parentElement;
+    if (!basket || !menu || !clip) return;
+    const slide = menu.shadowRoot?.querySelector("edgeless-slide-menu");
+    const scroll = slide?.shadowRoot?.querySelector<HTMLElement>(".menu-container-scrollable");
+    const track = scroll?.querySelector<HTMLElement>(".slide-menu-content");
+    const next = slide?.shadowRoot?.querySelector<HTMLElement>(".next-slide-button");
+    if (slide && scroll && track && next && basket.toolbarContainer && scroll.clientWidth) {
+      // 用未移动的工具栏和完整内容求原宽，不能把上一次的收窄结果当作固有宽度。
+      const bounds = canvas.getBoundingClientRect();
+      const bar = basket.toolbarContainer.getBoundingClientRect();
+      const panel = slide.getBoundingClientRect();
+      // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
+      const content = track.clientWidth + 2 * (10 + 1);
+      const preferred = Math.min(menu.clientWidth, content);
+      const cells = menu.shadowRoot!.querySelectorAll<HTMLElement>(".media-item, .text-item, .mindmap-item");
+      const widest = Math.max(0, ...Array.from(cells, cell => cell.offsetWidth));
+      const arrow = next.offsetWidth / 2;
+      const minimum = widest + 2 * (arrow + 6);
+      const padding = arrow - scroll.parentElement!.clientLeft;
+      const controls = document.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .service, .feedback");
+      const boxes = Array.from(controls, el => el.getBoundingClientRect())
+        .filter(box => box.width && box.right > bounds.left && box.left < bounds.right);
+      const plan = menuPosition(bounds, bar.top, bar.left + (bar.width + menu.clientWidth) / 2,
+        panel.height, preferred, content, arrow, minimum, boxes);
+      const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";
+      const compact = plan && plan.width < preferred;
+      const width = compact ? `${plan.width}px` : "";
+      const visibility = plan ? "" : "hidden";
+      const previous = scroll.scrollLeft > 0;
+      const more = scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 1;
+      // 反馈变化不会触发上游工具栏 resize，须同步原有翻页按钮。进出动画仍由菜单控制。
+      if (slide.showPrevious !== previous) slide.showPrevious = previous;
+      if (slide.showNext !== more) slide.showNext = more;
+      if (slide.style.maxWidth !== width) {
+        // 悬停箭头占面板内侧各半个箭头宽。让实际滚动节点按原有工具格吸附，保留首尾边界。
+        slide.style.maxWidth = width;
+        scroll.parentElement!.style.paddingInline = compact ? `${padding}px` : "";
+        scroll.style.paddingRight = compact ? "0px" : "";
+        scroll.style.scrollSnapType = compact ? "x mandatory" : "";
+        for (const cell of cells) {
+          cell.style.scrollSnapAlign = compact ? "center" : "";
+          cell.style.scrollSnapStop = compact ? "always" : "";
+        }
+      }
+      if (clip.style.translate !== translate) clip.style.translate = translate;
+      if (clip.style.visibility !== visibility) clip.style.visibility = visibility;
+    }
+    menuFrame = requestAnimationFrame(placeMenu);
+  };
+  const stopMenu = () => {
+    if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
+    menuFrame = undefined;
+  };
+  const resize = gfx.viewport.resizeStarted.subscribe(({ width, height }) => {
+    if (!width || !height || canvas.hidden) stopMenu();
+    else if (menuFrame === undefined && toolBasket()?.shadowRoot?.querySelector("edgeless-mindmap-menu")) {
+      menuFrame = requestAnimationFrame(placeMenu);
+    }
+  });
+  canvas.addEventListener("click", event => {
+    if (canvas.hidden || menuFrame !== undefined) return;
+    const basket = toolBasket();
+    if (basket && event.composedPath().includes(basket)) menuFrame = requestAnimationFrame(placeMenu);
+  }, { capture: true, signal });
+  signal.addEventListener("abort", () => { resize.unsubscribe(); stopMenu(); });
+
   const cancelDrop = () => {
-    const basket = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
+    const basket = toolBasket();
     const menu = basket?.shadowRoot?.querySelector("edgeless-mindmap-menu");
     for (const drag of [basket?.draggableController, menu?.draggableController]) {
       const data = drag?.states.draggingElement?.data;
