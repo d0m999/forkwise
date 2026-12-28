@@ -776,7 +776,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (target.editor === host.current && canvas.current && !canvas.current.hidden) target.editor.locate(target.card);
     });
   }, [lookup, showCanvas]);
-  const rememberReading = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard, boardWidth);
+  const rememberReading = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard);
   function rememberBoard(value?: number) {
     if (!layout.saveBoard(value)) setNotice(t("写字板宽度未能保存，当前宽度仍保留。", "Could not save the board width. The current width is retained."));
   }
@@ -1128,55 +1128,57 @@ function Workbench({ root }: { root: HTMLElement }) {
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage} inert={!showPage}
         style={{ width: boardWidth }} onPointerDownCapture={() => mainInput("page")}>
         <header data-narrow={boardWidth < 430}>
-          <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
-          <button disabled={!written || back < 0} aria-label={t("后退", "Back")} onClick={() => void readAgain("back")}><ChevronLeft /></button>
-          <button disabled={!written || forward < 0} aria-label={t("前进", "Forward")} onClick={() => void readAgain("forward")}><ChevronRight /></button>
-          <h1>{written ? <>
-            <span>{readOnly ? t("只读原件", "Read-only original") :
-              bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
-            {written.title || name}
-          </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
-          {showPage && written && scene && <TagEditor key={written.id} card={written} scene={scene} t={t} locked={!!queue.current?.paused}
-            prepare={drain} undo={action => void travel("undo", action)} save={async op => {
-              const q = queue.current;
-              if (q && await drain() && q === queue.current) await q.command(op);
-            }} />}
-          {split && <details className="board-options" onKeyDown={event => {
-            if (event.key === "Escape") {
-              event.currentTarget.open = false;
-              event.currentTarget.querySelector("summary")!.focus();
-            }
-          }} onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-          }}>
-            <summary>{t("详情", "Details")}</summary>
-            <button className="island" onClick={event => {
-              rememberBoard();
-              event.currentTarget.parentElement!.querySelector("summary")!.focus();
-              event.currentTarget.closest("details")!.open = false;
-            }}>{t("恢复默认宽度", "Reset width")}</button>
-          </details>}
-          <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
-          <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
-            onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
-          <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
-            await pendingImage.current;
-            setFind(undefined);
-            host.current?.closePage();
-            setWriting(undefined);
-            onView("canvas");
-            setTogether(false);
-          }}><X /></button>
+          <div className="writing-actions">
+            <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
+            <button disabled={!written || back < 0} aria-label={t("后退", "Back")} onClick={() => void readAgain("back")}><ChevronLeft /></button>
+            <button disabled={!written || forward < 0} aria-label={t("前进", "Forward")} onClick={() => void readAgain("forward")}><ChevronRight /></button>
+            <h1>{written ? <>
+              <span>{readOnly ? t("只读原件", "Read-only original") :
+                bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
+              {written.title || name}
+            </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
+            {showPage && written && scene && <TagEditor key={written.id} card={written} scene={scene} t={t} locked={!!queue.current?.paused}
+              prepare={drain} undo={action => void travel("undo", action)} save={async op => {
+                const q = queue.current;
+                if (q && await drain() && q === queue.current) await q.command(op);
+              }} />}
+            {split && <details className="board-options" onKeyDown={event => {
+              if (event.key === "Escape") {
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector("summary")!.focus();
+              }
+            }} onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }}>
+              <summary>{t("详情", "Details")}</summary>
+              <button className="island" onClick={event => {
+                rememberBoard();
+                event.currentTarget.parentElement!.querySelector("summary")!.focus();
+                event.currentTarget.closest("details")!.open = false;
+              }}>{t("恢复默认宽度", "Reset width")}</button>
+            </details>}
+            <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
+            <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
+              onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
+            <button aria-label={t("关闭写字板", "Close writing board")} onClick={async () => {
+              await pendingImage.current;
+              setFind(undefined);
+              host.current?.closePage();
+              setWriting(undefined);
+              onView("canvas");
+              setTogether(false);
+            }}><X /></button>
+          </div>
+          {!!written?.cardTags?.tagIds.length && <div className="writing-tags">
+            {written.cardTags.tagIds.map(id => {
+              const tag = scene!.tags.find(tag => tag.id === id)!;
+              return <span className="tag-pill" key={id} title={tag.name} style={{ backgroundColor: tag.color }}>{tag.name}</span>;
+            })}
+          </div>}
+          {showPage && find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
+            <WritingMatches row={find.row} index={find.index} paper={paper} t={t}
+              move={index => setFind({ ...find, index })} close={() => setFind(undefined)}/>}
         </header>
-        {!!written?.cardTags?.tagIds.length && <div className="writing-tags">
-          {written.cardTags.tagIds.map(id => {
-            const tag = scene!.tags.find(tag => tag.id === id)!;
-            return <span className="tag-pill" key={id} title={tag.name} style={{ backgroundColor: tag.color }}>{tag.name}</span>;
-          })}
-        </div>}
-        {showPage && find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
-          <WritingMatches row={find.row} index={find.index} paper={paper} t={t}
-            move={index => setFind({ ...find, index })} close={() => setFind(undefined)}/>}
         {deleted && <div className="deletion">
           <p>{t("这张卡片已删除", "This card has been deleted")}</p>
           <button disabled={scene?.history.undo.at(-1)?.id !== deleted.action}

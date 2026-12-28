@@ -12,6 +12,15 @@ const hotkey = [
   ["},\n      { global: true }\n    );", "}\n    ));"],
 ];
 const lifecycle = new Map([
+  ["components/src/tooltip/tooltip.ts", [
+    // 已缓存的提示每次挂载会新建 HoverController。让旧控制器先退订，再移出 Lit 集合。
+    ["  getPortal() {", `  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.removeController(this._hoverController);
+  }
+
+  getPortal() {`],
+  ]],
   ["gfx/connector/src/components/connector-handle.ts", [
     ["viewport.viewportUpdated.subscribe(() => {", "whileConnected(this, () => { const sub = viewport.viewportUpdated.subscribe(() => {"],
     ["});\n\n    this._bindEvent();", "}); return () => sub.unsubscribe(); });\n\n    this._bindEvent();"],
@@ -32,10 +41,9 @@ const lifecycle = new Map([
   ["gfx/mindmap/src/toolbar/mindmap-tool-button.ts", hotkey],
   ["gfx/mindmap/src/toolbar/mindmap-menu.ts", [
     ...hotkey,
-    // Blink 会经 clip-path 的本地资源引用保留整个菜单。原静态 SVG 在独立图像中解析。
-    ["icon: mindmapMenuMediaIcon,", `icon: html\`<svg width="44" height="37" viewBox="0 0 44 37">
-      <image width="44" height="37" href=\${"data:image/svg+xml," + encodeURIComponent(mindmapMenuMediaIcon.strings[0])} />
-    </svg>\`,`],
+    ["icon: mindmapMenuMediaIcon,", "icon: menuIcon(mindmapMenuMediaIcon),"],
+    ["icon: textIcon,", "icon: menuIcon(textIcon),"],
+    ["return getMindMaps(this.theme);", "return getMindMaps(this.theme).map(item => ({ ...item, icon: menuIcon(item.icon) }));"],
   ]],
   ["widgets/edgeless-toolbar/src/edgeless-toolbar.ts", [
     [`this._seniorTools
@@ -64,7 +72,7 @@ const result = await build({
     name: "affine-component-lifetime",
     setup(api) {
       const pending = new Set(lifecycle.keys());
-      api.onLoad({ filter: /\/affine\/(gfx|widgets)\/.*\.ts$/ }, ({ path }) => {
+      api.onLoad({ filter: /\/affine\/(gfx|widgets|components)\/.*\.ts$/ }, ({ path }) => {
         const file = relative(affine, path);
         const edits = lifecycle.get(file);
         if (!edits) return;
@@ -76,7 +84,7 @@ const result = await build({
         }
         pending.delete(file);
         const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
-        return { contents: `import { whileConnected, seniorPage } from ${helper};\n` + contents, loader: "ts" };
+        return { contents: `import { whileConnected, seniorPage, menuIcon } from ${helper};\n` + contents, loader: "ts" };
       });
       api.onEnd(result => {
         if (!result.errors.length && pending.size) throw new Error("未加载上游组件 " + [...pending].join(", "));

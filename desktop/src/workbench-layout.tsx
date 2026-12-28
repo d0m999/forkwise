@@ -312,31 +312,42 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
   };
 }
 
-// 只跟随这一份已挂载的正文。保存阅读点而非绝对像素，让长段换行后仍能接着读。
-export function useReadingPosition(viewport: React.RefObject<HTMLElement | null>, identity: string, width: number) {
-  const anchor = useRef<{ range: Range; offset: number }>(undefined);
-  const restored = useRef(0);
+// 固定导航和反馈只改变正文内区。用同一文字位置及其相对高度恢复，避免来回换行累积偏移。
+export function useReadingPosition(viewport: React.RefObject<HTMLElement | null>, identity: string) {
+  const anchor = useRef<{ range: Range; fraction: number } | "end">(undefined);
+  const restored = useRef<{ width: number; height: number; top: number }>(undefined);
   useLayoutEffect(() => {
-    anchor.current = undefined;
-    restored.current = 0;
-    viewport.current!.scrollTop = 0;
-  }, [identity]);
-  useLayoutEffect(() => {
-    const point = anchor.current, paper = viewport.current!;
-    if (!width || !point || !paper.contains(point.range.startContainer)) return;
-    const rect = point.range.getBoundingClientRect();
-    if (rect.height) paper.scrollTop += rect.top - paper.getBoundingClientRect().top - point.offset;
-    restored.current = paper.scrollTop;
-  }, [width]);
-  return () => {
     const paper = viewport.current!;
-    if (!width || !paper.clientWidth || paper.scrollTop === restored.current) return;
+    anchor.current = undefined;
+    paper.scrollTop = 0;
+    const restore = () => {
+      const width = paper.clientWidth, height = paper.clientHeight;
+      if (!width || !height) { restored.current = undefined; return; }
+      const point = anchor.current;
+      if (point === "end") paper.scrollTop = paper.scrollHeight;
+      else if (point && paper.contains(point.range.startContainer)) {
+        const rect = point.range.getBoundingClientRect();
+        if (rect.height) paper.scrollTop += rect.top + rect.height / 2 - paper.getBoundingClientRect().top - height * point.fraction;
+      }
+      restored.current = { width, height, top: paper.scrollTop };
+    };
+    const observer = new ResizeObserver(restore);
+    observer.observe(paper);
+    restore();
+    return () => observer.disconnect();
+  }, [identity, viewport]);
+  return () => {
+    // 浏览器可能在尺寸通知前先夹回越界的 scrollTop。只记录同一版布局上新滚到的位置。
+    const paper = viewport.current!, prior = restored.current;
+    if (!prior || prior.width !== paper.clientWidth || prior.height !== paper.clientHeight || prior.top === paper.scrollTop) return;
+    prior.top = paper.scrollTop;
+    if (!prior.top) { anchor.current = undefined; return; }
+    if (paper.scrollHeight - prior.height - prior.top <= 1) { anchor.current = "end"; return; }
     const { left, top } = paper.getBoundingClientRect();
-    const range = document.caretRangeFromPoint(left + 32, top + 4);
+    const range = document.caretRangeFromPoint(left + prior.width / 2, top + prior.height / 2);
     const rect = range?.getBoundingClientRect();
-    anchor.current = range && rect?.height && paper.scrollTop && paper.contains(range.startContainer)
-      ? { range, offset: rect.top - top } : undefined;
-    restored.current = paper.scrollTop;
+    anchor.current = range && rect?.height && paper.contains(range.startContainer)
+      ? { range, fraction: (rect.top + rect.height / 2 - top) / prior.height } : undefined;
   };
 }
 

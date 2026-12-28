@@ -1,6 +1,17 @@
 import { DefaultTool } from "@blocksuite/affine-block-surface";
 import type { EdgelessToolbarWidget, SeniorTool } from "@blocksuite/affine-widget-edgeless-toolbar";
-import { html, nothing, type ReactiveControllerHost } from "lit";
+import { html, nothing, type ReactiveControllerHost, type TemplateResult } from "lit";
+
+// 菜单中带局部滤镜和裁剪的静态 SVG 改在独立图像中解析，避免 Blink 样式缓存持有菜单。
+// 无滤镜图标继续内联，保留其对宿主主题变量的引用。
+export function menuIcon(icon: TemplateResult) {
+  const source = icon.strings[0]!;
+  if (!source.includes('filter="url(#')) return icon;
+  const [, width, height] = /^<svg width="(\d+)" height="(\d+)"/.exec(source)!;
+  return html`<svg width=${width} height=${height} viewBox="0 0 ${width} ${height}">
+    <image width=${width} height=${height} href=${"data:image/svg+xml," + encodeURIComponent(source)} />
+  </svg>`;
+}
 
 // 上游手势结束时会重建 _disposables。组件的监听随 Lit 连接和断开，跨手势保留。
 export function whileConnected(host: ReactiveControllerHost, attach: () => () => void) {

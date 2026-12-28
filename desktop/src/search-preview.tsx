@@ -203,10 +203,10 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
       CSS.highlights.delete("forkwise-current");
     };
   }, [paper, index, row]);
-  return <header className="writing-find">
+  return <div className="writing-find">
     <button disabled={!index} onClick={() => move(index - 1)}>{t("上一处", "Previous")}</button>
     {index + 1} / {row.bodyHits.length}
     <button disabled={index + 1 >= row.bodyHits.length} onClick={() => move(index + 1)}>{t("下一处", "Next")}</button>
     <button onClick={close}>{t("关闭查找", "Close find")}</button>
-  </header>;
+  </div>;
 }

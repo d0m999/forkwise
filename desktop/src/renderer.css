@@ -103,7 +103,7 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   box-shadow: var(--shadow);
 }
 .topbar, .topbar > div, .tabs, .topbar nav, .actions-bar, .card-tools, .actions, .service,
-.search, .draft-heading, .paper > header, #project-navigation > header, .modal > header, .feedback {
+.search, .draft-heading, .writing-actions, .writing-find, #project-navigation > header, .modal > header, .feedback {
   display: flex;
   align-items: center;
 }
@@ -313,7 +313,7 @@ main:has(.canvas[hidden]):has(#project-navigation[data-pinned=true]:not([aria-mo
   &:has(.paper:not([hidden])) {
     --nav-slot: clamp(156px, var(--tool-width) - 312px, 360px);
     & .paper { padding-left: calc(var(--nav-slot) + 16px); }
-    & .paper > header[data-narrow] {
+    & .writing-actions {
       flex-wrap: wrap;
       padding-left: 0;
       & h1 { flex-basis: 100%; order: -1; }
@@ -333,17 +333,20 @@ main:has(.canvas[hidden] + .paper:not([hidden])) {
     bottom: var(--paper-notice-bottom);
     max-height: max(46px, min(25vh, 100vh - 280px));
   }
-  &:has(> .feedback, #project-navigation[data-pinned=true]:not([aria-modal=true])) .paper {
+  & .paper {
     display: flex;
     flex-direction: column;
-    & > header { width: 100%; margin: 0 auto; overflow: auto; }
-    /* 极矮窗口保留至少一行正文，标题和按钮在自己的区域滚动。 */
-    & > header[data-narrow] { max-height: max(44px, 100% - 56px - var(--find-height, 0px) - var(--tags-height, 0px)); }
+    /* 标题、操作、标签和查找共用上区，给正文留出 44px 和上间距。 */
+    & > header { width: 100%; margin: 0 auto; flex: none; max-height: max(44px, 100% - 56px); overflow: auto; }
     & > :is(.affine-page-viewport, .original-body) { width: 100%; flex: 1; min-height: 0; box-sizing: border-box; }
   }
 }
 @media (max-height: 338px) {
-  main:has(.canvas[hidden] + .paper:not([hidden])) > .feedback { padding-block: 0; }
+  main:has(.canvas[hidden] + .paper:not([hidden])) {
+    & > .feedback { padding-block: 0; }
+    & .paper > header { max-height: max(44px, 100% - 48px); }
+    & .paper > :is(.affine-page-viewport, .original-body) { margin-top: 4px; }
+  }
 }
 /* 全屏对话的草稿靠底排列，反馈和连接状态各占一行，矮窗滚动草稿。 */
 main:has(.canvas[hidden] + .paper[hidden]) .draft-body { overflow-y: auto; }
@@ -551,8 +554,9 @@ affine-menu.fw-quick-menu + affine-menu {
 .card-preview a { color: var(--focus); text-decoration: underline; }
 .paper, .codex { background: var(--surface); }
 .paper { padding: 78px 12px 0; }
-.paper > header { max-width: 720px; margin: auto; padding-left: 12px; }
-.paper > header[data-narrow=true] {
+.paper > header { max-width: 720px; margin: auto; }
+.writing-actions { padding-left: 12px; }
+.paper > header[data-narrow=true] .writing-actions {
   flex-wrap: wrap;
   padding-left: 0;
   & h1 { flex-basis: 100%; order: -1; }
@@ -682,6 +686,7 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
 }
 @container (max-width: 560px) {
   .topbar { inset: 8px 8px auto; }
+  .canvas[hidden] + .paper { padding-top: 112px; }
   .topbar .tabs, .topbar .overflow { display: none; }
   .topbar .workspace-brand { padding-inline: 6px; }
   .service { right: 8px; gap: 2px; padding-inline: 3px; }
@@ -797,7 +802,7 @@ main .search-panel .narrow-only { display: none; }
 .paper:has(.writing-find) { --find-height: 44px; }
 .paper:has(.writing-tags) { --tags-height: 30px; }
 .paper .affine-page-viewport, .paper .original-body { height: calc(100% - 68px - var(--find-height, 0px) - var(--tags-height, 0px)); }
-.paper .writing-find { font-size: 13px; justify-content: flex-end; }
+.paper .writing-find { font-size: 13px; justify-content: safe flex-end; overflow-x: auto; }
 ::highlight(forkwise-hits) { background: #ffefac; color: #382716; }
 ::highlight(forkwise-current) { background: #ffc66f; color: #382716; text-decoration: underline #a75a15; }
 .search-row > div { flex: 1; }
