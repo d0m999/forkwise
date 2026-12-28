@@ -10,7 +10,7 @@ import { hash } from "./history-codec";
 import { getAsset } from "./objects";
 import { imageIds, limitPreview, previewBytes, type Preview, type PreviewItem } from "./preview-slice";
 
-const rule = 4, size = 384;
+const rule = 5, size = 384;
 const targetBytes = 256 * 1024 * 1024;
 type Entry = { project: string; doc: string; version: string; payload: string; checksum: string; touched: number };
 const checksum = (project: string, doc: string, version: string, payload: string) =>

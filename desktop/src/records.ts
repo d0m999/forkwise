@@ -137,6 +137,10 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
       if (existing) return existing;
       const revision = db.prepare<[string], number>("SELECT revision FROM mapping_projects WHERE id=?").pluck().get(projectId);
       if (!revision) throw new Error("DENIED");
+      if (command.type === "search.clear") {
+        const current = readSearchState(db, projectId);
+        if (current.versionId === command.expected && !current.history.length) throw new Error("NO_CHANGE");
+      }
       const previous = command.type === "search.restore" ? readSearchState(db, projectId) : undefined;
       const state = saveSearchState(db, command);
       // 恢复 B 时不能解除先前删除当前条件 A 的保护。只修正本次事务的当前态和新回执。

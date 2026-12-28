@@ -88,6 +88,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     void session.load().then(initial => {
       if (!active) return;
       setState(initial);
+      setSaveError(!!session.retry);
       setQuery(session.query);
       requestAnimationFrame(() => {
         const box = input.current;

@@ -935,6 +935,9 @@ export class Editors {
       const draft = this.queue?.protectedBody(item.id);
       if (!draft || draft === settled) this.release(id);
     }
+    // 快速保存可能早于合并刷新。只从仍对应本次回执的编辑页提取，不能借用下一稿。
+    if (this.previewTimer && command?.type === "body.edit" && this.page?.id === "body:" + command.id &&
+        settled && this.queue?.protectedBody(command.id) === settled) this.flushPreview();
     this.directory(scene, settled, command?.type === "body.edit" ? command.id : undefined);
     if (scene.canvas.digest !== old.canvas.digest) Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
     if (command?.type === "body.edit") {

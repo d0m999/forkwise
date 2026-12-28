@@ -5,6 +5,12 @@ import { errorCode, type SaveQueue } from "./save-queue";
 type Write = Extract<Operation, { type: `search.${string}` }>;
 export type SearchEdit = { [K in Write["type"]]: Omit<Extract<Write, { type: K }>, "expected"> }[Write["type"]];
 
+function noTarget(edit: SearchEdit, state: SearchStateView) {
+  return edit.type === "search.delete" && !state.history.some(row => row.id === edit.payload.id) ||
+    edit.type === "search.clear" && !state.history.length ||
+    edit.type === "search.restore" && state.removed?.id !== edit.payload.undoId;
+}
+
 // 与画布保存队列共享项目身份和撤权通知。搜索本身串行写入独立的版本链。
 export class SearchSession {
   private tail = Promise.resolve();
@@ -25,9 +31,7 @@ export class SearchSession {
     this.state = state;
     for (const failure of this.failures) {
       // 清空、删除或新的撤销窗口可能已令先前操作满足或失效，不能让它挡住后面的重试。
-      if (failure.type === "search.delete" && !state.history.some(row => row.id === failure.payload.id) ||
-          failure.type === "search.clear" && !state.history.length ||
-          failure.type === "search.restore" && state.removed?.id !== failure.payload.undoId) this.failures.delete(failure);
+      if (noTarget(failure, state)) this.failures.delete(failure);
       // 新条件可以代替旧条件保存，不能代替历史记录、删除、清空或恢复。
       if (failure === edit || failure.type === "search.save" && "query" in edit.payload ||
           failure.type === edit.type && JSON.stringify(failure.payload) === JSON.stringify(edit.payload)) this.failures.delete(failure);
@@ -39,6 +43,9 @@ export class SearchSession {
   async load() {
     await this.tail;
     this.state = await window.forkwise.readResearch({ ...this.q.scope, type: "search.state" });
+    for (const failure of this.failures) {
+      if (failure !== this.pending?.edit && noTarget(failure, this.state)) this.failures.delete(failure);
+    }
     this.query ??= this.state.current;
     return this.state;
   }
@@ -59,9 +66,11 @@ export class SearchSession {
         if (previous?.searchState) {
           this.confirmed(pending.edit, previous.searchState);
           update(previous.searchState, pending.edit);
-          if (pending.edit === edit || pending.edit.type === "search.clear" && edit.type === "search.clear") return;
+          if (pending.edit === edit) return;
         }
       }
+      // 按真正轮到该命令时的历史判断，已删完不再清空，也不伪造新的撤销提示。
+      if (noTarget(edit, this.state)) return;
       const request: Command = { ...scope, ...edit, commandId: crypto.randomUUID(), expected: this.state.versionId };
       this.pending = { request, edit };
       const receipt = await window.forkwise.applyCommand(request).catch(async error => {

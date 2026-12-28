@@ -687,10 +687,12 @@ function Workbench() {
   const onView = (pane: "canvas" | "page" | "split") => {
     queue.current?.boundary();
     setChatActive(false);
-    if (pane === "canvas") { setTogether(false); setPrimary("canvas"); return; }
+    if (pane === "canvas") { setFind(undefined); setTogether(false); setPrimary("canvas"); return; }
     setTogether(pane === "split");
     const id = written?.id ?? current?.id;
-    if (id) void reveal(id);
+    // 窄窗搜索定位会暂时遮住已展开的写字板。切回原板时接续命中，普通打开仍走 reveal。
+    if (find && written && find.row.cardId === written.id && find.row.bodyVersion === written.body.versionId) setPrimary("page");
+    else if (id) void reveal(id);
     else if (deleted) setPrimary("page");
     else setLookup("page");
   };
@@ -904,7 +906,7 @@ function Workbench() {
             return <span className="tag-pill" key={id} title={tag.name} style={{ backgroundColor: tag.color }}>{tag.name}</span>;
           })}
         </div>}
-        {find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
+        {showPage && find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
           <WritingMatches row={find.row} index={find.index} paper={paper} t={t}
             move={index => setFind({ ...find, index })} close={() => setFind(undefined)}/>}
         {deleted && <div className="deletion">
@@ -970,7 +972,8 @@ function Workbench() {
         setChatActive(false);
         setPrimary("canvas");
         const editor = host.current;
-        if (showPage) {
+        if (!showPage) setFind(undefined);
+        else {
           setTogether(true);
           void reveal(card.id).then(() => {
             if (editor !== host.current) return;

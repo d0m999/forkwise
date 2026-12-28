@@ -1633,3 +1633,138 @@ for (const failure of ["none", "missing", "unknown"]) {
     assert.deepEqual(state.history, history);
   });
 }
+
+test("单栏编辑已确认片段独立落缓存，迟到回执只写所属草稿，失效后不复活", async t => {
+  const scope = { projectId: "p", activation: "a" };
+  const reads = [], writes = [], drawn = [], reports = [];
+  let draft, pending;
+  const card = versionId => ({ id: "one", empty: false, body: { id: "body:one", versionId } });
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.IntersectionObserver = class { disconnect() {} };
+  globalThis.window = { setTimeout, forkwise: {
+    readResearch: async query => {
+      reads.push(query);
+      return pending ? pending.promise : { items: [], epoch: "original" };
+    },
+    applyCommand: async request => { writes.push(request); return { failed: false, bytes: 20 }; },
+  } };
+  t.after(() => { delete globalThis.ResizeObserver; delete globalThis.IntersectionObserver; delete globalThis.window; });
+  const queue = { scope, protectedBody() { return draft; }, report(state) { reports.push(state); } };
+  const views = new CanvasPreviews(queue, { render: async input => { drawn.push(input); return {}; }, dispose() {} }, () => {});
+  const input = generation => {
+    draft = { card: "one", kind: "body", generation, group: "g" };
+    views.draft("one", generation, "片段" + generation);
+    return draft;
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  views.update([card("v0")]);
+  const first = input(1);
+  const second = input(2);
+  views.update([card("v1")], first, "one");
+  await tick();
+  assert.equal(views.views.get("body:one").draft.preview, "片段2");
+  views.update([card("v2")], second, "one");
+  await tick();
+  assert.deepEqual(writes.map(w => [w.type, w.id, w.version, w.epoch, w.preview]), [
+    ["preview.put", "one", "v1", "original", "片段1"], ["preview.put", "one", "v2", "original", "片段2"],
+  ]);
+  assert.equal(views.views.get("body:one").pending, undefined);
+  const conflict = input(3);
+  views.update([card("conflict")], conflict);
+  const cleared = input(4);
+  views.reset(false);
+  views.draft("one", cleared.generation, "迟到刷新");
+  views.update([card("v4")], cleared, "one");
+  await tick();
+  assert.equal(writes.length, 2);
+  for (const [n, cancel] of [
+    [5, () => views.reset(false)], [6, () => views.update([])],
+    [7, () => views.update([{ ...card("v7"), appearance: { showPreview: false } }])],
+    [8, () => views.update([card("other-version")])], [9, () => views.dispose()],
+  ]) {
+    views.update([card("before-" + n)]);
+    pending = Promise.withResolvers();
+    views.update([card("v" + n)], input(n), "one");
+    cancel();
+    pending.resolve({ items: [], epoch: "late" });
+    await tick();
+    assert.equal(writes.length, 2);
+  }
+  assert.deepEqual(drawn, []);
+  assert.deepEqual(reports, []);
+  assert.ok(reads.length >= 7 && reads.every(query => query.type === "previews" && query.ids.length === 0));
+
+  const denied = new CanvasPreviews(queue, { dispose() {} }, () => {});
+  denied.update([card("initial")]);
+  draft = { card: "one", kind: "body", generation: 10 };
+  denied.draft("one", draft.generation, "待确认");
+  window.forkwise.applyCommand = async () => { throw new Error("DENIED"); };
+  denied.update([card("v10")], draft, "one");
+  await tick();
+  assert.equal(denied.views.size, 0);
+  assert.deepEqual(reports, [{ status: "denied", error: "DENIED" }]);
+});
+
+for (const missing of [false, true]) {
+  test("删掉最后一条历史后排队清空不会覆盖撤销 " + (missing ? "迟到回执" : "正常回执"), async t => {
+    const query = { text: "甲", tagIds: [] };
+    const history = [{ id: "a", query }];
+    let state = { current: query, versionId: "v1", history, removed: null };
+    let attempts = 0;
+    const writes = [], confirmed = [];
+    const wait = Promise.withResolvers();
+    globalThis.window = { forkwise: {
+      readResearch: async input => {
+        if (input.type !== "receipt") return structuredClone(state);
+        if (!attempts++) throw new Error("OFFLINE");
+        assert.deepEqual(input.request, writes[0]);
+        return { searchState: state };
+      },
+      applyCommand: async cmd => {
+        writes.push(cmd);
+        if (cmd.type === "search.restore") {
+          assert.equal(cmd.payload.undoId, state.removed.id);
+          return { searchState: state = { ...state, history: state.removed.entries, removed: null } };
+        }
+        state = { ...state, versionId: cmd.commandId, history: [], removed: { id: cmd.commandId, entries: state.history } };
+        if (missing && writes.length === 1) throw new Error("OFFLINE");
+        await wait.promise;
+        return { searchState: state };
+      },
+    } };
+    t.after(() => { delete globalThis.window; });
+    const session = new SearchSession({ scope: { projectId: "p", activation: "a" } });
+    await session.load();
+    const write = edit => session.write(edit, (saved, done) => { if (saved) confirmed.push(done.type); });
+    const remove = { type: "search.delete", payload: { id: "a", query } };
+    const first = write(remove);
+    if (missing) await first;
+    const clear = write({ type: "search.clear", payload: { query } });
+    wait.resolve();
+    await Promise.all([first, clear]);
+    await write(remove);
+    await write({ type: "search.restore", payload: { undoId: "obsolete" } });
+    assert.deepEqual(confirmed, ["search.delete"]);
+    assert.equal(writes.length, 1);
+    assert.equal(session.retry, undefined);
+    await write({ type: "search.restore", payload: { undoId: writes[0].commandId } });
+    assert.deepEqual(state.history, history);
+  });
+}
+
+test("数字之后的中英文叙述和远处运算符不组成整句数量", () => {
+  for (const op of ["/", "·", "×"]) {
+    const text = "2026年" + "市场研究报告预计今年".repeat(60) + "收入" + op + "利润";
+    const result = limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content: [
+      { type: "block", id: "p", flavour: "affine:paragraph", props: { text }, children: [] },
+    ] });
+    assert.equal(result.snapshot.content[0]?.props.text, text.slice(0, 600));
+    for (const sentence of ["2026年我们预计这家公司全年营业收入/净利润均会增长", "2026年收入/利润增长", "2026年收入同比增长"]) {
+      assert.equal([...sentence.matchAll(quantity)][0][0], "2026年");
+    }
+  }
+  for (const text of ["2026, earnings and profits", "2026. Revenue rose.", "2026年，营收增长", "2026 the company projected revenue/profit growth",
+    "2026  revenue rose", "2026 The company projected sales", "2026 Earnings/profit grew", "2026   "]) {
+    assert.equal([...text.matchAll(quantity)][0][0], text.startsWith("2026年") ? "2026年" : "2026");
+  }
+});

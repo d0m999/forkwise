@@ -15,6 +15,9 @@ export interface CardView {
 
 export class CanvasPreviews {
   readonly views = new Map<string, CardView>();
+  // 保存回执和可见卡面有各自的生命周期。后续编辑和离屏不会取消已确认版本的写入。
+  private prepared = new WeakMap<Draft, { view: CardView; preview: Preview } | null>();
+  private readonly writes = new Map<string, object>();
   private readonly visible = new Set<string>();
   private readonly tasks = new Map<string, object>();
   private readonly queued = new Set<string>();
@@ -63,6 +66,7 @@ export class CanvasPreviews {
     const active = new Set(cards.map(card => card.body.id));
     for (const [doc, view] of this.views) if (!active.has(doc)) {
       this.leave(view.card.id);
+      this.writes.delete(view.card.id);
       this.views.delete(doc);
     }
     for (const card of cards) {
@@ -71,6 +75,16 @@ export class CanvasPreviews {
       const draft = this.queue.protectedBody(id);
       const local = draft && draft !== settled;
       const status = card.appearance?.showPreview === false ? "off" : card.empty && !local ? "empty" : "waiting";
+      if (old?.card.body.versionId !== body.versionId || status === "off" || card.empty) this.writes.delete(id);
+      let pending: Preview | undefined;
+      if (confirmedBody === id && settled?.kind === "body" && settled.card === id && status === "waiting" && !card.empty) {
+        const match = this.prepared.get(settled);
+        this.prepared.delete(settled);
+        if (match && match.view === old) {
+          pending = match.preview;
+          void this.savePreview(card, pending);
+        }
+      }
       const retain = old && old.card.appearance?.showPreview === card.appearance?.showPreview &&
         (old.card.body.versionId === body.versionId && (!old.draft || local) || local && old.draft);
       if (retain) {
@@ -81,11 +95,35 @@ export class CanvasPreviews {
       this.tasks.delete(id);
       if (old?.body) this.resize.unobserve(old.body);
       const view: CardView = { card, title: card.title, status };
-      if (confirmedBody === id && settled?.kind === "body" && settled.card === id && old?.draft?.generation === settled.generation && !local) {
-        view.pending = old.draft.preview;
-      }
+      if (pending && !local) view.pending = pending;
       this.views.set(body.id, view);
       this.schedule(id);
+    }
+  }
+
+  private async savePreview(card: CardIndex, preview: Preview) {
+    const { id } = card;
+    const task = {};
+    this.writes.set(id, task);
+    try {
+      // 空批只领取当前缓存代次。保存不读取离屏正文、缩略图或片段，也不触发渲染。
+      const { epoch } = await window.forkwise.readResearch({ type: "previews", ...this.queue.scope, ids: [] });
+      if (this.writes.get(id) !== task) return;
+      await window.forkwise.applyCommand({ type: "preview.put", ...this.queue.scope, id,
+        version: card.body.versionId, epoch, preview });
+    } catch (error) {
+      const code = errorCode(error);
+      if (this.writes.get(id) === task && (code === "DENIED" || code === "ACTIVATION_CHANGED")) {
+        this.dispose();
+        this.queue.report({ status: "denied", error: code });
+      }
+      // 缓存失败不改变正文保存结果，可见时仍可按当前版本补建。
+    } finally {
+      if (this.writes.get(id) === task) {
+        this.writes.delete(id);
+        const view = this.views.get(card.body.id);
+        if (view?.pending === preview && !this.tasks.has(id)) delete view.pending;
+      }
     }
   }
 
@@ -99,6 +137,10 @@ export class CanvasPreviews {
   draft(id: string, generation: number, preview: Preview) {
     const view = this.views.get("body:" + id);
     if (!view || view.status === "off") return;
+    const draft = this.queue.protectedBody(id);
+    if (draft?.generation === generation && this.prepared.get(draft) !== null) {
+      this.prepared.set(draft, { view, preview });
+    }
     view.draft = { generation, preview };
     this.queued.delete(id);
     this.tasks.delete(id);
@@ -143,8 +185,8 @@ export class CanvasPreviews {
             const data = await window.forkwise.readResearch({ type: "preview.body", ...target });
             if (!current() || data.version !== version) return;
             preview = this.extract(data);
+            await window.forkwise.applyCommand({ type: "preview.put", ...target, preview });
           }
-          if (!item.preview) await window.forkwise.applyCommand({ type: "preview.put", ...target, preview });
           if (!current()) return;
           delete view.pending;
           await this.show(view, task, preview, thumbnails);
@@ -195,9 +237,14 @@ export class CanvasPreviews {
   }
 
   reset(retry: boolean) {
+    this.prepared = new WeakMap();
+    this.writes.clear();
     this.tasks.clear();
     this.queued.clear();
     for (const view of this.views.values()) {
+      // 清理前的输入可能还在等合并刷新。迟到的提取仍可显示草稿，但不得重新领取代次写回。
+      const draft = this.queue.protectedBody(view.card.id);
+      if (draft) this.prepared.set(draft, null);
       delete view.pending;
       if (retry) this.schedule(view.card.id);
     }
@@ -207,6 +254,8 @@ export class CanvasPreviews {
     clearTimeout(this.timer);
     this.resize.disconnect();
     this.observer.disconnect();
+    this.prepared = new WeakMap();
+    this.writes.clear();
     this.tasks.clear();
     this.queued.clear();
     this.visible.clear();

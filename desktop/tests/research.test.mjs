@@ -968,7 +968,10 @@ test("全文检索保留尾段原文和跨字段命中，整组历史清理独�
   assert.equal(state().history.length, 1);
   assert.equal(state().history[0].query.text, "多頭 gpu");
   const clear = f.command("search.clear", { expected: state().versionId, payload: { query: state().current } });
-  await f.run(clear);
+  const cleared = await f.run(clear);
+  await assert.rejects(f.run({ ...clear, expected: state().versionId, commandId: randomUUID() }), /NO_CHANGE/);
+  assert.deepEqual(await f.run(clear), cleared);
+  assert.equal(state().removed.id, clear.commandId);
   await f.run(record("多头 GPU"));
   assert.equal(state().history.length, 0);
   assert.deepEqual(f.read(), scene);
@@ -1220,7 +1223,7 @@ test("同版正文的旧规则片段失效，按需重建后可复用", async t 
     const old = JSON.parse(payload);
     old.snapshot.content[0].props.text += "30 m";
     const text = JSON.stringify(old);
-    const checksum = createHash("sha256").update(JSON.stringify([3, project, doc, version, text])).digest("hex");
+    const checksum = createHash("sha256").update(JSON.stringify([4, project, doc, version, text])).digest("hex");
     db.prepare("UPDATE slices SET payload=?,checksum=?").run(text, checksum);
   } finally { db.close(); }
   f.reopen();
