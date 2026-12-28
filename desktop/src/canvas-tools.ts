@@ -282,6 +282,50 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
   return { item: "zoom", ...gap };
 }
 
+const toolbarTips = new WeakMap<HTMLElement, Tooltip>();
+
+// 原生定位器负责跟随按钮。用实际提示和箭头尺寸在最终占位中让位，不把偏移叠加到下一轮。
+export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
+  const tip = toolbarTips.get(canvas);
+  const portal = tip?.getPortal();
+  if (!tip?.parentElement || !portal?.isConnected) return;
+  const { bounds, occupied, card, header } = frame;
+  const obstacles = occupied.slice();
+  if (card) obstacles.push(card);
+  if (header) obstacles.push(header);
+  const anchor = tip.parentElement.getBoundingClientRect();
+  const arrow = tip.arrow ? portal.shadowRoot?.querySelector<HTMLElement>(".arrow") : null;
+  const wanted = portal.getBoundingClientRect();
+  const [dx = 0, dy = 0] = portal.style.translate.split(" ").filter(Boolean).map(parseFloat);
+  wanted.x -= dx;
+  wanted.y -= dy;
+  wanted.height += arrow?.offsetHeight ?? 0;
+  // 优先在按钮正上方找位置，允许提示文字横移，但箭头仍需对准原按钮。
+  const center = anchor.left + anchor.width / 2;
+  const inset = (arrow?.offsetWidth ?? 0) / 2;
+  const left = Math.max(bounds.left, center - wanted.width + inset);
+  const right = Math.min(bounds.right, center + wanted.width - inset);
+  const column = new DOMRect(left, bounds.top, right - left, Math.min(anchor.top, bounds.bottom) - bounds.top);
+  let slot = fitOverlay(column, obstacles, wanted).box;
+  const aligned = !!slot;
+  // 同列放不下时仍保留完整提示，不让偏离目标的箭头指向另一项工具。
+  if (!slot) {
+    wanted.height -= arrow?.offsetHeight ?? 0;
+    const result = fitOverlay(bounds, obstacles, wanted);
+    if (!result.box) {
+      portal.dataset.tooltipConflict = JSON.stringify({ missingWidth: result.missingWidth, missingHeight: result.missingHeight });
+      return;
+    }
+    slot = result.box;
+  }
+  delete portal.dataset.tooltipConflict;
+  if (arrow) {
+    arrow.style.visibility = aligned ? "" : "hidden";
+    arrow.style.translate = aligned ? (center - slot.left - inset - arrow.offsetLeft) + "px" : "";
+  }
+  portal.style.translate = `${slot.left - wanted.left}px ${slot.top - wanted.top}px`;
+}
+
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
 export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
   // 缩放弹层窄到一格时保留浏览器原生横滚，不把同一滚轮再交给 Edgeless 平移。
@@ -364,12 +408,24 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const tip = node.querySelector<Tooltip>(":scope > affine-tooltip");
       // 上游浮层的内联 pointer-events 会盖过提示默认样式。只让普通提示透传点击。
       if (!tip || tip.allowInteractive) continue;
-      if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host, .affine-tooltip, .arrow { pointer-events: none !important; }`;
+      if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`
+        :host, .affine-tooltip, .arrow { pointer-events: none !important; }
+        :host([data-tooltip-conflict]) { visibility: hidden !important; }
+      `;
       if (path.some(t => t instanceof Element && t.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) {
         const edge = projections.get(canvas)?.toolsTop ?? Infinity;
         tip.placement = "top";
+        tip.autoFlip = false;
         tip.autoShift = true;
         tip.offsetY = Math.max(6, node.getBoundingClientRect().top - edge + 4);
+        if (toolbarTips.get(canvas) !== tip || !tip.getPortal()?.isConnected) {
+          toolbarTips.set(canvas, tip);
+          // pointerover 先于上游 mouseenter，下一帧才有可量的 portal。
+          requestAnimationFrame(() => {
+            const frame = projections.get(canvas);
+            if (frame && !signal.aborted && toolbarTips.get(canvas) === tip) arrangeTooltip(canvas, frame);
+          });
+        }
       }
     }
   };

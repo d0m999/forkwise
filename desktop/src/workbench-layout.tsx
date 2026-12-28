@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
-import { arrangeMore, arrangeZoom } from "./canvas-tools";
+import { arrangeMore, arrangeTooltip, arrangeZoom } from "./canvas-tools";
 import { clearFeedback, projectCanvas, projections } from "./canvas-overlays";
 
 export function useChatLayout(activation: string | undefined, refreshAccess: () => Promise<void>) {
@@ -103,6 +103,24 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
   const boardWidth = split ? Math.min(boardMax, previewBoard ?? board.width) : !focus && (collapsed ?? main) === "page" ? available : 0;
   const canvasWidth = available - boardWidth;
   const compactNavigation = sidebar ? available < 700 : width < 650;
+  // 写字板在最右侧时，保存提示与恢复按钮共用一块底部空间。窄栏和原件都由同一个宿主扣除。
+  const reserveStatus = boardWidth > 0 && !chatWidth;
+  useLayoutEffect(() => {
+    if (!reserveStatus) return;
+    const paper = root.querySelector<HTMLElement>(".paper")!;
+    const status = root.querySelector<HTMLElement>(".service")!;
+    const measure = () => {
+      const bottom = paper.getBoundingClientRect().bottom - status.getBoundingClientRect().top;
+      paper.style.paddingBottom = Math.max(0, bottom) + "px";
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(status);
+    measure();
+    return () => {
+      observer.disconnect();
+      paper.style.removeProperty("padding-bottom");
+    };
+  }, [root, reserveStatus]);
   // 浮动导航避开第二排顶栏和完整的分隔条触控区。无侧栏时仍沿用常规面板宽度。
   useLayoutEffect(() => {
     if (!canvasWidth) {
@@ -191,7 +209,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
       if (atStart && actions.scrollLeft) actions.scrollLeft = 0;
       const items = [];
-      const conflict = arrangeMore(canvas, projectCanvas(canvas, available, dock, arrangeZoom));
+      const frame = projectCanvas(canvas, available, dock, arrangeZoom);
+      const conflict = arrangeMore(canvas, frame);
+      arrangeTooltip(canvas, frame);
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
       if (actions && actionSlot < 46) {

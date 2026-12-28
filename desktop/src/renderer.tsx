@@ -50,6 +50,7 @@ async function pendingAccess(dir: Directory, request: Creation): Promise<Pending
   }
 }
 const blank: SaveState = { status: "saved", error: "" };
+const accessLost = (code: string) => code === "DENIED" || code === "ACTIVATION_CHANGED";
 type ReadingPoint = { id: string; top: number };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,[role=menu]");
 
@@ -85,6 +86,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const draft = useRef<DraftActions>(null);
   const file = useRef<HTMLInputElement>(null);
   const feedbackFocus = useRef<HTMLButtonElement | null>(null);
+  const returnTextFocus = useRef<SaveQueue | undefined>(undefined);
   const host = useRef<Editors | undefined>(undefined);
   const clipboard = useRef<CanvasClipboard>({});
   const queue = useRef<SaveQueue | undefined>(undefined);
@@ -197,6 +199,7 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   function reset() {
     pendingLocation.current = undefined;
+    returnTextFocus.current = undefined;
     setReading({ back: [], forward: [] });
     delete clipboard.current.value;
     clipboard.current = {};
@@ -498,7 +501,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     try {
       const list = await readDirectory(creation);
       if (!revoked.current && queue.current === q) refreshDirectory(list);
-    } catch (failure) { if (queue.current === q && errorCode(failure) === "DENIED") revoke(); }
+    } catch (failure) { if (queue.current === q && accessLost(errorCode(failure))) revoke(); }
   }
 
   async function load(projectId?: string, opening?: CreationState) {
@@ -578,7 +581,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (!opening) setError(switchFailed);
       return false;
     } catch (failure) {
-      if (errorCode(failure) === "DENIED") revoke();
+      if (accessLost(errorCode(failure))) revoke();
       else if (!opening) setError(host.current ? switchFailed :
         t("读取研究列表失败，正在重试。", "Could not load the research list. Retrying…"));
       return false;
@@ -683,8 +686,9 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (state === "ready") {
         if (!host.current) await load();
         else {
+          const q = queue.current;
+          const editor = host.current;
           try {
-            const q = queue.current;
             const target = tracking.current;
             const transition = switching.current;
             const list = await readDirectory();
@@ -717,7 +721,10 @@ function Workbench({ root }: { root: HTMLElement }) {
               }
               if (q === queue.current && q?.hiddenWrite && document.visibilityState === "visible") await q.retry();
             }
-          } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
+          } catch (failure) {
+            // 旧目录轮询可能在新研究挂载后才返回，不能撤下已重新核准的项目。
+            if (!cancelled && q === queue.current && (q || editor === host.current) && accessLost(errorCode(failure))) revoke();
+          }
         }
       }
       if (!cancelled) timer = window.setTimeout(check, 1400);
@@ -1023,7 +1030,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     void q.bodyReadOnly(target.id).then(locked => {
       if (active && q === queue.current) setCopyTarget({ version, status: locked ? "readOnly" : "ready" });
     }).catch(failure => {
-      if (errorCode(failure) === "DENIED") fault("DENIED", q);
+      if (accessLost(errorCode(failure))) fault("DENIED", q);
       else if (active && q === queue.current) setCopyTarget({ version, status: "unavailable" });
     });
     return () => { active = false; };
@@ -1037,7 +1044,10 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (q !== queue.current) return;
       if (result === "readOnly" && target) setCopyTarget({ version: target.body.versionId, status: "readOnly" });
       else setCopyIndex(undefined);
-    } catch (failure) { fault(errorCode(failure), q); }
+    } catch (failure) {
+      const code = errorCode(failure);
+      fault(accessLost(code) ? "DENIED" : code, q);
+    }
   };
   const resolveConflict = async (mine: boolean) => {
     const q = queue.current;
@@ -1352,14 +1362,23 @@ function Workbench({ root }: { root: HTMLElement }) {
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
-        {deletedText && saving.status === "recover" && <button onClick={() => setSaving({ status: "failed", error: "TEXT_DELETED" })}>
+        {deletedText && saving.status === "recover" && <button ref={button => {
+          if (!button || !returnTextFocus.current) return;
+          const source = returnTextFocus.current;
+          returnTextFocus.current = undefined;
+          if (source === queue.current && !switching.current.load && !denied && button.checkVisibility() &&
+              !document.querySelector("dialog:modal, #project-navigation[aria-modal=true]")) button.focus();
+        }} onClick={() => setSaving({ status: "failed", error: "TEXT_DELETED" })}>
           {t("恢复独立文字草稿", "Recover text draft")}</button>}
         {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { setNotice(""); setError(""); setCreationFailure(""); }}><X /></button>}
       </div>}
     {deletedText && saving.status === "failed" && <Modal t={t} title={t("独立文字保存冲突", "Text save conflict")}
-      close={() => setSaving({ status: "recover", error: saving.error })}>
+      close={() => {
+        returnTextFocus.current = queue.current;
+        setSaving({ status: "recover", error: saving.error });
+      }}>
       <section className="text-conflict" aria-label={t("独立文字保存冲突", "Text save conflict")}>
         {[
           { label: t("已保存的独立文字", "Saved text"), value: deletedText.savedText, empty: t("原文字已删除", "Original text deleted") },
