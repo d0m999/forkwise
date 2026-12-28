@@ -307,7 +307,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
           await write({ type: "search.save", payload: { query } });
         }
       }}>{t("未能保存搜索记录 · 重试", "Save failed · Retry")}</button>}
-      {removed && <div className="search-toast" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      {removed && <div className="search-toast" onMouseOver={() => setHover(true)} onMouseLeave={() => setHover(false)}
         onFocus={() => { cancelAnimationFrame(toastBlur.current); setFocused(true); }}
         onBlur={event => {
           // Tab 移交期间焦点暂落在 body。等浏览器完成移交再恢复计时，避免重绘把焦点抢回搜索框。
