@@ -1,6 +1,7 @@
 import { CanvasPreviews } from "./canvas-previews";
 import { exportPreview, StaticPreview } from "./static-preview";
 import { ref } from "lit/directives/ref.js";
+import { connectTools } from "./connector-tools";
 import { canvasTools, guardToolPlacement } from "./canvas-tools";
 import { ViewExtensionManager } from "@blocksuite/affine/ext-loader";
 import { getInternalViewExtensions } from "@blocksuite/affine/extensions/view";
@@ -163,7 +164,7 @@ function contains(element: Element | null, event: MouseEvent) {
 }
 function toolHit(event: MouseEvent) {
   return event.composedPath().some(e => e instanceof Element &&
-    e.matches("button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete,edgeless-toolbar-widget,affine-toolbar-widget"));
+    e.matches("button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete,edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar,affine-toolbar-widget"));
 }
 function externalControl(target: EventTarget | null) {
   return target instanceof Element && !target.closest("editor-host") &&
@@ -182,6 +183,7 @@ export class Editors {
   private readonly uploads = new Map<string, Upload>();
   private readonly abort = new AbortController();
   private readonly gfx;
+  readonly connectorTools;
   private readonly stores = new Map<string, Store>();
   private readonly versions = new Map<string, string>();
   private readonly recent: string[] = [];
@@ -192,6 +194,7 @@ export class Editors {
   private boardTimer = 0;
   private previewTimer = 0;
   private held = false;
+  private draftLine: string | undefined;
   private blockedPointer: number | undefined;
   private changed = false;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
@@ -252,7 +255,7 @@ export class Editors {
     class PendingLayer extends SurfaceMiddlewareBuilder {
       static override key = "forkwisePendingLayer";
       middleware: SurfaceMiddleware = ({ payload }) => {
-        if (!["shape", "brush", "highlighter"].includes(payload.type)) return;
+        if (!["shape", "brush", "highlighter", "connector"].includes(payload.type)) return;
         const reserved = queue?.pendingDrawingIndex;
         if (!reserved) return;
         // 只接续本画布默认新增的顶层。上游可能已先把默认 index 填进 props。
@@ -293,6 +296,7 @@ export class Editors {
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
+    this.connectorTools = connectTools(this.gfx);
     if (queue) {
       const renderer = new StaticPreview(this.board, this.editor.std.get(ThemeProvider));
       this.previews = new CanvasPreviews(queue, renderer, () => this.redraw(), data => this.previewBody(data));
@@ -331,6 +335,10 @@ export class Editors {
     });
     if (this.scene) {
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
+      const added = this.gfx.surface?.elementAdded.subscribe(({ id, local }) => {
+        if (local && this.held && tool.currentToolName$.peek() === "connector") this.draftLine = id;
+      });
+      this.abort.signal.addEventListener("abort", () => added?.unsubscribe());
       // 同时覆盖正常拖动和只收到末帧的卡片移动。按住 Alt 只暂停这一次拖动的吸附。
       const snap = this.editor.std.getOptional(OverlayIdentifier("snap-manager")) as SnapOverlay | undefined;
       if (snap) {
@@ -616,7 +624,7 @@ export class Editors {
     const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
     const control = toolHit(event);
     // 上游箭头和合成单击也接收右键。中键点在普通画布上时仍交给临时平移。
-    if (this.scene && (arrow || (!control && event.button !== 1 && ["connector", "affine:note", "frame", "text"].includes(tool)))) {
+    if (this.scene && (arrow || (!control && event.button !== 1 && ["affine:note", "frame", "text"].includes(tool)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       this.blockedPointer = event.pointerId;
@@ -689,6 +697,8 @@ export class Editors {
     if (pan && pan.id !== event.pointerId) return;
     if (pan && event.type === "pointerup" && event.button === 0) this.panTo(pan, event);
     if (event.type === "pointercancel" || this.gfx.tool.dragging$.value) this.pressedSelection = undefined;
+    if (event.type === "pointercancel" && this.draftLine) this.cancelLine();
+    this.draftLine = undefined;
     this.held = false;
     this.pan = this.lastDrag = undefined;
     this.finishGesture();
@@ -753,8 +763,22 @@ export class Editors {
     this.recentHit = this.doubleTarget = "";
   };
 
+  private cancelLine() {
+    // 原生拖线在 dragStart 就创建了临时模型。回到选择工具后，在手势入队前丢弃这条草稿。
+    this.resetTool();
+    if (this.draftLine) this.gfx.surface?.deleteElement(this.draftLine);
+    this.draftLine = undefined;
+  }
+
   private guard = (event: KeyboardEvent | ClipboardEvent) => {
     if (this.gfx.selection.editing) return;
+    if (event instanceof KeyboardEvent && event.key === "Escape" && !event.isComposing &&
+        this.held && this.gfx.tool.currentToolName$.peek() === "connector") {
+      this.cancelLine();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event instanceof KeyboardEvent && event.key.toLowerCase() === "e" &&
         !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.stopImmediatePropagation();

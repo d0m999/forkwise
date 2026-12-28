@@ -112,6 +112,7 @@ export function verifyBoard(doc: Y.Doc, cards: Iterable<Pick<Card, "item"> & { b
   drawings: ReadonlyMap<string, Drawing>, changed?: ReadonlySet<string>) {
   const { root, surface, blocks } = tree(doc);
   const refs = new Set(children(surface));
+  const cardIds = new Set(refs);
   requireNative(children(root).length === 1 && refs.size === children(surface).length && blocks.size === refs.size + 2);
   for (const card of cards) {
     const ref = blocks.get(card.item.id);
@@ -126,8 +127,18 @@ export function verifyBoard(doc: Y.Doc, cards: Iterable<Pick<Card, "item"> & { b
     const shape = native.get(id);
     const drawing = drawings.get(id);
     if (!drawing && !shape) continue;
-    requireNative(drawing && shape && isDeepStrictEqual(projectDrawing(id, shape), drawing.native) &&
-      drawing.native.xywh === xywh(drawing.item.pose));
+    requireNative(!blocks.has(id) && drawing && shape && isDeepStrictEqual(projectDrawing(id, shape), drawing.native));
+    if (drawing.kind !== "connector") requireNative(drawing.native.xywh === xywh(drawing.item.pose));
+  }
+  // 端点对象可能单独被删，即使线的原生字段没变，也必须按当时的画布核对绑定。
+  for (const drawing of drawings.values()) {
+    if (drawing.kind !== "connector") continue;
+    const { source, target } = drawing.native;
+    for (const end of [source, target]) {
+      if (!end.id) continue;
+      if (cardIds.has(end.id)) requireNative(end.position?.some(n => n === 0 || n === 1));
+      else requireNative(drawings.get(end.id)?.kind === "shape");
+    }
   }
   return native;
 }

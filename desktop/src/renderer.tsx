@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Maximize2, Minimize2, Magnet, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { SlidersHorizontal, Maximize2, Minimize2, Magnet, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
-import { followerVersions, type Command, type Directory, type Research } from "./commands";
+import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { WritingMatches, type Match } from "./search-preview";
@@ -14,6 +14,7 @@ import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
 import { Draft } from "./draft";
+import { showConnectorStyles } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
 import "@toeverything/theme/style.css";
 import "./renderer.css";
@@ -72,6 +73,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const [saving, setSaving] = useState<SaveState>(blank);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [stylesOpen, setStylesOpen] = useState(false);
+  const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -109,6 +112,12 @@ function Workbench({ root }: { root: HTMLElement }) {
   useLayoutEffect(() => {
     if (layout.collapsed) setPrimary(layout.collapsed);
   }, [layout.collapsed]);
+  useLayoutEffect(() => {
+    if (stylesOpen && host.current && stylesHost.current) {
+      return showConnectorStyles(stylesHost.current, host.current.connectorTools, t);
+    }
+  }, [stylesOpen, scope, prefs.language, showCanvas, focus, saving.status]);
+
   function mainInput(view: "canvas" | "page") {
     if (focus) return;
     setPrimary(view === "canvas" && split ? "canvas-interaction" : view);
@@ -243,10 +252,15 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   async function remove(id: string) {
     const q = queue.current;
-    if (!q || !await drain() || q !== queue.current) return;
+    const target = q?.scene.cards.find(c => c.id === id);
+    if (!q || !target) return;
+    // 等待本卡文字保存时可能又接入了线。删除只覆盖按下时已知的关联线。
+    const connectors = connectorVersions(q.scene.drawings, target.item.id);
+    if (!await drain() || q !== queue.current) return;
     const item = q.scene.cards.find(c => c.id === id);
     if (!item) return;
-    await q.command({ type: "card.delete", id, expected: item.versions, followers: followerVersions(q.scene.drawings, item.item.id) });
+    await q.command({ type: "card.delete", id, expected: item.versions, connectors,
+      followers: followerVersions(q.scene.drawings, item.item.id) });
   }
 
   async function create(x: number, y: number) {
@@ -1056,7 +1070,20 @@ function Workbench({ root }: { root: HTMLElement }) {
         <h1>{t("从一个想法开始", "Start with an idea")}</h1>
         <button className="primary" onClick={begin}><Plus />{createLabel}</button>
       </section>}
-      {!focus && !queue.current?.paused && <div className="island actions-bar" onPointerDownCapture={() => mainInput("canvas")}>
+      {!focus && !queue.current?.paused && <div className="island connector-style-panel" onPointerDownCapture={() => mainInput("canvas")}>
+        <button className="connector-style-summary" aria-label={t("新建连线样式", "New connector style")}
+          title={t("新建连线样式", "New connector style")} aria-expanded={stylesOpen}
+          onClick={() => setStylesOpen(!stylesOpen)}><SlidersHorizontal /></button>
+        {stylesOpen && <div ref={stylesHost} />}
+      </div>}
+      {!focus && !queue.current?.paused && <div className="island actions-bar" onPointerDownCapture={() => mainInput("canvas")}
+        onFocus={event => {
+          const bar = event.currentTarget, button = event.target;
+          if (button === bar) return;
+          const left = button.offsetLeft, right = left + button.offsetWidth;
+          if (left < bar.scrollLeft) bar.scrollLeft = left;
+          else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
+        }}>
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}><Plus /></button>
         <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
           onClick={() => void travel("undo")}><Undo2 /></button>

@@ -30,7 +30,8 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("card.create"), id, ...point, group: id }).strict(),
   z.object({ ...envelope, type: z.literal("card.title"), id, expected: id, title, group: id,
     layout: z.object({ pose: id, height: number.positive(), followers }).strict().optional() }).strict(),
-  z.object({ ...envelope, type: z.literal("card.delete"), id, expected: versions, followers }).strict(),
+  z.object({ ...envelope, type: z.literal("card.delete"), id, expected: versions, followers,
+    connectors: z.array(z.object({ id, versionId: id }).strict()).optional() }).strict(),
   z.object({ ...envelope, type: z.literal("card.preview"), id, expected: id.nullable(), pose: id, enabled: z.boolean(), followers }).strict(),
   z.object({ ...envelope, type: z.literal("card.move"), id, expected: id, ...point, followers,
     size: z.object({ width: number.positive(), height: number.positive(),
@@ -114,14 +115,25 @@ export interface CardIndex extends Pick<Card, "id" | "versionId" | "title" | "it
 export interface BodyView extends NativeState {
   id: string; version: string; blocks: Block[]; excerpt: string;
 }
-export interface Drawing {
-  id: string;
-  versionId: string;
+interface DrawingIdentity { id: string; versionId: string }
+export type Drawing = DrawingIdentity & ({
+  kind: "connector";
+  // Edgeless 根据两端生成路径和包围框，水平线、垂直线都没有可独立保存的卡片尺寸。
+  item?: never;
+  attachment?: never;
+  native: Record<string, unknown> & { source: Endpoint; target: Endpoint };
+} | {
   kind: "shape" | "stroke";
   item: Card["item"];
   native: Record<string, unknown>;
   attachment?: { id: string; versionId: string; target: { itemId: string } };
-}
+});
+const ratio = number.min(0).max(1);
+export const Endpoint = z.union([
+  z.object({ id, position: z.tuple([ratio, ratio]).optional() }).strict(),
+  z.object({ id: z.undefined().optional(), position: z.tuple([number, number]) }).strict(),
+]);
+type Endpoint = z.infer<typeof Endpoint>;
 export interface Action {
   id: string; target: string; title: string; type: Command["type"];
   actor: string; first: number; last: number; group?: string;
@@ -146,8 +158,13 @@ export type QueryResults = {
   asset: { mime: string; base64: string }; receipt: Receipt | null;
 };
 
+export function connectorVersions(drawings: Drawing[], item: string) {
+  return drawings.flatMap(d => d.kind === "connector" && (d.native.source.id === item || d.native.target.id === item)
+    ? [{ id: d.id, versionId: d.versionId }] : []).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export function followerVersions(drawings: Drawing[], item: string): Follower[] {
-  return drawings.flatMap(d => d.attachment?.target.itemId === item
+  return drawings.flatMap(d => d.attachment && d.attachment.target.itemId === item
     ? [{ id: d.id, pose: d.item.versionId, attachment: d.attachment.versionId }] : [])
     .sort((a, b) => a.id.localeCompare(b.id));
 }

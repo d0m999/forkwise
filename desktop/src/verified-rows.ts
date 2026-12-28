@@ -135,8 +135,8 @@ export function fileDigest(file: string) {
 }
 
 export function verification(path: string, activation: string, schema: string) {
-  // 几何增量及调宽时的标题测量扩展了历史格式。旧版不能凭同一份 DDL 跳过重演。
-  const record = (digest: (string | number)[]) => JSON.stringify(["forkwise.w3.verified.3", activation, schema, ...digest]);
+  // 普通连线扩展了原生画布、领域版本和删除历史。旧版不能凭同一份 DDL 跳过重演。
+  const record = (digest: (string | number)[]) => JSON.stringify(["forkwise.w3.verified.4", activation, schema, ...digest]);
   const safe = () => {
     const info = lstatSync(path, { throwIfNoEntry: false });
     return !info || info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 &&

@@ -261,30 +261,6 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .welcome { top: 42%; width: max-content; max-width: 90vw; pointer-events: none; }
 .welcome h1 { font-size: 22px; margin: 0 0 14px; letter-spacing: .01em; }
 .welcome button { pointer-events: auto; padding-inline: 20px; }
-/* 反馈可能占满画布中部。空态和放置提示共用顶栏下方、第二行导航右侧的画布空间。 */
-main:has(> .welcome, > .placement):has(> .feedback) {
-  & .canvas { anchor-name: --welcome-canvas; }
-  @media (max-width: 885px) {
-    & .topbar nav { anchor-name: --welcome-nav; }
-  }
-  & > :is(.welcome, .placement) {
-    left: calc(anchor(--welcome-canvas center, 50%) + anchor(--welcome-nav right, 0px) / 2);
-    top: 68px;
-    @media (max-height: 313px) { top: 61px; }
-    @media (max-width: 560px) { top: 57px; }
-  }
-  & > .placement {
-    width: max-content;
-    @media (max-width: 560px) { max-width: calc(100vw - anchor-size(--welcome-nav width) - 24px); }
-  }
-  & > .welcome {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    & h1 { margin: 0; font-size: 14px; line-height: 16px; }
-    @media (max-width: 560px) { flex-direction: column; gap: 2px; }
-  }
-}
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
 /* 主栏、缩放、固定导航和空态共用本帧画布的内区，分隔条只扣一次。 */
 main:has(.canvas:not([hidden])) {
@@ -311,7 +287,8 @@ main:has(.canvas:not([hidden])) {
       & section button[aria-checked=true] { background: var(--selected); }
     }
   }
-  &:not(:has(> .feedback)) > :is(.welcome, .placement) {
+  & > :is(.welcome, .placement) {
+    position: absolute;
     left: calc((var(--tool-width) + var(--nav-slot)) / 2);
     top: calc((100% + var(--tool-top) - var(--tool-reserve)) / 2);
     max-width: calc(var(--tool-width) - var(--nav-slot) - 32px);
@@ -319,12 +296,63 @@ main:has(.canvas:not([hidden])) {
     & h1 { font-size: clamp(16px, calc((var(--tool-width) - var(--nav-slot)) / 12), 22px); }
     & button { padding-inline: 12px; }
   }
+  &:has(> .feedback) > :is(.welcome, .placement) {
+    top: var(--tool-top);
+    transform: translateX(-50%);
+  }
+  & > .feedback {
+    position: absolute;
+    left: calc((var(--tool-width) + var(--nav-slot)) / 2);
+    max-width: calc(var(--tool-width) - var(--nav-slot) - 24px);
+  }
+  &[data-compact-message] {
+    & > :is(.welcome,.placement) {
+      top: var(--message-top);
+      left: var(--message-start);
+      transform: none;
+      width: calc(var(--tool-width) - var(--message-start) - 4px);
+      max-width: none;
+      padding-inline: 0;
+      & h1 { font-size: 14px; line-height: 16px; margin-bottom: 2px; }
+      & button { padding-inline: 7px; }
+    }
+    & > .feedback {
+      left: 8px;
+      transform: none;
+      bottom: calc(var(--tool-reserve) - 8px);
+      max-width: calc(var(--message-start) - 12px);
+      max-height: max(46px, 100% - var(--tool-top) - var(--tool-reserve) + 16px);
+      padding: 0 2px;
+      overflow-y: auto;
+    }
+  }
+  & .connector-style-panel {
+    display: flex;
+    position: absolute;
+    bottom: var(--tool-bottom);
+    left: var(--style-start);
+    max-width: var(--style-width);
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+    overscroll-behavior: contain;
+    touch-action: pan-x;
+    & > div { display: flex; align-items: center; }
+    & button, & editor-menu-button, & edgeless-color-picker-button { scroll-snap-align: start; }
+    & button[aria-expanded=true] { background: var(--selected); }
+    @media (any-pointer: coarse) {
+      --connector-hit: 44px;
+      & edgeless-line-styles-panel {
+        width: 264px; --line-width: 264px; --line-wrap: wrap; --line-divider: none;
+      }
+    }
+  }
   & .actions-bar {
     position: absolute;
     left: var(--tool-start);
     bottom: var(--tool-bottom);
     width: max-content;
-    max-width: calc(var(--tool-width) - var(--tool-start) - 6px);
+    max-width: var(--tool-actions);
     border-radius: 6px;
     overflow-x: auto;
     overscroll-behavior: contain;
@@ -540,21 +568,7 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
 @media (max-height: 325px) {
   main:has(.canvas:not([hidden])[data-empty=false]) .feedback { padding-block: 0; }
 }
-/* 最低窗口的内容区只有 288px。借用导航下方、左侧操作栏上方的空位，保留 44px 按钮。 */
-@media (max-height: 313px) {
-  main:has(.canvas:not([hidden])[data-empty=false]) .feedback {
-    transform: none;
-    left: 8px;
-    bottom: 134px;
-    /* 三栏画布最窄 280px，右侧仍须容纳工具篮和两端的翻页箭头。 */
-    max-width: 128px;
-    max-height: calc(100vh - 242px);
-    padding-inline: 2px;
-    gap: 2px;
-    & button { white-space: normal; padding-inline: 2px; }
-    @media (560px < width <= 885px) { left: 174px; bottom: 136px; }
-  }
-}
+
 
 .tag-pill {
   display: inline-block;

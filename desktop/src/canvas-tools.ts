@@ -7,11 +7,9 @@ import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
-import { ToolbarModuleExtension } from "@blocksuite/affine-shared/services";
-import { BlockFlavourIdentifier } from "@blocksuite/std";
 import { css, html } from "lit";
 import { EdgelessElementToolbarExtension } from "../.upstream/affine/blocksuite/affine/blocks/root/src/edgeless/configs/toolbar";
-import { builtinMiscToolbarConfig } from "../.upstream/affine/blocksuite/affine/blocks/root/src/edgeless/configs/toolbar/misc";
+import { connectorExtension } from "./connector-tools";
 
 // 窄栏按钮启用时就需要完整的点击区域，避免展开动画裁掉翻页按钮或让「更多」叠在相邻工具上。
 EdgelessToolbarWidget.styles = css`
@@ -60,19 +58,9 @@ const pen = SeniorToolExtension("pen", ({ block }) => ({
   content: html`<edgeless-pen-tool-button .edgeless=${block}></edgeless-pen-tool-button>`,
 }));
 
-const toolbar = ToolbarModuleExtension({
-  id: BlockFlavourIdentifier("affine:surface:*"),
-  config: {
-    ...builtinMiscToolbarConfig,
-    actions: builtinMiscToolbarConfig.actions.filter(action =>
-      !["b.lock", "c.comment", "d.conversions"].includes(action.id)),
-  },
-});
-
 export function canvasTools(extensions: ExtensionType[]) {
   return extensions.filter(ext => ext !== EraserTool && ext !== DblClickAddEdgelessText && !EdgelessElementToolbarExtension.includes(ext))
-    .map(ext => ext === penSeniorTool ? pen : ext)
-    .concat(toolbar);
+    .map(ext => ext === penSeniorTool ? pen : connectorExtension(ext));
 }
 
 // 先保留原宽及对齐位置。向上也放不下时，找同一高度的横向空位，让上游菜单自己翻页。
@@ -123,11 +111,11 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (!(node instanceof HTMLElement)) continue;
       const tip = node.querySelector<Tooltip>(":scope > affine-tooltip");
       // 上游浮层的内联 pointer-events 会盖过提示默认样式。只让普通提示透传点击。
-      if (tip && !tip.allowInteractive && !tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host { pointer-events: none !important; }`;
+      if (tip && !tip.allowInteractive && !tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host, .affine-tooltip, .arrow { pointer-events: none !important; }`;
     }
   };
   canvas.addEventListener("pointerover", event => {
-    if (event.target instanceof EdgelessToolbarWidget) {
+    if (event.target instanceof HTMLElement && event.target.matches('edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar')) {
       event.target.shadowRoot?.addEventListener("pointerover", prepareTooltip, hoverOptions);
     }
   }, hoverOptions);

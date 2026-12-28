@@ -18,7 +18,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from ".
 import { rasterImage } from "../../backend/src/services/raster-image";
 import { appendAction, cardIn, type DesktopChange, type Pair } from "./actions";
 import {
-  CacheCommand, Command, LayoutCommand, Query, followerVersions, type Drawing, type QueryResults, type Research, type SearchResponse, type Stack, type Upload,
+  CacheCommand, Command, Endpoint, LayoutCommand, Query, connectorVersions, followerVersions, type Drawing, type QueryResults, type Research, type SearchResponse, type Stack, type Upload,
 } from "./commands";
 import { applyDrawing, canvasUpdate, changeRef, newAnnotation, pageUpdate, restoreBoard, verifyBoard, xywh } from "./documents";
 import { cardExcerpt, editorPage, elements, projectDrawings, requireNative, tree } from "./blocks";
@@ -65,14 +65,20 @@ async function prepareImage(upload: Upload): Promise<MediaAsset> {
 }
 
 function drawing(id: string, native: Record<string, unknown>, order: number, previous?: Drawing): Drawing {
+  requireNative(!previous || previous.native.type === native.type);
+  if (native.type === "connector") {
+    const source = Endpoint.safeParse(native.source), target = Endpoint.safeParse(native.target);
+    requireNative(source.success && target.success && (!source.data.id || source.data.id !== target.data.id));
+    return { id, kind: "connector", versionId: randomUUID(), native: { ...native, source: source.data, target: target.data } };
+  }
   const coords = JSON.parse(String(native.xywh));
   requireNative(Array.isArray(coords) && coords.length === 4 && coords.every(Number.isFinite));
   const [x, y, width, height] = coords;
-  requireNative(width > 0 && height > 0 && (!previous || previous.native.type === native.type));
+  requireNative(width > 0 && height > 0);
   const stroke = native.type === "brush" || native.type === "highlighter";
   if (stroke) requireNative(Array.isArray(native.points) && native.points.length &&
     native.points.every(p => Array.isArray(p) && p.length >= 2 && p.every(Number.isFinite)));
-  const item = { id, createdOrder: previous?.item.createdOrder ?? order, versionId: randomUUID(), pose: { x, y, width, height } };
+  const item = { id, createdOrder: previous?.item?.createdOrder ?? order, versionId: randomUUID(), pose: { x, y, width, height } };
   return { ...previous, id, kind: stroke ? "stroke" : "shape", versionId: randomUUID(), item, native };
 }
 
@@ -384,7 +390,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
           else {
             const copy = structuredClone(desired);
             copy.versionId = randomUUID();
-            copy.item.versionId = randomUUID();
+            if (copy.item) copy.item.versionId = randomUUID();
             if (copy.attachment) copy.attachment.versionId = randomUUID();
             next.set(copy.id, copy);
           }
@@ -464,6 +470,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       } else if (cmd.type === "card.delete") {
         expect(isDeepStrictEqual(cmd.expected, versions(before)));
         checkFollowers(before, cmd.followers);
+        expect(isDeepStrictEqual(cmd.connectors ?? [], connectorVersions(beforeDrawings, before.item.id)), "FOLLOWERS_CHANGED");
         after = null;
       } else {
         expect(cmd.expected === before.body.versionId);
@@ -523,6 +530,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         itemId: before.item.id, dx: b.x - a.x + (b.width - a.width) / 2, dy: b.y - a.y + (b.height - a.height) / 2,
       }]);
       for (const row of beforeDrawings) {
+        if (row.kind === "connector") {
+          if (!after && (row.native.source.id === before.item.id || row.native.target.id === before.item.id)) next.delete(row.id);
+          continue;
+        }
         const motion = motions.get(row.item.id);
         if (!motion) continue;
         const copy = structuredClone(row);
@@ -575,8 +586,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
           }
           const shapes = elements(tree(doc).surface);
           for (const row of beforeDrawings) {
-            const moved = next.get(row.id)!;
-            if (row.native.xywh !== moved.native.xywh) shapes.get(row.id)!.set("xywh", moved.native.xywh);
+            const moved = next.get(row.id);
+            if (!moved) shapes.delete(row.id);
+            else if (row.native.xywh !== moved.native.xywh) shapes.get(row.id)!.set("xywh", moved.native.xywh);
           }
         }
         verifyBoard(doc, allCards.values(), next);

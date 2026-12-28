@@ -566,6 +566,133 @@ test("图形仅省略原生未设的三个文字属性，已设的值必须与�
   assert.deepEqual(f.read().drawings[0].native, value);
 });
 
+test("普通连线按端点保存，删卡仅连带关联线，重开后一次撤销或重做恢复同一身份", async t => {
+  const f = fixture(t);
+  await f.create();
+  await f.run(f.command("project.create", { name: "另一研究" }, "second"));
+  await f.run(f.command("card.create", { id: "two", x: 0, y: 0, group: "two" }, "second"));
+  const card = f.card(), other = f.read("second");
+  const draw = value => {
+    const { canvas } = f.read();
+    return f.command("canvas.draw", { previous: canvas.digest,
+      update: drawingUpdate(canvas.state, value, value.type === "connector" ? ["text", "labelXYWH", "labelConstraints", "labelDisplay", "labelOffset"] : []),
+      drawings: [{ id: value.id, value }] });
+  };
+  await f.run(draw({ id: "rect", type: "shape", index: "a1", xywh: "[450,2,80,55]" }));
+  const line = { id: "line", type: "connector", index: "a2", mode: 0, strokeWidth: 4,
+    frontEndpointStyle: "None", rearEndpointStyle: "Arrow",
+    source: { id: card.item.id, position: [1, 0.5] }, target: { id: "rect", position: [0, 0.5] } };
+  const before = f.read();
+  for (const target of [{ id: card.item.id }, { id: other.cards[0].item.id }, {}, { position: [3, "4"] },
+    { id: "rect", position: [0, 2] }]) {
+    const invalid = draw({ ...line, target });
+    await assert.rejects(f.run(invalid), /NATIVE_MISMATCH/);
+    assert.equal(f.store.readReceipt("first", invalid.commandId), undefined);
+    assert.deepEqual(f.read(), before);
+  }
+  for (const source of [{ id: card.item.id }, { id: card.item.id, position: [0.5, 0.5] }]) {
+    await assert.rejects(f.run(draw({ ...line, source })), /NATIVE_MISMATCH/);
+    assert.deepEqual(f.read(), before);
+  }
+  for (const kind of ["shape", "connector"]) {
+    await assert.rejects(f.run(draw({ ...line, id: card.item.id, type: kind, xywh: "[4,8,21,47]" })), /NATIVE_MISMATCH/);
+    assert.deepEqual(f.read(), before);
+  }
+  const stale = f.command("card.delete", { id: card.id, expected: card.versions, followers: [] });
+  const create = draw(line);
+  let checks = 0;
+  await assert.rejects(f.store.execute(create, { id: f.actor.id, validate() {
+    if (++checks === 2) throw new Error("DENIED");
+  } }), /DENIED/);
+  assert.deepEqual(f.read(), before);
+  assert.equal(f.store.readReceipt("first", create.commandId), undefined);
+  const receipt = await f.run(create);
+  assert.deepEqual(await f.run(create), receipt);
+  await assert.rejects(f.run({ ...create, drawings: [{ id: line.id, value: null }] }), /IDEMPOTENCY/);
+  const free = { ...line, id: "free", index: "a3", source: { position: [12, 18] }, target: { position: [78, 18] } };
+  const vertical = { ...free, id: "vertical", index: "a4", target: { position: [12, 56] } };
+  await f.run(draw(free));
+  await f.run(draw(vertical));
+  const original = f.read(), linked = original.drawings.find(d => d.id === line.id);
+  assert.equal(linked.kind, "connector");
+  assert.ok(!("item" in linked));
+  assert.deepEqual(linked.native, line);
+  f.inspect(db => assert.deepEqual(db.prepare("SELECT value FROM mapping_connectors WHERE project_id=? ORDER BY id")
+    .pluck().all("first").map(raw => JSON.parse(raw)), original.drawings.filter(d => d.kind === "connector")));
+  const base = { id: card.id, expected: card.versions, followers: [] };
+  const connectors = [{ id: line.id, versionId: linked.versionId }];
+  for (const pending of [stale, f.command("card.delete", { ...base, connectors: [] }),
+    f.command("card.delete", { ...base, connectors: [{ id: line.id, versionId: "old" }] })]) {
+    await assert.rejects(f.run(pending), /FOLLOWERS_CHANGED/);
+    assert.deepEqual(f.read(), original);
+    assert.equal(f.store.readReceipt("first", pending.commandId), undefined);
+  }
+  const remove = f.command("card.delete", { ...base, connectors });
+  const deleted = await f.run(remove);
+  assert.deepEqual(await f.run(remove), deleted);
+  await assert.rejects(f.run({ ...remove, connectors: [] }), /IDEMPOTENCY/);
+  const removed = f.read();
+  assert.deepEqual(removed.drawings, original.drawings.filter(d => d.id !== line.id));
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  assert.deepEqual(f.read(), removed);
+  await f.history("undo");
+  const restored = f.read();
+  assert.equal(restored.cards[0].item.id, card.item.id);
+  assert.deepEqual(restored.drawings.map(d => d.native), original.drawings.map(d => d.native));
+  f.close();
+  const proof = join(f.profile, "Workspace Verified.json");
+  const marker = JSON.parse(readFileSync(proof, "utf8"));
+  assert.equal(marker[0], "forkwise.w3.verified.4");
+  marker[0] = "forkwise.w3.verified.3";
+  writeFileSync(proof, JSON.stringify(marker));
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.read(), restored);
+  assert.deepEqual(f.store.readVersion("first", "connector", line.id, linked.versionId).native, line);
+  assert.equal(f.store.readDocument("first", "canvas", original.canvas.seq).digest, original.canvas.digest);
+  await f.history("redo");
+  assert.deepEqual(f.read().drawings, removed.drawings);
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  for (const id of [line.id, card.item.id]) {
+    for (const value of [{ ...free, id }, { id, type: "shape", index: "a5", xywh: "[4,8,21,47]" }]) {
+      const reuse = draw(value);
+      await assert.rejects(f.run(reuse), /IDENTITY_USED/);
+      assert.equal(f.store.readReceipt("first", reuse.commandId), undefined);
+    }
+  }
+  f.reopen();
+  assert.deepEqual(f.read().drawings, removed.drawings);
+  assert.deepEqual(f.read("second"), other);
+});
+
+test("关联线在删除排队期间改绑或修改样式时，原卡删除不得携带新版本", async t => {
+  const f = fixture(t);
+  await f.create();
+  const card = f.card();
+  const draw = async value => {
+    const { canvas } = f.read();
+    await f.run(f.command("canvas.draw", { previous: canvas.digest,
+      update: drawingUpdate(canvas.state, value), drawings: [{ id: value.id, value }] }));
+  };
+  const free = { id: "line", type: "connector", mode: 0, index: "a2",
+    source: { position: [10, 20] }, target: { position: [200, 20] } };
+  await draw(free);
+  const linked = { ...free, source: { id: card.item.id, position: [1, 0.5] } };
+  const base = { id: card.id, expected: card.versions, followers: [] };
+  for (const next of [linked, { ...linked, strokeWidth: 8 }]) {
+    const prior = f.read().drawings[0];
+    const pending = f.command("card.delete", { ...base, connectors: prior.native.source.id
+      ? [{ id: prior.id, versionId: prior.versionId }] : [] });
+    await draw(next);
+    const current = f.read();
+    await assert.rejects(f.run(pending), /FOLLOWERS_CHANGED/);
+    assert.equal(f.store.readReceipt("first", pending.commandId), undefined);
+    assert.deepEqual(f.read(), current);
+  }
+});
+
 test("荧光笔按笔迹保存、撤销、重做和重开，拒绝不完整或非数值的点", async t => {
   const f = fixture(t);
   await f.create();
@@ -1171,7 +1298,7 @@ test("调宽只改位置版本，撤销正文后再撤销调宽仍保留现行�
   f.close();
   const file = join(f.profile, "Workspace Verified.json");
   const marker = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(marker[0], "forkwise.w3.verified.3");
+  assert.equal(marker[0], "forkwise.w3.verified.4");
   marker[0] = "forkwise.w3.verified.2";
   writeFileSync(file, JSON.stringify(marker));
   f.reopen();

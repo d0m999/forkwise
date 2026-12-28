@@ -114,38 +114,65 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const top = root.querySelector(".topbar nav");
       const actions = root.querySelector<HTMLElement>(".actions-bar");
       const status = root.querySelector(".service");
+      const styles = root.querySelector<HTMLElement>(".connector-style-panel");
+      const message = root.querySelector<HTMLElement>(".welcome,.placement");
+      const feedback = root.querySelector<HTMLElement>(".feedback");
       const nav = root.querySelector<HTMLElement>("#project-navigation[data-pinned=true]:not([aria-modal=true])");
       const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector<HTMLElement>(".edgeless-toolbar-container");
       const zoom = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
-      const left = root.getBoundingClientRect().left;
-      const available = divider ? divider.getBoundingClientRect().left - left : canvasWidth;
-      const topEdge = Math.max(70, (top?.getBoundingClientRect().bottom ?? 0) - root.getBoundingClientRect().top + 8);
-      // 先读固有宽度，再让 CSS 在分配后的列内换行。缩放栏离开底行时，不扣第二次画布宽度。
+      const bounds = root.getBoundingClientRect();
+      const available = divider ? divider.getBoundingClientRect().left - bounds.left : canvasWidth;
+      const menu = top?.getBoundingClientRect();
+      const topEdge = Math.max(70, (menu?.bottom ?? 0) - bounds.top + 8);
+      // 按钮区域先读完整宽度。正常窗口分两行；矮窗保留一行，由各自的滚动区保证操作位完整。
       const dockWidth = dock?.scrollWidth ?? 0;
       const dockBottom = (dock?.offsetHeight ?? 64) + 16;
-      const zoomEnd = zoom ? zoom.getBoundingClientRect().right - left + 4 : 0;
+      const zoomEnd = zoom ? zoom.getBoundingClientRect().right - bounds.left + 4 : 0;
       const liftZoom = (available - dockWidth) / 2 < zoomEnd;
       const start = liftZoom ? zoomEnd : 8;
-      const right = Math.min(available, (status?.getBoundingClientRect().left ?? Infinity) - left);
-      const stack = !!actions && start + actions.scrollWidth + 8 > right;
+      const right = Math.min(available, (status?.getBoundingClientRect().left ?? Infinity) - bounds.left);
+      const styleWidth = styles ? 2 + styles.querySelector("button")!.offsetWidth +
+        (styles.querySelector("div")?.scrollWidth ?? 0) : 0;
+      const statusTop = status ? bounds.bottom - status.getBoundingClientRect().top : 0;
+      const row = Math.max(actions?.offsetHeight ?? 0, styles?.offsetHeight ?? 0,
+        liftZoom && zoom ? zoom.getBoundingClientRect().height : 0, statusTop - dockBottom - 8);
+      const stack = !!actions && start + actions.scrollWidth + styleWidth + 16 > right &&
+        size.height >= topEdge + dockBottom + row + 56 + 120;
       const bottom = dockBottom + 8 + (stack ? 56 : 0);
-      const reserve = bottom + (actions?.offsetHeight ?? 0) + 8;
+      const reserve = bottom + row + 8;
+      const rowLeft = stack ? 8 : start, rowRight = (stack ? available : right) - 6;
+      const styleSlot = Math.min(styleWidth, Math.max(46, rowRight - rowLeft - 52));
+      const actionSlot = rowRight - rowLeft - styleSlot - (styles ? 6 : 0);
+      const compact = !!menu && menu.top - bounds.top >= 54 && !nav &&
+        size.height - reserve - topEdge < (feedback ? 162 : 100);
       const vars = { "tool-inset": canvasWidth - available, "tool-width": available,
-        "tool-start": stack ? 8 : start, "tool-bottom": bottom, "tool-top": topEdge, "tool-reserve": reserve,
+        "tool-start": rowLeft, "tool-bottom": bottom, "tool-top": topEdge, "tool-reserve": reserve,
+        "tool-actions": actionSlot, "style-start": rowRight - styleSlot, "style-width": styleSlot,
+        "message-start": compact ? menu.right - bounds.left + 4 : 0, "message-top": compact ? menu.top - bounds.top : topEdge,
         "zoom-bottom": liftZoom ? dockBottom + 8 : 20 };
       for (const [name, value] of Object.entries(vars)) {
         const unit = value + "px";
         if (root.style.getPropertyValue("--" + name) !== unit) root.style.setProperty("--" + name, unit);
       }
+      if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
       const items = [];
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
-      if (actions && actions.scrollWidth > actions.clientWidth) {
+      if (actions && actionSlot < 46) {
         items.push("actions");
-        missingWidth = Math.max(missingWidth, actions.scrollWidth - actions.clientWidth);
+        missingWidth = Math.max(missingWidth, 46 - actionSlot);
       }
-      const missingHeight = Math.max(0, reserve + topEdge + (nav?.scrollHeight ?? 0) - size.height);
-      if (missingHeight) items.push(nav ? "navigation" : "toolbar");
+      // 分配宽度后再读取换行高度，列表和反馈可滚动，不把全部滚动内容算作最小高度。
+      const messageHeight = message?.offsetHeight ?? 0;
+      const feedbackHeight = feedback ? Math.min(feedback.scrollHeight + 2, 46) : 0;
+      const needed = compact ? Math.max(vars["message-top"] + messageHeight,
+        (menu!.bottom - bounds.top) + feedbackHeight - 8) : topEdge + messageHeight + feedbackHeight;
+      let missingHeight = Math.max(0, reserve + needed - size.height);
+      if (missingHeight && (message || !items.includes("toolbar"))) items.push(message ? "message" : "toolbar");
+      if (nav && nav.scrollHeight > nav.clientHeight) {
+        missingHeight = Math.max(missingHeight, nav.scrollHeight - nav.clientHeight);
+        items.push("navigation");
+      }
       if (items.length) {
         const conflict = JSON.stringify({ items, missingWidth, missingHeight });
         if (root.dataset.toolConflict !== conflict) root.dataset.toolConflict = conflict;
@@ -156,7 +183,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       observer.disconnect();
       const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector(".edgeless-toolbar-container");
       if (dock) observer.observe(dock);
-      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,#project-navigation,affine-edgeless-zoom-toolbar-widget"))
+      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget"))
         observer.observe(node);
       if (divider) observer.observe(divider);
       measure();
@@ -166,8 +193,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     const structure = new MutationObserver(attach);
     structure.observe(root, { childList: true });
     structure.observe(canvas, { childList: true });
-    const actions = root.querySelector(".actions-bar");
-    if (actions) structure.observe(actions, { childList: true });
+    for (const bar of root.querySelectorAll(".actions-bar,.connector-style-panel")) {
+      structure.observe(bar, { childList: true });
+    }
     coarse.addEventListener("change", measure);
     return () => {
       coarse.removeEventListener("change", measure);

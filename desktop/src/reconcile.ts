@@ -198,7 +198,7 @@ export function reconcile(db: Database.Database) {
         if (pair.after) {
           const { item, attachment, ...content } = pair.after;
           version(content.kind, content);
-          version("pose", item);
+          if (item) version("pose", item);
           if (attachment) version("attachment", attachment);
           drawings.set(pair.after.id, pair.after);
         } else drawings.delete(drawing.id);
@@ -261,7 +261,7 @@ export function reconcile(db: Database.Database) {
   assert.equal(identities.size, 0, "卡片身份缺失");
   assert.equal(db.prepare("SELECT count(*) FROM mapping_assets").pluck().get(), media.size, "原件记录不闭合");
   assert.equal(db.prepare("SELECT count(*) FROM mapping_media_tickets").pluck().get(), media.size, "媒体票据不闭合");
-  for (const kind of ["shape", "stroke"]) {
+  for (const kind of ["shape", "stroke", "connector"]) {
     for (const [p,id] of db.prepare<[], [string, string]>("SELECT project_id,id FROM mapping_" + kind + "_ids").raw().iterate()) {
       assert.ok(drawingIds.delete(JSON.stringify([p, kind, id])), "孤立绘图身份");
     }
@@ -340,7 +340,7 @@ export function reconcile(db: Database.Database) {
       const attachments = db.prepare<[string], [string,string]>("SELECT item_id,value FROM mapping_attachments WHERE project_id=?")
         .raw().all(p);
       assert.deepEqual(new Map(attachments.map(([key, v]) => [key, JSON.parse(v)])),
-        new Map(drawings.filter(d => d.attachment).map(d => [d.item.id, d.attachment])), "随动关系不符");
+        new Map(drawings.flatMap(d => d.attachment ? [[d.item.id, d.attachment] as const] : [])), "随动关系不符");
       for (const item of drawings) {
         if (item.attachment) assert.ok([...latestCards.values()].some(c => c.item.id === item.attachment!.target.itemId &&
           latestCards.has(JSON.stringify([p, c.id]))), "随动对象缺失");

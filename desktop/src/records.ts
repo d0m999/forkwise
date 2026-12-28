@@ -225,7 +225,8 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
     for (const pair of desktop?.desktop.drawings ?? []) {
       if (!pair.after) continue;
       const { item, attachment, ...content } = pair.after;
-      entries.push([content.kind, content], ["pose", item]);
+      entries.push([content.kind, content]);
+      if (item) entries.push(["pose", item]);
       if (attachment) entries.push(["attachment", attachment]);
     }
     const versions = entries.map(([domain, value]) => {
@@ -293,7 +294,7 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
         if (!isDeepStrictEqual(before, change.before)) throw new Error("卡片基版不符");
         if (before && (before.body.id !== card.body.id || before.item.id !== card.item.id)) throw new Error("卡片身份不能更换");
         if (!before && !travel && db.prepare(`SELECT 1 FROM mapping_versions WHERE project_id=? AND
-          ((domain='body' AND id=?) OR (domain='pose' AND id=?))`).get(id, card.body.id, card.item.id)) {
+          ((domain='body' AND id=?) OR (domain IN ('pose','connector') AND id=?))`).get(id, card.body.id, card.item.id)) {
           throw new Error("正文或画布项身份已使用");
         }
         const update = db.prepare("UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?");
