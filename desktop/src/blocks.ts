@@ -347,6 +347,11 @@ export function projectDrawings(doc: Y.Doc) {
   return new Map([...values].map(([id, shape]) => [id, projectDrawing(id, shape)]));
 }
 
+// 删除后撤销会重建同编号的文字。Y.Text 自身的身份不随字符的增删或格式变化而改变。
+export function textDeleted(state: string, origin: Y.ID) {
+  return Y.isDeleted(Y.decodeUpdate(decodeBytes(state)).ds, origin);
+}
+
 export function decodeBytes(encoded: string) {
   return Uint8Array.from(atob(encoded), letter => letter.charCodeAt(0));
 }

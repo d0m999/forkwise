@@ -31,7 +31,7 @@ import { FeatureFlagService, ThemeExtensionIdentifier, ThemeProvider } from "@bl
 import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
-import { decodeBytes, editorPage, encodeBytes, projectDrawings, tree } from "./blocks";
+import { decodeBytes, editorPage, encodeBytes, projectDrawings, textDeleted, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import { errorCode, type BoardFrame, type SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
@@ -138,6 +138,8 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 customElements.define("fw-reference-card", ReferenceCard);
 
 type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
+// 锚定在首字符之前，取到的是文字对象本身的身份，即使已清空也不变。
+const textIdentity = (text: Y.Text) => Y.createRelativePositionFromTypeIndex(text, 0, -1).type ?? undefined;
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
@@ -147,7 +149,7 @@ type EditHost = {
   create(x: number, y: number): void;
   remove(id: string): void;
   travel(direction: Travel): void;
-  command(command: Gesture, base: Research, commandId: string, prior?: BoardFrame): void;
+  command(command: Gesture, base: Research, commandId: string, prior?: BoardFrame, textOrigin?: Y.ID): void;
   fault(error: string): void;
   unavailableTool(): void;
   cancelPlacement(): void;
@@ -603,9 +605,17 @@ export class Editors {
       const id = editor.element.id;
       // 在编对象在回执期间被外部删除时，必须趁旧 Y.Text 仍在，按旧摘要交出完整意图。
       // 新建或仍存在的文字继续编辑，前一笔回执不能提前结束本笔。
-      const acknowledged = this.scene?.drawings.some(row => row.id === id) ||
-        confirmed?.type === "canvas.draw" && confirmed.drawings.some(row => row.id === id && row.value?.type === "text");
-      if (next && (!acknowledged || next.drawings.some(row => row.id === id))) return true;
+      if (next) {
+        const previous = this.scene?.drawings.find(row => row.id === id);
+        const created = confirmed?.type === "canvas.draw" && confirmed.drawings.some(row => row.id === id && row.value?.type === "text");
+        if (!previous && !created) return true;
+        const current = next.drawings.find(row => row.id === id);
+        if (current) {
+          if (current.versionId === previous?.versionId) return true;
+          const origin = textIdentity(editor.element.text);
+          if (!origin || !textDeleted(next.canvas.state, origin)) return true;
+        }
+      }
       this.finishText(editor, false);
       return true;
     }
@@ -618,7 +628,7 @@ export class Editors {
     if (await this.settleGesture() && !this.abort.signal.aborted) this.events.restoreCanvas();
   }
 
-  flushGesture() {
+  flushGesture(edited?: { id: string; origin: Y.ID | undefined }) {
     if (this.held) return false;
     // 切换研究和关闭窗口要排空已完成的手势，尚未点选目标的快连只撤下预览。
     if (this.quick.id) this.resetTool();
@@ -635,7 +645,14 @@ export class Editors {
       this.pendingGestures.add(commandId);
       const prior = this.pendingFrame;
       this.pendingFrame = frame;
-      this.events.command(gesture, this.scene, commandId, prior);
+      const entry = gesture.type === "canvas.draw" && gesture.drawings.length === 1 && gesture.drawings[0];
+      let textOrigin: Y.ID | undefined;
+      if (entry && edited?.id === entry.id) textOrigin = edited.origin;
+      else if (entry && entry.value?.type === "text") {
+        const model = this.gfx.surface?.getElementById(entry.id);
+        if (model instanceof TextElementModel) textOrigin = textIdentity(model.text);
+      }
+      this.events.command(gesture, this.scene, commandId, prior, textOrigin);
       return true;
     } catch {
       this.events.restoreCanvas();
@@ -948,16 +965,18 @@ export class Editors {
     return true;
   }
   private removeBlankText(model: HTMLElementTagNameMap["edgeless-text-editor"]["element"]) {
-    if (this.gfx.surface?.getElementById(model.id) && !model.text.toString().trim()) {
+    if (this.gfx.surface?.getElementById(model.id) === model && !model.text.toString().trim()) {
       this.gfx.surface.deleteElement(model.id);
     }
   }
   private finishText(editor: HTMLElementTagNameMap["edgeless-text-editor"], repeat: boolean) {
+    const { id, text } = editor.element;
+    const origin = textIdentity(text);
     // blur 已经会同步卸载原生编辑器。直接 remove 聚焦节点会在 blur 中重复移除。
     editor.inlineEditorContainer?.blur();
     if (editor.isConnected) editor.remove();
     this.removeBlankText(editor.element);
-    this.flushGesture();
+    this.flushGesture({ id, origin });
     if (repeat) this.gfx.tool.setTool(TextTool);
   }
   placeCard() {

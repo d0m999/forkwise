@@ -214,10 +214,11 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
 .search { gap: 6px; padding-left: 12px; }
 .modal .project-list { max-height: 50vh; }
 .modal pre { max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.text-conflict {
+.modal:has(.text-conflict) { overflow-y: auto; overscroll-behavior: contain; }
+.modal .text-conflict {
   overflow-wrap: anywhere;
-  & textarea { display: block; width: 100%; background: var(--surface); border: 1px solid var(--edge); margin: 6px 0 12px; }
-  & button.primary { white-space: normal; max-width: 100%; }
+  & textarea { display: block; width: 100%; resize: vertical; background: var(--surface); border: 1px solid var(--edge); margin: 6px 0 12px; }
+  & button { white-space: normal; max-width: 100%; }
 }
 .panes, .paper .page-editor-container[data-theme=dark] {
   --affine-background-primary-color: var(--surface);

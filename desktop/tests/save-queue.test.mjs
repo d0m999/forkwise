@@ -17,7 +17,7 @@ await build({
     export { SearchSession } from "./src/search-session";
     export { SaveQueue } from "./src/save-queue";
     export { MAX_COMMAND } from "./src/bridge";
-    export { pageUpdate, canvasUpdate, changeRef } from "./src/documents";
+    export { pageUpdate, canvasUpdate, changeRef, restoreBoard } from "./src/documents";
     export { editorPage, projectBody, elements, tree } from "./src/blocks";
     export * as Y from "yjs";
   `, resolveDir: process.cwd() },
@@ -30,7 +30,7 @@ await build({
   } }],
 });
 const { CanvasPreviews, limitPreview, quantity, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody,
-  canvasUpdate, changeRef, elements, tree, Y } = createRequire(import.meta.url)(entry);
+  canvasUpdate, changeRef, restoreBoard, elements, tree, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
   const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
@@ -125,6 +125,51 @@ test("文字确定删除先收口续写再发布，重开仅显式恢复一份�
   assert.equal(journal.size, 0);
   assert.equal(await reopened.drain(), true);
 });
+
+for (const scenario of ["同编号重建", "原对象仍在", "结果未知"]) {
+  test("单笔文字修改按原生身份核对删除撤销 · " + scenario, async t => {
+    const { queue, journal, scene, writes } = fixture(t, request => {
+      if (request.commandId === "edit") throw new Error(scenario === "结果未知" ? "ACK_UNKNOWN" : "CONFLICT");
+    });
+    const saved = { id: "old", type: "text", index: "a1", xywh: "[1,2,400,55]",
+      color: { light: "#000000", dark: "#ffffff" }, text: { delta: [{ insert: "甲" }] } };
+    const initial = canvasUpdate(undefined, doc => {
+      elements(tree(doc).surface).set(saved.id, new Y.Map(Object.entries({ ...saved, text: new Y.Text("甲") })));
+    });
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    Y.applyUpdate(doc, initial.bytes);
+    const shapes = elements(tree(doc).surface);
+    const origin = Y.createRelativePositionFromTypeIndex(shapes.get(saved.id).get("text"), 0, -1).type;
+    if (scenario !== "原对象仍在") {
+      shapes.delete(saved.id);
+      restoreBoard(doc, initial.bytes);
+    }
+    scene.drawings = [{ id: saved.id, kind: "shape", native: saved, versionId: "returned", item: { versionId: "pose" } }];
+    scene.canvas = { state: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"), digest: "b".repeat(64) };
+    const local = { ...saved, text: { delta: [{ insert: "甲" }, { insert: "乙", attributes: { bold: true, color: "#ad343e" } }] } };
+    const op = { type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=", drawings: [{ id: saved.id, value: local }] };
+    await queue.command(op, queue.scene, "edit", undefined, structuredClone(origin));
+    assert.equal("textOrigin" in writes[0], false);
+    assert.deepEqual(journal.get("pending:edit").textOrigin, structuredClone(origin));
+    if (scenario !== "同编号重建") {
+      assert.equal(queue.deletedText, undefined);
+      assert.equal(queue.canCancelCommand, scenario === "原对象仍在");
+      return;
+    }
+    assert.deepEqual(queue.deletedText.savedText, saved);
+    assert.deepEqual(queue.deletedText.value, local);
+    await queue.resolveText("copy");
+    assert.equal(writes.length, 2);
+    const copy = writes[1];
+    Y.applyUpdate(doc, Buffer.from(copy.update, "base64"));
+    assert.equal(shapes.size, 2);
+    assert.deepEqual(shapes.get(saved.id).get("text").toDelta(), saved.text.delta);
+    assert.deepEqual(shapes.get(copy.drawings[0].id).get("text").toDelta(), local.text.delta);
+    assert.equal(journal.size, 0);
+    assert.equal(await queue.drain(), true);
+  });
+}
 
 for (const scenario of ["本地同时删除", "刷新失败", "启用批次改变", "副本冲突"]) {
   test("确定删除的独立文字 · " + scenario, async t => {

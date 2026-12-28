@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { MAX_COMMAND } from "./bridge";
-import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, tree } from "./blocks";
+import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, textDeleted, tree } from "./blocks";
 import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
 import { connectorVersions, Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
@@ -11,7 +11,7 @@ export type BoardFrame = { cards: Map<string, string>; drawings: Map<string, Rec
 export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string;
   originalReadOnly?: boolean; draftReadOnly?: boolean };
 const cardKey = (card: string, kind: string) => kind + ":" + card;
-type TextSnapshot = Record<string, unknown> & {
+export type TextSnapshot = Record<string, unknown> & {
   xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
 };
 
@@ -507,13 +507,13 @@ export class SaveQueue {
     await this.publish(state, stale ? undefined : request, settled, this.sending?.commandId);
   }
 
-  command(op: Operation, base = this.scene, commandId: string = crypto.randomUUID(), prior?: BoardFrame) {
+  command(op: Operation, base = this.scene, commandId: string = crypto.randomUUID(), prior?: BoardFrame, textOrigin?: Y.ID) {
     this.boundary();
     if (op.type !== "canvas.draw" && op.type !== "card.move") {
       return this.enqueue(() => this.send({ request: { ...this.scope, commandId, ...op } }));
     }
     const gesture: Gesture = {
-      op, commandId, generation: ++this.generation,
+      op, commandId, generation: ++this.generation, ...(textOrigin && { textOrigin }),
       predecessor: [...this.gestures.keys()].at(-1) ?? this.sending?.commandId ??
         this.stopped?.command?.request.commandId ?? this.remaining.at(-1)?.request.commandId,
       base: { revision: base.project.revision, digest: base.canvas.digest,
@@ -624,7 +624,8 @@ export class SaveQueue {
       }
     }
     const request: Command = { ...this.scope, commandId, ...op };
-    await this.send(continuous ? { request, revisions: this.revisions() } : { request });
+    await this.send({ request, ...(continuous && { revisions: this.revisions() }),
+      ...(gesture.textOrigin && { textOrigin: gesture.textOrigin }) });
   }
 
   private revisions(): Revisions {
@@ -732,7 +733,13 @@ export class SaveQueue {
       if (!prior && this.revoked) throw new Error("DENIED");
       const receipt = prior ?? await window.forkwise.applyCommand(request).catch(async error => {
         const code = errorCode(error);
-        if (request.type === "canvas.draw" && (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT")) {
+        let replaced = false;
+        if (code === "CONFLICT" && pending.textOrigin && request.type === "canvas.draw") {
+          const latest = await this.read();
+          const target = latest.drawings.find(row => row.id === request.drawings[0]!.id);
+          replaced = target?.native.type === "text" && textDeleted(latest.canvas.state, pending.textOrigin);
+        }
+        if (request.type === "canvas.draw" && (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT" || replaced)) {
           pending.deletedText = true;
           await this.journal.put(pendingSlot(request), pending);
         }

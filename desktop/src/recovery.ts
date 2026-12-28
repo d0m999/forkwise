@@ -1,4 +1,5 @@
 import { openDB, type IDBPObjectStore } from "idb";
+import type * as Y from "yjs";
 import type { CardIndex, Command, Operation, Upload } from "./commands";
 
 export interface Draft {
@@ -22,6 +23,7 @@ export interface Revisions { from: number; through: number }
 // 已结束、尚未构造最终请求的画布操作。原生变化可能带有前一笔尚未确认的时钟。
 export interface Gesture {
   commandId: string;
+  textOrigin?: Y.ID;
   generation: number;
   op: Extract<Operation, { type: "card.move" | "canvas.draw" }>;
   base: {
@@ -35,6 +37,8 @@ export interface Gesture {
 }
 export interface Pending {
   request: Command;
+  // 仅存于本地恢复槽。原生文字被删又恢复时，画布编号相同，Y.Text 身份已不同。
+  textOrigin?: Y.ID;
   // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
   deletedText?: true;
   // 副本的命令本身保留完整文字。再次冲突时按原坐标重新比较，不能重复偏移。

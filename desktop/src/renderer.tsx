@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { guardPress } from "./press";
 import { createRoot } from "react-dom/client";
+import { ColorSchema } from "@blocksuite/affine-model";
 import { Bold, ChevronLeft, ChevronRight, Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
-import { SaveQueue, errorCode, type SaveState } from "./save-queue";
+import { SaveQueue, errorCode, type SaveState, type TextSnapshot } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { WritingMatches, type Match } from "./search-preview";
 import { SearchPanel } from "./search-panel";
@@ -14,7 +15,7 @@ import { TagEditor } from "./tag-editor";
 import { CardControls } from "./card-controls";
 import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "./workbench-layout";
 import { Navigation } from "./navigation";
-import { Modal, usePreferences } from "./preferences";
+import { Modal, usePreferences, type Translate } from "./preferences";
 import { Draft, type DraftActions } from "./draft";
 import { showConnectorStyles, showConnectorSummary } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
@@ -51,6 +52,30 @@ async function pendingAccess(dir: Directory, request: Creation): Promise<Pending
 const blank: SaveState = { status: "saved", error: "" };
 type ReadingPoint = { id: string; top: number };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,[role=menu]");
+
+function textStyleValue(value: unknown, t: Translate) {
+  if (typeof value !== "object") return String(value ?? "");
+  const color = ColorSchema.safeParse(value).data;
+  if (typeof color !== "object") return JSON.stringify(value);
+  if ("normal" in color) return color.normal;
+  return t(`浅色 ${color.light}、深色 ${color.dark}`, `Light ${color.light}, Dark ${color.dark}`);
+}
+
+function segmentStyles(runs: TextSnapshot["text"]["delta"] | undefined, t: Translate) {
+  if (!runs?.some(run => Object.keys(run.attributes ?? {}).length)) return;
+  const labels = new Map([
+    ["bold", t("加粗", "Bold")], ["italic", t("斜体", "Italic")], ["underline", t("下划线", "Underline")],
+    ["strike", t("删除线", "Strikethrough")], ["code", t("代码", "Code")], ["color", t("颜色", "Color")],
+    ["background", t("背景色", "Background")], ["link", t("链接", "Link")],
+  ]);
+  return runs.map(({ insert, attributes }) => {
+    const styles = Object.entries(attributes ?? {}).map(([key, value]) => {
+      const name = labels.get(key) ?? key;
+      return value === true ? name : name + " " + textStyleValue(value, t);
+    });
+    return "〔" + (styles.join(t("、", ", ")) || t("无局部格式", "No local formatting")) + "〕" + insert;
+  }).join("");
+}
 
 function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
@@ -341,8 +366,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       toolLocked: () => latest.current.toolLocked, fault,
       restoreCanvas, cancelPlacement,
       unavailableTool: () => { cancelPlacement(); setToolBlocked(true); },
-      command(cmd, base, commandId, prior) {
-        if (q && q === queue.current) void q.command(cmd, base, commandId, prior);
+      command(cmd, base, commandId, prior, textOrigin) {
+        if (q && q === queue.current) void q.command(cmd, base, commandId, prior, textOrigin);
       },
     }, clipboard.current, q);
     setRegularStyles(false);
@@ -1328,15 +1353,20 @@ function Workbench({ root }: { root: HTMLElement }) {
         {[
           { label: t("已保存的独立文字", "Saved text"), value: deletedText.savedText, empty: t("原文字已删除", "Original text deleted") },
           { label: t("我的独立文字", "My text"), value: deletedText.value, empty: t("已清空", "Cleared") },
-        ].map(({ label, value, empty }) => <div key={label}>
-          <label>{label}<textarea readOnly value={value ? value.text.delta.map(part => part.insert).join("") : empty} /></label>
-          {value && <>
-            <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
-              value.fontSize, value.fontWeight, value.color, value.textAlign,
-            ].join(" / ")}</p>
-            <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
-          </>}
-        </div>)}
+        ].map(({ label, value, empty }) => {
+          const segments = segmentStyles(value?.text.delta, t);
+          return <div key={label}>
+            <label>{label}<textarea readOnly value={value ? value.text.delta.map(part => part.insert).join("") : empty} /></label>
+            {value && <>
+              <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
+                value.fontSize, value.fontWeight, textStyleValue(value.color, t), value.textAlign,
+              ].join(" / ")}</p>
+              <p>{t("字体、字形", "Font, style")} · {String(value.fontFamily ?? "Inter").replace(/^blocksuite:surface:/, "")} / {String(value.fontStyle ?? "normal")}</p>
+              {segments && <pre>{t("分段格式", "Segment formatting")} · {segments}</pre>}
+              <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
+            </>}
+          </div>;
+        })}
         {deletedText.value ? <>
           <p>{t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
           <button className="primary" onClick={() => void resolveText("copy")}>
