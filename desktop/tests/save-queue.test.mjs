@@ -126,9 +126,9 @@ test("文字确定删除先收口续写再发布，重开仅显式恢复一份�
   assert.equal(await reopened.drain(), true);
 });
 
-for (const scenario of ["同编号重建", "原对象仍在", "结果未知"]) {
+for (const scenario of ["同编号重建", "原对象仍在", "结果未知", "断网重试", "断网重开", "复核失权", "清空原文"]) {
   test("单笔文字修改按原生身份核对删除撤销 · " + scenario, async t => {
-    const { queue, journal, scene, writes } = fixture(t, request => {
+    const { queue, journal, scene, writes, states } = fixture(t, request => {
       if (request.commandId === "edit") throw new Error(scenario === "结果未知" ? "ACK_UNKNOWN" : "CONFLICT");
     });
     const saved = { id: "old", type: "text", index: "a1", xywh: "[1,2,400,55]",
@@ -148,18 +148,74 @@ for (const scenario of ["同编号重建", "原对象仍在", "结果未知"]) {
     scene.drawings = [{ id: saved.id, kind: "shape", native: saved, versionId: "returned", item: { versionId: "pose" } }];
     scene.canvas = { state: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"), digest: "b".repeat(64) };
     const local = { ...saved, text: { delta: [{ insert: "甲" }, { insert: "乙", attributes: { bold: true, color: "#ad343e" } }] } };
-    const op = { type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=", drawings: [{ id: saved.id, value: local }] };
+    const op = { type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=",
+      drawings: [{ id: saved.id, value: scenario === "清空原文" ? null : local }] };
+    const read = window.forkwise.readResearch;
+    const queries = [];
+    let unavailable = scenario.startsWith("断网") || scenario === "复核失权";
+    let protectedGesture = false;
+    queue.beforeFailure = async () => { protectedGesture = true; };
+    window.forkwise.readResearch = async query => {
+      queries.push(query.type);
+      if (unavailable) {
+        assert.equal(journal.get("pending:edit").textConflict, true);
+        throw new Error(scenario === "复核失权" ? "DENIED" : "OFFLINE");
+      }
+      return read(query);
+    };
     await queue.command(op, queue.scene, "edit", undefined, structuredClone(origin));
     assert.equal("textOrigin" in writes[0], false);
     assert.deepEqual(journal.get("pending:edit").textOrigin, structuredClone(origin));
-    if (scenario !== "同编号重建") {
+    if (scenario === "结果未知" || scenario === "原对象仍在") {
       assert.equal(queue.deletedText, undefined);
       assert.equal(queue.canCancelCommand, scenario === "原对象仍在");
+      if (scenario === "结果未知") {
+        assert.equal(journal.get("pending:edit").textConflict, undefined);
+        assert.deepEqual(queries, []);
+      } else {
+        await queue.retry();
+        assert.equal(writes.length, 1);
+        assert.equal(queue.canCancelCommand, true);
+        await queue.cancelCommand();
+        assert.equal(journal.size, 0);
+        assert.equal(queries.includes("receipt"), false);
+      }
       return;
     }
-    assert.deepEqual(queue.deletedText.savedText, saved);
-    assert.deepEqual(queue.deletedText.value, local);
-    await queue.resolveText("copy");
+    let active = queue;
+    if (unavailable) {
+      const rejected = structuredClone(journal.get("pending:edit"));
+      assert.equal(rejected.textConflict, true);
+      assert.equal(rejected.deletedText, undefined);
+      assert.equal(queue.canCancelCommand, false);
+      if (scenario === "复核失权") {
+        assert.deepEqual(states.at(-1), { status: "denied", error: "DENIED" });
+        assert.equal(protectedGesture, false);
+        return;
+      }
+      assert.deepEqual(states.at(-1), { status: "failed", error: "OFFLINE" });
+      if (scenario === "断网重开") {
+        active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state));
+        active.journal = queue.journal;
+        active.initialize({ pending: [rejected], gestures: [], drafts: [], images: [], copies: [] });
+        assert.equal(states.at(-1).status, "recover");
+      }
+      unavailable = false;
+      await active.retry();
+      assert.equal(writes.length, 1);
+      assert.equal(queries.includes("receipt"), false);
+      assert.equal(journal.get("pending:edit").deletedText, true);
+    }
+    assert.deepEqual(active.deletedText.savedText, saved);
+    if (scenario === "清空原文") {
+      assert.equal(active.deletedText.value, null);
+      await active.resolveText("keep");
+      assert.equal(writes.length, 1);
+      assert.equal(journal.size, 0);
+      return;
+    }
+    assert.deepEqual(active.deletedText.value, local);
+    await active.resolveText("copy");
     assert.equal(writes.length, 2);
     const copy = writes[1];
     Y.applyUpdate(doc, Buffer.from(copy.update, "base64"));
@@ -167,7 +223,7 @@ for (const scenario of ["同编号重建", "原对象仍在", "结果未知"]) {
     assert.deepEqual(shapes.get(saved.id).get("text").toDelta(), saved.text.delta);
     assert.deepEqual(shapes.get(copy.drawings[0].id).get("text").toDelta(), local.text.delta);
     assert.equal(journal.size, 0);
-    assert.equal(await queue.drain(), true);
+    assert.equal(await active.drain(), true);
   });
 }
 

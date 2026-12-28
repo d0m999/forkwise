@@ -257,8 +257,8 @@ export class SaveQueue {
     this.boundary();
     await this.enqueue(async () => {
       try {
-        // 只有在本地编码或大小检查阶段失败的草稿可以免回查保留副本。
-        const receipt = original && !failure.unsent && await window.forkwise.readResearch(this.lookup(original.request));
+        // 已明确拒绝的文字与未发出的草稿无需回查原号。
+        const receipt = original && !failure.unsent && !original.textConflict && await window.forkwise.readResearch(this.lookup(original.request));
         if (receipt && original) await this.send(original, true);
         else {
           await this.refresh();
@@ -362,6 +362,23 @@ export class SaveQueue {
     this.block = "";
   }
   private async reportFailure(state: SaveState) {
+    const pending = this.stopped?.command;
+    if (state.error === "CONFLICT" && pending?.textConflict && pending.textOrigin && pending.request.type === "canvas.draw") {
+      try {
+        const id = pending.request.drawings[0]!.id;
+        const latest = await this.read();
+        const target = latest.drawings.find(row => row.id === id);
+        if ((!target || target.native.type === "text") && textDeleted(latest.canvas.state, pending.textOrigin)) {
+          pending.deletedText = true;
+          delete pending.textConflict;
+          await this.journal.put(pendingSlot(pending.request), pending);
+        }
+      } catch (error) {
+        const code = errorCode(error);
+        this.stopped!.error = code;
+        state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
+      }
+    }
     // 在原命令退出前收起最后的画布手势，不能等同一条 tail 上的下一笔提交。失权立即撤下内容。
     if (state.status !== "denied" && this.beforeFailure) {
       await this.beforeFailure();
@@ -724,6 +741,8 @@ export class SaveQueue {
     this.sending = request;
     let registered = false;
     try {
+      // 原号已明确被拒绝。重试和重开只重新分类，不按未知回执查询或重发。
+      if (pending.textConflict) throw new Error("CONFLICT");
       await this.journal.put(pendingSlot(request), pending, replace ?? (gesture ? { gesture: gesture.commandId } : undefined));
       registered = true;
       for (const id of replace?.gestures ?? []) this.gestures.delete(id);
@@ -733,14 +752,10 @@ export class SaveQueue {
       if (!prior && this.revoked) throw new Error("DENIED");
       const receipt = prior ?? await window.forkwise.applyCommand(request).catch(async error => {
         const code = errorCode(error);
-        let replaced = false;
-        if (code === "CONFLICT" && pending.textOrigin && request.type === "canvas.draw") {
-          const latest = await this.read();
-          const target = latest.drawings.find(row => row.id === request.drawings[0]!.id);
-          replaced = target?.native.type === "text" && textDeleted(latest.canvas.state, pending.textOrigin);
-        }
-        if (request.type === "canvas.draw" && (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT" || replaced)) {
-          pending.deletedText = true;
+        if (request.type === "canvas.draw") {
+          if (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT") pending.deletedText = true;
+          else if (code === "CONFLICT" && pending.textOrigin) pending.textConflict = true;
+          else throw error;
           await this.journal.put(pendingSlot(request), pending);
         }
         throw error;

@@ -6,7 +6,7 @@ import { Bold, ChevronLeft, ChevronRight, Ellipsis, Layers, Maximize2, Minimize2
 import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
-import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
+import { connectorVersions, followerVersions, type CardIndex, type Command, type Directory, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState, type TextSnapshot } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { WritingMatches, type Match } from "./search-preview";
@@ -132,6 +132,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const searchClosing = useRef<(() => Promise<void>) | undefined>(undefined);
   const [find, setFind] = useState<{ row: Match; index: number }>();
   const [lookup, setLookup] = useState<"search" | "page">();
+  const pendingLocation = useRef<{ editor: Editors; card: CardIndex } | undefined>(undefined);
   const [text, setText] = useState("");
   const [denied, setDenied] = useState(false);
   const [copyIndex, setCopyIndex] = useState<number>();
@@ -195,6 +196,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   }
 
   function reset() {
+    pendingLocation.current = undefined;
     setReading({ back: [], forward: [] });
     delete clipboard.current.value;
     clipboard.current = {};
@@ -754,6 +756,15 @@ function Workbench({ root }: { root: HTMLElement }) {
     if (current instanceof HTMLElement && current.closest(".panes > [hidden]")) current.blur();
     host.current?.hideInactive(showCanvas, showPage);
   }, [showCanvas, showPage]);
+  // 搜索确认可能来自仍隐藏画布的写字板。等本次布局已量好工具占位，再把卡片移入视野。
+  useLayoutEffect(() => {
+    const target = pendingLocation.current;
+    if (!target || lookup || !showCanvas) return;
+    pendingLocation.current = undefined;
+    requestAnimationFrame(() => {
+      if (target.editor === host.current && canvas.current && !canvas.current.hidden) target.editor.locate(target.card);
+    });
+  }, [lookup, showCanvas]);
   const rememberReading = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard, boardWidth);
   function rememberBoard(value?: number) {
     if (!layout.saveBoard(value)) setNotice(t("写字板宽度未能保存，当前宽度仍保留。", "Could not save the board width. The current width is retained."));
@@ -1266,9 +1277,10 @@ function Workbench({ root }: { root: HTMLElement }) {
       open={(row, index) => {
         const card = scene.cards.find(item => item.id === row.cardId);
         if (!card) return;
+        const editor = host.current;
+        if (editor) pendingLocation.current = { editor, card };
         setLookup(undefined);
         showMain("canvas");
-        const editor = host.current;
         if (!showPage) setFind(undefined);
         else {
           setTogether(true);
@@ -1277,7 +1289,6 @@ function Workbench({ root }: { root: HTMLElement }) {
             if (row.bodyHits.length) setFind({ row, index });
           });
         }
-        requestAnimationFrame(() => { if (editor === host.current) editor?.locate(card); });
       }} />}
     {lookup === "page" && <Modal t={t} title={t("选择卡片", "Choose a card")}
       close={() => { setLookup(undefined); setText(""); }}>

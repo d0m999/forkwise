@@ -205,6 +205,7 @@ export class Editors {
   private readonly quick: { id: string | undefined } = { id: undefined };
   private blockedPointer: number | undefined;
   private changed = false;
+  private editedText: { id: string; origin: Y.ID | undefined } | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
   private pendingFrame: BoardFrame | undefined;
@@ -422,7 +423,8 @@ export class Editors {
     canvas.addEventListener("blur", event => {
       const editor = event.target instanceof Element && event.target.closest("edgeless-text-editor");
       if (!editor) return;
-      // 原生 blur 会同步移除编辑节点和零长度文字。工具栏保留编辑时不提前结束。
+      // 原生 blur 会同步删除零长度文字，届时手势只剩编号。先留住原生身份，工具栏保留编辑时不提前结束。
+      this.editedText = { id: editor.element.id, origin: textIdentity(editor.element.text) };
       queueMicrotask(() => {
         if (this.abort.signal.aborted || editor.isConnected) return;
         this.removeBlankText(editor.element);
@@ -628,13 +630,15 @@ export class Editors {
     if (await this.settleGesture() && !this.abort.signal.aborted) this.events.restoreCanvas();
   }
 
-  flushGesture(edited?: { id: string; origin: Y.ID | undefined }) {
+  flushGesture() {
     if (this.held) return false;
     // 切换研究和关闭窗口要排空已完成的手势，尚未点选目标的快连只撤下预览。
     if (this.quick.id) this.resetTool();
     clearTimeout(this.boardTimer);
     this.resumeUpdate?.();
     this.resumeUpdate = undefined;
+    const edited = this.editedText;
+    this.editedText = undefined;
     if (!this.changed || !this.scene) return true;
     this.changed = false;
     try {
@@ -971,12 +975,12 @@ export class Editors {
   }
   private finishText(editor: HTMLElementTagNameMap["edgeless-text-editor"], repeat: boolean) {
     const { id, text } = editor.element;
-    const origin = textIdentity(text);
+    this.editedText = { id, origin: textIdentity(text) };
     // blur 已经会同步卸载原生编辑器。直接 remove 聚焦节点会在 blur 中重复移除。
     editor.inlineEditorContainer?.blur();
     if (editor.isConnected) editor.remove();
     this.removeBlankText(editor.element);
-    this.flushGesture({ id, origin });
+    this.flushGesture();
     if (repeat) this.gfx.tool.setTool(TextTool);
   }
   placeCard() {
@@ -1011,8 +1015,10 @@ export class Editors {
       }
       const slot = whole.box ?? fitOverlay(bounds, fixed, wanted).box;
       if (slot) {
-        center[0] += (viewport.width / 2 - (slot.left - bounds.left + w / 2)) / zoom;
-        center[1] += (viewport.height / 2 - (slot.top - bounds.top + h / 2)) / zoom;
+        // 原生视口要等 ResizeObserver 才丢弃隐藏时的尺寸，宿主已是当前整列宽度。
+        const canvas = this.canvas.getBoundingClientRect();
+        center[0] += (canvas.width / 2 - (slot.left - bounds.left + w / 2)) / zoom;
+        center[1] += (canvas.height / 2 - (slot.top - bounds.top + h / 2)) / zoom;
       }
     }
     viewport.setViewport(zoom, center, !matchMedia("(prefers-reduced-motion: reduce)").matches);

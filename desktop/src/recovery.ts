@@ -39,6 +39,8 @@ export interface Pending {
   request: Command;
   // 仅存于本地恢复槽。原生文字被删又恢复时，画布编号相同，Y.Text 身份已不同。
   textOrigin?: Y.ID;
+  // 服务已明确拒绝，须读取权威画布才能区分普通冲突与同编号重建。
+  textConflict?: true;
   // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
   deletedText?: true;
   // 副本的命令本身保留完整文字。再次冲突时按原坐标重新比较，不能重复偏移。
