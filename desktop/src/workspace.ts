@@ -137,7 +137,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
       const cache = new PreviewCache(profile, db, activationId, (project, doc) => directory.document(project, doc));
       directory.cache = cache;
       const store = records(db, verified, directory);
-      const { canvas, cards: _, commitSearch: _search, ...workspace } = store;
+      const { canvas, cards: _, commitSearch: _search, chatLayout: _layout, ...workspace } = store;
       const active = () => JSON.stringify(activation()) === batch && readFileSync(marker, "utf8") === batch;
       let firstSession = true;
       function ownerSession() {

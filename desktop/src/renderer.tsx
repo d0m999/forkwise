@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { Maximize2, Minimize2, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { followerVersions, type Command, type Directory, type Research } from "./commands";
@@ -10,6 +10,7 @@ import { WritingMatches, type Match } from "./search-preview";
 import { SearchPanel } from "./search-panel";
 import { TagEditor } from "./tag-editor";
 import { CardControls } from "./card-controls";
+import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "./workbench-layout";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
 import { Draft } from "./draft";
@@ -46,7 +47,7 @@ async function pendingAccess(dir: Directory, request: Creation): Promise<Pending
 const blank: SaveState = { status: "saved", error: "" };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,#project-menu");
 
-function Workbench() {
+function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
   const { t } = prefs;
   const canvas = useRef<HTMLDivElement>(null);
@@ -77,11 +78,12 @@ function Workbench() {
   const [original, setOriginal] = useState<OriginalBody>();
   const [openFromCard, setOpenFromCard] = useState(0);
   const [title, setTitle] = useState<{ id: string; group: string }>();
-  const [primary, setPrimary] = useState<"canvas" | "page">("canvas");
+  const [primary, setPrimary] = useState<"canvas" | "page" | "canvas-interaction">("canvas");
   const [together, setTogether] = useState(false);
-  const [chat, setChat] = useState(false);
+  const chat = useChatLayout(directory?.activation, refreshAccess);
+  const [revealingMain, setRevealingMain] = useState(false);
   const [chatActive, setChatActive] = useState(false);
-  const [width, setWidth] = useState(window.innerWidth);
+  const [focus, setFocus] = useState(false);
   const searchClosing = useRef<(() => Promise<void>) | undefined>(undefined);
   const [find, setFind] = useState<{ row: Match; index: number }>();
   const [lookup, setLookup] = useState<"search" | "page">();
@@ -97,11 +99,28 @@ function Workbench() {
   const newRequest = creation?.stage === "pending" ? creation.request : undefined;
   const unopened = creation?.stage === "unopened" ? creation.request : undefined;
   const restricted = creation?.stage === "restricted" || creation?.stage === "unverified" || creation?.stage === "withdrawn";
-  const split = together && width >= 960;
-  const chatVisible = chat && (width >= 800 || chatActive);
-  const mainVisible = !chatVisible || width >= 800;
-  const showCanvas = mainVisible && (split || primary === "canvas");
-  const showPage = mainVisible && (split || primary === "page");
+  const scope = directory && scene ? directory.activation + ":" + scene.project.id : "";
+  const mode = revealingMain ? "sidebar" : chat.value.mode;
+  const layout = useWorkbenchLayout(root, scope, scene ? { ...chat.value, mode } : undefined, primary, together && !!writing, chatActive, focus);
+  const { width, split, canvasWidth, boardWidth, chatWidth } = layout;
+  const showCanvas = canvasWidth > 0, showPage = boardWidth > 0, chatVisible = chatWidth > 0;
+  // 只在进入退让时确定一次。之后收放对话不能换走正在看的主视图。
+  useLayoutEffect(() => {
+    if (layout.collapsed) setPrimary(layout.collapsed);
+  }, [layout.collapsed]);
+  function mainInput(view: "canvas" | "page") {
+    if (focus) return;
+    setPrimary(view === "canvas" && split ? "canvas-interaction" : view);
+    setChatActive(false);
+    layout.setTemporaryChat(false);
+  }
+  function showMain(view: "canvas" | "page") {
+    setPrimary(view);
+    setChatActive(false);
+    layout.setTemporaryChat(false);
+    setRevealingMain(true);
+    if (view === "page") setFocus(false);
+  }
   const current = scene?.cards.find(c => c.id === selected);
   const written = scene?.cards.find(c => c.id === writing);
   const deleted = scene?.deleted.find(d => d.id === writing);
@@ -129,7 +148,9 @@ function Workbench() {
     setPrimary("canvas");
     setTogether(false);
     setChatActive(false);
-    setChat(false);
+    layout.setTemporaryChat(false);
+    setRevealingMain(false);
+    setFocus(false);
     setLookup(undefined);
     setText("");
     setClosed(false);
@@ -158,15 +179,14 @@ function Workbench() {
     reset();
   }
 
-  async function reveal(id: string, fromCard = false) {
+  async function reveal(id: string, fromCard = false, follow = false) {
     const editor = host.current, q = queue.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
     setFind(undefined);
     if (fromCard) setOpenFromCard(n => n + 1);
     setWriting(id);
-    setPrimary("page");
-    setChatActive(false);
+    if (!follow) showMain("page");
     setLookup(undefined);
     setText("");
     try { await editor.show(id); }
@@ -215,6 +235,8 @@ function Workbench() {
     }
     if (currentAction.type === "card.create" && direction === "undo" && latest.current.writing === currentAction.target) {
       setWriting(undefined);
+      setTogether(false);
+      setPrimary("canvas");
     }
   }
 
@@ -255,7 +277,7 @@ function Workbench() {
       original: setOriginal,
       select(id) {
         setSelected(id);
-        if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id);
+        if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false, true);
       },
       open: id => void reveal(id, true),
       title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
@@ -539,7 +561,6 @@ function Workbench() {
   useEffect(() => {
     let frame: number | undefined;
     const resize = () => {
-      setWidth(window.innerWidth);
       // 只改高度也会裁掉已聚焦的操作。等反馈重排后只滚动它自身，不移动焦点。
       const button = feedbackFocus.current;
       if (frame !== undefined || !button || document.activeElement !== button) return;
@@ -555,9 +576,10 @@ function Workbench() {
         else if (start > 0 && end > 0) panel.scrollTop += Math.min(start, end);
       });
     };
-    window.addEventListener("resize", resize);
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(root);
     return () => {
-      window.removeEventListener("resize", resize);
+      resizeObserver.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       host.current?.dispose();
     };
@@ -630,17 +652,34 @@ function Workbench() {
       document.getElementById("brand")?.focus();
     }
   });
-  // 等隐藏的视口真正显示再从头阅读。顶栏切换、重复选中和保存不重置阅读位置。
   useLayoutEffect(() => {
-    if (writing && paper.current) paper.current.scrollTop = 0;
-  }, [writing, openFromCard]);
+    // 上游的「更多」挂到宿主外。锚点离开原栏位前先关闭，避免宽度通知用已清除的锚点重开。
+    const toolbar = canvas.current?.querySelector("edgeless-toolbar-widget");
+    if (toolbar?.shadowRoot?.querySelector(".quick-tool-more-button.active")) {
+      document.querySelector("affine-menu")?.menu.close();
+    }
+  }, [canvasWidth, focus, scope]);
+  // 面板在收窄、专注或对话展开时只暂停交互，不能留下仍可操作的所属弹窗。
+  useLayoutEffect(() => {
+    if (!showPage && lookup === "page" && writing && (together || primary === "page")) {
+      setLookup(undefined);
+      setText("");
+    }
+    const current = document.activeElement;
+    if (current instanceof HTMLElement && current.closest(".panes > [hidden]")) current.blur();
+    host.current?.hideInactive(showCanvas, showPage);
+  }, [showCanvas, showPage]);
+  const rememberReading = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard, boardWidth);
+  function rememberBoard(value?: number) {
+    if (!layout.saveBoard(value)) setNotice(t("写字板宽度未能保存，当前宽度仍保留。", "Could not save the board width. The current width is retained."));
+  }
   useEffect(() => {
     if (directory && scene?.project.id) {
       const key = "page:" + directory.activation + ":" + scene.project.id;
-      if (writing && showPage) localStorage.setItem(key, writing);
+      if (writing && (together || primary === "page")) localStorage.setItem(key, writing);
       else if (!switching.current.load) localStorage.removeItem(key);
     }
-  }, [directory?.activation, writing, showPage, scene?.project.id]);
+  }, [directory?.activation, writing, primary, together, scene?.project.id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -648,6 +687,11 @@ function Workbench() {
       // 切换确认界面时，焦点可能短暂回到 body。模态期间只有当前可编辑控件能做本地撤销。
       const active = document.activeElement;
       const modal = document.querySelector("dialog:modal");
+      if (!modal && document.querySelector('#project-navigation[aria-modal=true]')) {
+        event?.preventDefault();
+        event?.stopImmediatePropagation();
+        return;
+      }
       const local = modal ? active?.closest("dialog:modal") && active.matches(":read-write")
         : shortcutText(event ? event.target as Element : active);
       if (local) {
@@ -661,14 +705,29 @@ function Workbench() {
     const menu = window.forkwise.onHistory(route);
     const close = window.forkwise.onClosing(async () => {
       await searchClosing.current?.();
-      const allowed = await drain() && tracking.current?.stage !== "pending" && tracking.current?.stage !== "unverified";
-      if (!allowed) setClosed(true);
-      return allowed;
+      // 每轮偏好回执之后重新检查完整手势和研究队列。等待研究回执时也可能再调宽。
+      let tail: Promise<void>;
+      do {
+        tail = chat.writes.current;
+        await tail;
+        if (!await drain() || tracking.current?.stage === "pending" || tracking.current?.stage === "unverified") {
+          setClosed(true);
+          return false;
+        }
+      } while (tail !== chat.writes.current);
+      return revoked.current || !chat.unsaved();
     });
     window.addEventListener("keydown", event => {
       if (event.isComposing || event.keyCode === 229) return;
       if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
         route(event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo", event);
+        return;
+      }
+      if (document.querySelector('#project-navigation[aria-modal=true]')) {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
         return;
       }
       if (shortcutText(event.target as Element)) return;
@@ -694,17 +753,17 @@ function Workbench() {
   };
   const onView = (pane: "canvas" | "page" | "split") => {
     queue.current?.boundary();
-    setChatActive(false);
-    if (pane === "canvas") { setFind(undefined); setTogether(false); setPrimary("canvas"); return; }
-    setTogether(pane === "split");
+    setTogether(pane === "split" || together && layout.narrowBoard && !!writing);
+    if (pane === "canvas") { setFind(undefined); showMain("canvas"); return; }
     const id = written?.id ?? current?.id;
     // 窄窗搜索定位会暂时遮住已展开的写字板。切回原板时接续命中，普通打开仍走 reveal。
-    if (find && written && find.row.cardId === written.id && find.row.bodyVersion === written.body.versionId) setPrimary("page");
+    if (find && written && find.row.cardId === written.id && find.row.bodyVersion === written.body.versionId) showMain("page");
     else if (id) void reveal(id);
-    else if (deleted) setPrimary("page");
+    else if (deleted) showMain("page");
     else setLookup("page");
   };
   const begin = () => {
+    mainInput("canvas");
     host.current?.resetTool();
     setPlacement(true);
     setToolBlocked(false);
@@ -738,8 +797,7 @@ function Workbench() {
       if (retry) {
         if (!q.scene.cards.some(c => c.id === entry.card)) throw new Error("DELETED");
         setWriting(entry.card);
-        setPrimary("page");
-        setChatActive(false);
+        showMain("page");
         await editor.show(entry.card);
       }
       await editor.image(entry);
@@ -860,15 +918,33 @@ function Workbench() {
   };
 
   return <>
-    <Navigation key={String(denied)} projects={directory?.projects ?? []} active={scene?.project}
+    <Navigation hidden={focus} chatReady={chat.loaded} height={layout.height} key={String(denied)} projects={directory?.projects ?? []} active={scene?.project}
       activation={directory?.activation} resetPreviews={retry => host.current?.resetPreviews(retry)}
-      prefs={prefs} width={width} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
+      prefs={prefs} width={width} navigationWidth={layout.navigationWidth} compact={layout.compactNavigation} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
       chat={chatVisible} busy={busy || !directory} error={error} select={load} change={change} view={onView}
       waiting={waiting} pendingName={newRequest?.name} retryCreation={retryCreation} creationError={creationError}
       creationBlocked={denied || restricted}
-      toggleChat={() => { setChat(!chatVisible); setChatActive(!chatVisible); }}
+      toggleChat={() => {
+        setRevealingMain(false);
+        layout.setTemporaryChat(layout.narrow && !chatVisible);
+        if (chatVisible || !chat.value.visible) chat.save({ visible: !chatVisible });
+      }}
       search={() => setLookup("search")} />
-    <div className="panes" data-split={split} onDragOverCapture={event => {
+    {focus && <div className="island focus-exit">
+      <button className="exit-focus" aria-label={t("退出专注模式", "Exit focus mode")} onClick={() => setFocus(false)}><Minimize2 /></button>
+    </div>}
+    <div className="panes" data-split={split} data-focus={focus}
+      onKeyDownCapture={event => {
+        if (event.key === "Tab" || (event.target as Element).closest("dialog,[role=separator],.chat-mode")) return;
+        if ((event.target as Element).closest(".codex")) setChatActive(true);
+        else mainInput((event.target as Element).closest(".paper") ? "page" : "canvas");
+      }}
+      onWheelCapture={event => {
+        const target = event.target as Element;
+        if (target.closest(".paper")) mainInput("page");
+        else if (target.closest(".canvas")) mainInput("canvas");
+        else if (target.closest(".codex")) setChatActive(true);
+      }} onDragOverCapture={event => {
       if (event.dataTransfer.types.includes("Files")) event.preventDefault();
     }} onDropCapture={event => {
       if (!event.dataTransfer.files.length) return;
@@ -881,21 +957,37 @@ function Workbench() {
       event.stopPropagation();
       if ((event.target as Element).closest(".paper")) for (const file of event.clipboardData.files) upload(file);
     }}>
-      <div className="canvas" ref={canvas} id="project-canvas" aria-label={t("画布", "Canvas")} hidden={!showCanvas}
-        data-placement={placement} data-empty={!scene} onPointerDownCapture={() => { setPrimary("canvas"); setChatActive(false); setToolBlocked(false); }}/>
-      <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage}
-        onPointerDownCapture={() => { setPrimary("page"); setChatActive(false); }}>
+      <div className="canvas" ref={canvas} id="project-canvas" aria-label={t("画布", "Canvas")} hidden={!showCanvas} inert={!showCanvas}
+        style={{ width: canvasWidth }} data-placement={placement} data-empty={!scene}
+        onPointerDownCapture={() => { mainInput("canvas"); setToolBlocked(false); }}/>
+      <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage} inert={!showPage}
+        style={{ width: boardWidth }} onPointerDownCapture={() => mainInput("page")}>
         <header>
           <h1>{written ? <>
             <span>{readOnly ? t("只读原件", "Read-only original") :
               bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
             {written.title || name}
           </> : deleted ? t("卡片已删除", "Card deleted") : t("写字板", "Writing board")}</h1>
-          {written && scene && <TagEditor key={written.id} card={written} scene={scene} t={t} locked={!!queue.current?.paused}
+          {showPage && written && scene && <TagEditor key={written.id} card={written} scene={scene} t={t} locked={!!queue.current?.paused}
             prepare={drain} undo={action => void travel("undo", action)} save={async op => {
               const q = queue.current;
               if (q && await drain() && q === queue.current) await q.command(op);
             }} />}
+          {split && <details className="board-options" onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector("summary")!.focus();
+            }
+          }} onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}>
+            <summary>{t("详情", "Details")}</summary>
+            <button className="island" onClick={event => {
+              rememberBoard();
+              event.currentTarget.parentElement!.querySelector("summary")!.focus();
+              event.currentTarget.closest("details")!.open = false;
+            }}>{t("恢复默认宽度", "Reset width")}</button>
+          </details>}
           <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
           <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
           <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
@@ -906,6 +998,7 @@ function Workbench() {
             host.current?.closePage();
             setWriting(undefined);
             onView("canvas");
+            setTogether(false);
           }}><X /></button>
         </header>
         {!!written?.cardTags?.tagIds.length && <div className="writing-tags">
@@ -931,11 +1024,24 @@ function Workbench() {
             <pre>{JSON.stringify(readOnly.blocks, null, 2)}</pre>
           </details>
         </article>}
-        <div className="affine-page-viewport" ref={paper} hidden={!written || !!readOnly} tabIndex={-1}/>
+        <div className="affine-page-viewport" ref={paper} onScroll={rememberReading} hidden={!written || !!readOnly} tabIndex={-1}/>
       </section>
-      <aside className="codex" aria-label="Codex" hidden={!chatVisible} onPointerDownCapture={() => setChatActive(true)}>
-        <Draft key={scene?.project.id ?? "welcome"} english={prefs.language === "en"} />
+      <aside className="codex" aria-label="Codex" hidden={!chatVisible} inert={!chatVisible} style={{ width: chatWidth }}
+        onPointerDownCapture={event => { if (!(event.target as Element).closest(".chat-mode")) setChatActive(true); }}
+        onInputCapture={() => setChatActive(true)}>
+        <Draft key={scope} english={prefs.language === "en"} full={mode === "full"} toggle={() => {
+          const expand = mode === "sidebar";
+          setRevealingMain(false);
+          layout.setTemporaryChat(layout.narrow);
+          chat.save({ mode: expand ? "full" : "sidebar" });
+        }} />
       </aside>
+      {split && <Divider key={scope + ":board:" + width + ":" + chatWidth} kind="board" label={t("调整写字板宽度", "Resize writing board")}
+        left={canvasWidth} width={boardWidth} maximum={layout.boardMax} preview={layout.setPreviewBoard}
+        commit={rememberBoard} />}
+      {layout.sidebar && <Divider key={scope + ":chat:" + width + ":" + split} kind="chat" label={t("调整对话宽度", "Resize chat")}
+        left={width - chatWidth} width={chatWidth} maximum={layout.chatMax} preview={layout.setPreviewChat}
+        commit={(value = 360) => chat.save({ width: value })} />}
     </div>
     {directory && !scene && <section className="welcome" aria-label={t("尚无研究", "No research")}>
       <h1>{t("从一个想法开始", "Start with an idea")}</h1>
@@ -943,19 +1049,20 @@ function Workbench() {
         <Plus />{t("创建研究", "Create research")}</button>
     </section>}
     {scene && showCanvas && <>
-      {!scene.cards.length && !scene.drawings.length && !placement && <section className="welcome" aria-label={t("从一个想法开始", "Start with an idea")}>
+      {!focus && !scene.cards.length && !scene.drawings.length && !placement && <section className="welcome" aria-label={t("从一个想法开始", "Start with an idea")}>
         <h1>{t("从一个想法开始", "Start with an idea")}</h1>
         <button className="primary" onClick={begin}><Plus />{createLabel}</button>
       </section>}
-      {!queue.current?.paused && <div className="island actions-bar">
+      {!focus && !queue.current?.paused && <div className="island actions-bar" onPointerDownCapture={() => mainInput("canvas")}>
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}><Plus /></button>
         <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
           onClick={() => void travel("undo")}><Undo2 /></button>
         <button aria-label={t("重做", "Redo")} disabled={!scene.history.redo.length}
           onClick={() => void travel("redo")}><Redo2 /></button>
+        <button className="focus-mode" aria-label={t("专注模式", "Focus mode")} onClick={() => setFocus(true)}><Maximize2 /></button>
       </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
-      {current && <CardControls key={current.id} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
+      {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
         bounds={() => host.current?.rect(current.id)}
         begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
@@ -977,15 +1084,13 @@ function Workbench() {
         const card = scene.cards.find(item => item.id === row.cardId);
         if (!card) return;
         setLookup(undefined);
-        setChatActive(false);
-        setPrimary("canvas");
+        showMain("canvas");
         const editor = host.current;
         if (!showPage) setFind(undefined);
         else {
           setTogether(true);
-          void reveal(card.id).then(() => {
+          void reveal(card.id, false, true).then(() => {
             if (editor !== host.current) return;
-            setPrimary("canvas");
             if (row.bodyHits.length) setFind({ row, index });
           });
         }
@@ -1008,10 +1113,14 @@ function Workbench() {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
-    {(feedback || toolBlocked) &&
+    {(feedback || toolBlocked || chat.issue) &&
       <div className="island feedback" role="alert" onFocusCapture={event => {
         if (event.target instanceof HTMLButtonElement) feedbackFocus.current = event.target;
       }}>
+        {chat.issue && !denied && <>
+          <span>{chat.issue === "read" ? t("未能读取对话布局。", "Could not load chat layout.") : t("未能保存对话布局。", "Could not save chat layout.")}</span>
+          <button onClick={chat.retry}>{t("重试对话布局", "Retry chat layout")}</button>
+        </>}
         {toolBlocked && <>
           <span>{t("当前版本暂不支持此工具，未添加内容。请选择其他工具。", "This tool is unavailable in this version. Nothing was added. Choose another tool.")}</span>
           <button aria-label={t("关闭工具提示", "Dismiss tool notice")} onClick={() => setToolBlocked(false)}><X /></button>
@@ -1087,4 +1196,5 @@ function Workbench() {
   </>;
 }
 
-createRoot(document.querySelector("main")!).render(<Workbench />);
+const root = document.querySelector("main")!;
+createRoot(root).render(<Workbench root={root} />);

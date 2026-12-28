@@ -69,7 +69,7 @@ body {
   overflow: hidden;
   background: var(--canvas);
 }
-body > main { height: 100vh; }
+body > main { height: 100vh; position: relative; container-type: inline-size; }
 main > :not(.panes), .paper > header, .deletion, .codex {
   &, & * { box-sizing: border-box; }
   & :is(button, input, textarea) { font: inherit; color: inherit; }
@@ -107,9 +107,10 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   display: flex;
   align-items: center;
 }
+.topbar[hidden] { display: none; }
 .topbar {
-  --search-width: min(17.2vw, 248px);
-  position: fixed;
+  --search-width: min(17.2cqw, 248px);
+  position: absolute;
   z-index: 10;
   inset: 14px 16px auto;
   justify-content: space-between;
@@ -135,10 +136,13 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   gap: 9px;
 }
 .topbar .floating-center:not(:disabled):hover { background: var(--surface); border-color: var(--focus); }
+.topbar[data-compact-navigation=true] .tabs { display: none; }
+.topbar[data-compact-topbar=true] nav button span { display: none; }
+.topbar[data-compact-topbar=true] nav button:not(:last-child) svg { display: block; }
 .topbar .workspace-brand { font-size: 14px; padding-left: 5px; font-weight: 650; }
 .workspace-brand img { width: 31px; height: 31px; }
 .topbar .workspace-brand svg, .topbar .project-menu-trigger svg { width: 14px; }
-.topbar .tabs button { max-width: min(8vw, 126px); }
+.topbar .tabs button { max-width: min(8cqw, 126px); }
 .topbar button[aria-selected=true] { font-weight: 650; }
 .project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .tabs::before, .topbar nav::before, .topbar .codex-toggle::before {
@@ -152,7 +156,7 @@ main > :not(.panes), .paper > header, .deletion, .codex {
 .topbar nav { border: 0; box-shadow: none; }
 .topbar nav button:last-child span, .topbar nav button:not(:last-child) svg { display: none; }
 #project-navigation, #project-menu {
-  position: fixed;
+  position: absolute;
   z-index: 12;
   top: 70px;
   padding: 12px;
@@ -160,8 +164,8 @@ main > :not(.panes), .paper > header, .deletion, .codex {
   flex-direction: column;
   gap: 6px;
 }
-#project-navigation { left: 16px; width: min(420px, 100vw - 32px); max-height: min(75vh, 100vh - 88px); }
-#project-menu { right: 16px; width: min(290px, 100vw - 32px); max-height: calc(100vh - 88px); overflow: auto; }
+#project-navigation { left: 16px; max-height: min(75%, 100% - 88px); overflow-y: auto; overscroll-behavior: contain; }
+#project-menu { right: 16px; width: min(290px, 100% - 32px); max-height: calc(100% - 88px); overflow: auto; }
 #project-menu h2 { overflow-wrap: anywhere; padding: 8px 10px; }
 #project-menu button, #project-navigation > button, #project-navigation section button, #project-navigation .project-list button {
   width: 100%; justify-content: flex-start; text-align: left;
@@ -207,13 +211,41 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
 .paper .affine-paragraph-placeholder { --affine-black-30: var(--muted); }
 .panes {
   display: flex;
+  position: relative;
   height: 100%;
   overflow: hidden;
   isolation: isolate;
 }
-.panes > * { min-width: 0; flex: 1; position: relative; box-sizing: border-box; overflow: hidden; }
+.panes > * { min-width: 0; flex: none; position: relative; box-sizing: border-box; overflow: hidden; }
 .panes > [hidden] { display: none; }
-.panes > :not([hidden]) ~ :not([hidden]) { border-left: 1px solid var(--edge); }
+.panes > :not([hidden]) ~ :is(.paper, .codex) { border-left: 1px solid var(--edge); }
+.panes > [role=separator] {
+  position: absolute;
+  top: 70px;
+  bottom: 0;
+  width: 8px;
+  margin-left: -4px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.panes > [role=separator]:is(:focus-visible,:hover)::after {
+  content: "";
+  display: block;
+  height: 100%;
+  width: 2px;
+  margin-left: 3px;
+  background: var(--focus);
+}
+@media (any-pointer: coarse) {
+  .panes > [role=separator] { width: 44px; }
+  .panes > .chat-divider { margin-left: -12px; }
+  .panes > .chat-divider:is(:focus-visible,:hover)::after { margin-left: 11px; }
+  .panes[data-split=true] > .paper { padding-left: 42px; }
+  .panes:has(.chat-divider) > .codex { padding-left: 34px; }
+}
+.panes[data-focus=true] :is(edgeless-toolbar-widget, affine-edgeless-zoom-toolbar-widget) { display: none; }
+.focus-exit { position: absolute; left: 16px; top: 14px; z-index: 10; }
 page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .canvas affine-edgeless-root .edgeless-background {
   --affine-background-primary-color: var(--canvas);
@@ -309,11 +341,12 @@ main:has(> .welcome, > .placement):has(> .feedback) {
 .card-preview[data-truncated=true]::after { content: "…"; display: block; line-height: 1; }
 .card-preview[data-clipped]::after { content: "…"; position: absolute; bottom: 0; right: 0; background: var(--surface); }
 .card-preview a { color: var(--focus); text-decoration: underline; }
-.panes[data-split=true] > .paper { flex: 0 0 clamp(360px, 45%, 440px); }
-.panes[data-split=true]:has(.codex:not([hidden])) > .paper { flex-basis: clamp(360px, calc(100% - 600px), 440px); }
 .paper, .codex { background: var(--surface); }
 .paper { padding: 78px 12px 0; }
 .paper > header { max-width: 720px; margin: auto; padding-left: 12px; }
+.board-options { position: relative; }
+.board-options summary { list-style: none; font-size: 13px; min-width: 44px; line-height: 44px; text-align: center; cursor: pointer; }
+.paper .board-options button.island { position: absolute; top: 44px; right: -44px; z-index: 1; background: var(--surface); }
 .paper > header input[hidden] { display: none; }
 .paper h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 18px; }
 .paper h1 span { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
@@ -323,7 +356,6 @@ main:has(> .welcome, > .placement):has(> .feedback) {
 .original-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .deletion { margin: 48px auto; text-align: center; }
 .codex:not([hidden]) { display: flex; flex-direction: column; padding: 78px 18px 36px; }
-.panes > :not([hidden]) ~ .codex { flex: 0 0 320px; }
 .draft-heading { justify-content: space-between; gap: 8px; }
 .draft-heading span, .composer-footer { font-size: 12px; color: var(--muted); }
 .draft-body { margin-top: auto; }
@@ -387,21 +419,21 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   max-height: max(50px, 100vh - var(--feedback-bottom, 90px) - 136px);
   overflow-y: auto;
 }
-@media (max-width: 1360px) {
+@container (max-width: 1360px) {
   .topbar .tabs button { max-width: 75px; }
   .topbar:lang(en) nav button span { display: none; }
   .topbar:lang(en) nav button:not(:last-child) svg { display: block; }
 }
-@media (max-width: 1100px) {
+@container (max-width: 1100px) {
   .topbar .workspace-brand span, .topbar .tabs button:nth-child(n+2) { display: none; }
   .topbar .workspace-brand { padding-right: 5px; gap: 0; }
 }
-@media (max-width: 960px) {
+@container (max-width: 960px) {
   .topbar { --search-width: 46px; }
   .topbar .floating-center { padding-inline: 0; justify-content: center; }
   .topbar .floating-center span, .topbar .floating-end span { display: none; }
 }
-@media (max-width: 885px) {
+@container (max-width: 885px) {
   .topbar nav {
     position: absolute;
     top: 54px;
@@ -410,6 +442,7 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
     box-shadow: var(--shadow);
   }
   .topbar nav::before { display: none; }
+  #project-navigation:not([aria-modal=true]) { top: 122px; max-height: min(75%, 100% - 130px); }
   .paper, .codex:not([hidden]) { padding-top: 126px; }
   .actions-bar { bottom: 88px; }
   main:has(.actions-bar) { --feedback-bottom: 142px; }
@@ -422,22 +455,26 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   .feedback button { white-space: normal; }
   .placement { top: 124px; }
 }
-@media (max-width: 560px) {
+@container (max-width: 560px) {
   .topbar { inset: 8px 8px auto; }
   .topbar .tabs, .topbar .overflow { display: none; }
   .topbar .workspace-brand { padding-inline: 6px; }
   .actions-bar { left: 8px; }
   .service { right: 8px; gap: 2px; padding-inline: 3px; }
-  main:has(.actions-bar) .service { max-width: min(300px, 100vw - 156px); }
+  main:has(.actions-bar) .service { max-width: min(300px, 100cqw - 200px); }
   main > .service button { padding-inline: 4px; white-space: normal; }
 }
-@media (max-width: 520px) {
+@container (max-width: 520px) {
   #project-navigation { inset: 0; width: 100%; max-height: none; border-radius: 0; padding: 8px 10px; }
   #project-navigation .project-list { flex: 1; }
 }
 @media (max-height: 475px) {
   #project-navigation { gap: 0; padding: 4px; }
+  #project-navigation .project-list { flex-shrink: 1; }
+  #project-navigation > :not(.project-list) { flex-shrink: 0; }
   #project-navigation section { display: flex; padding: 0; }
+  #project-navigation section button { white-space: normal; padding-inline: 3px; overflow-wrap: anywhere; }
+  #project-navigation .project-detail { flex-basis: min(8vh, 44px); }
   .welcome h1 { font-size: 17px; }
 }
 @media (max-height: 325px) {

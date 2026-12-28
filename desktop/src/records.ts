@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CardDirectory } from "./card-directory";
+import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from "../../backend/src/mapping/chat-layout";
 import type { Command } from "./commands";
 import { readSearchState, saveSearchState } from "../../backend/src/mapping/search-state";
 import { readTags } from "../../backend/src/mapping/tags";
@@ -124,6 +125,27 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
     if (!row) return;
     return { actor: row.actor_id, request: decode(db, project, row.request), receipt: JSON.parse(decode(db, project, row.receipt)) as Receipt };
   }
+
+  // 应用偏好不产生研究修订或撤销记录，仍与其他 W3 行一起核对并签认快开。
+  const chatLayout = {
+    read(): ChatLayout {
+      const row = db.prepare<[], Omit<ChatLayout, "visible"> & { visible: number }>(
+        "SELECT visible, mode, width FROM workspace_chat_layout WHERE slot=1").get();
+      return row ? { ...row, visible: Boolean(row.visible) } : initialChatLayout;
+    },
+    save(patch: ChatLayoutPatch, authorize: () => void) {
+      const batch = verified?.valid ? verified.batch() : undefined;
+      db.transaction(() => {
+        authorize();
+        const previous = chatLayout.read();
+        const row = [1, Number(patch.visible ?? previous.visible), patch.mode ?? previous.mode, patch.width ?? previous.width] as const;
+        db.prepare(`INSERT INTO workspace_chat_layout VALUES(?,?,?,?)
+          ON CONFLICT(slot) DO UPDATE SET visible=excluded.visible, mode=excluded.mode, width=excluded.width`).run(...row);
+        batch?.put("workspace_chat_layout", ...row);
+      }).immediate();
+      batch?.publish();
+    },
+  };
 
   // 搜索状态有自己的 CAS 和回执链。不推进研究修订，不参与画布的四十步历史。
   function commitSearch(command: Extract<Command, { type: `search.${string}` }>, actor: string,
@@ -382,7 +404,7 @@ export function records(db: Database.Database, verified?: VerifiedRows, director
   }
 
   return {
-    commit, commitSearch, readVersion, readReceipt, canvas,
+    commit, commitSearch, chatLayout, readVersion, readReceipt, canvas,
     cards(project: Project) { return directory!.read(project); },
     readDocument(project: string, doc: string, through?: number) {
       const value = through === undefined ? head(project, doc) : readNative(db, project, doc, through);

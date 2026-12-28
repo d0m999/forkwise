@@ -11,6 +11,11 @@ interface NavigationProps {
   active: Project | undefined;
   prefs: Preferences;
   width: number;
+  height: number;
+  hidden: boolean;
+  chatReady: boolean;
+  compact: boolean;
+  navigationWidth: number;
   main: "canvas" | "page" | "split" | undefined;
   chat: boolean;
   busy: boolean;
@@ -61,6 +66,7 @@ export function Navigation(props: NavigationProps) {
     }
   }, [props.creationBlocked, modal]);
   const mobile = width <= 520;
+  const visible = props.hidden ? null : panel;
   const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
   const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
   const close = (restore: boolean) => {
@@ -87,16 +93,17 @@ export function Navigation(props: NavigationProps) {
   };
   // 面板卸载并解除背景 inert 后，在画布收到下一次指针进入前归还焦点。
   useLayoutEffect(() => {
-    if (panel) focusPanel();
+    if (visible) focusPanel();
     else if (returnFocus.current) {
       returnFocus.current.focus();
       returnFocus.current = null;
     }
-  }, [panel, mobile]);
+  }, [visible, mobile]);
   useLayoutEffect(() => {
     // 错误提示也会改变列表可见高度。键盘焦点应露出整行，不在指针按压时挪动目标。
-    nav.current?.querySelector(".project-list button:focus-visible")?.scrollIntoView({ block: "nearest" });
-  }, [focusedId, error, hasLongName]);
+    const row = nav.current?.querySelector(".project-list button:focus");
+    if (error || row?.matches(":focus-visible")) row?.scrollIntoView({ block: "nearest" });
+  }, [focusedId, error, hasLongName, width, props.height]);
   useLayoutEffect(() => {
     // 页签和更多按钮可能随窗口宽度隐藏或卸载。仅在原焦点失效时回退，保留已转入的编辑器或弹窗焦点。
     const button = projectFocus.current;
@@ -108,7 +115,7 @@ export function Navigation(props: NavigationProps) {
       const tab = document.querySelector<HTMLButtonElement>('.tabs [aria-selected="true"]');
       (tab?.getClientRects().length ? tab : brand.current)?.focus();
     }
-  }, [projects, width, active?.id]);
+  }, [projects, width, active?.id, props.compact]);
   useLayoutEffect(() => {
     // 局部失权可能移除查回按钮、关闭弹窗或禁用新建。保留仍可用的焦点。
     if (!props.creationBlocked || (document.activeElement !== document.body && !document.activeElement?.matches(":disabled"))) return;
@@ -116,7 +123,7 @@ export function Navigation(props: NavigationProps) {
     else brand.current?.focus();
   }, [props.creationBlocked]);
   useEffect(() => {
-    if (!panel || modal) return;
+    if (!visible || modal) return;
     const cancel = new AbortController();
     const target = panel === "navigation" ? nav.current : document.querySelector("#project-menu");
     const hide = (event: PointerEvent) => {
@@ -132,6 +139,11 @@ export function Navigation(props: NavigationProps) {
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
       if (event.key === "Tab" && mobile && panel === "navigation") {
         const buttons = [...nav.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        if (!nav.current!.contains(document.activeElement)) {
+          event.preventDefault();
+          (event.shiftKey ? buttons.at(-1) : buttons[0])?.focus();
+          return;
+        }
         if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons.at(-1)?.focus(); }
         if (!event.shiftKey && document.activeElement === buttons.at(-1)) { event.preventDefault(); buttons[0]?.focus(); }
       }
@@ -139,13 +151,19 @@ export function Navigation(props: NavigationProps) {
     document.addEventListener("pointerdown", hide, { capture: true, signal: cancel.signal });
     document.addEventListener("keydown", key, { capture: true, signal: cancel.signal });
     return () => cancel.abort();
-  }, [panel, modal, mobile, pinned]);
+  }, [visible, modal, mobile, pinned]);
   useLayoutEffect(() => {
-    if (!mobile || panel !== "navigation") return;
-    const background = [...document.querySelectorAll<HTMLElement>("main > :not(#project-navigation):not(dialog)")];
-    for (const region of background) region.inert = true;
-    return () => { for (const region of background) region.inert = false; };
-  }, [mobile, panel]);
+    if (!mobile || visible !== "navigation") return;
+    const root = nav.current!.parentElement!;
+    const update = (inert: boolean) => {
+      for (const region of root.querySelectorAll<HTMLElement>(":scope > :not(#project-navigation):not(dialog)")) region.inert = inert;
+    };
+    update(true);
+    // 保存提示、重试入口可能在模态期间才挂载。
+    const observer = new MutationObserver(() => update(true));
+    observer.observe(root, { childList: true });
+    return () => { observer.disconnect(); update(false); };
+  }, [mobile, visible]);
 
   const openNavigation = () => setPanel(panel === "navigation" ? null : "navigation");
   const create = t("新建研究", "New research");
@@ -161,7 +179,7 @@ export function Navigation(props: NavigationProps) {
   const viewCount = active && width >= 1250 ? Math.min(2, projects.length) : active ? 1 : 0;
   const tabs = active ? [active, ...projects.filter(p => p.id !== active.id)].slice(0, viewCount) : [];
   return <>
-    <header className="topbar" data-floating="">
+    <header className="topbar" data-floating="" data-compact-topbar={width <= 850} data-compact-navigation={props.compact} hidden={props.hidden}>
       <div className="floating-start island">
         <button className="workspace-brand" id="brand" ref={brand} aria-label={navigation} aria-controls="project-navigation"
           aria-expanded={panel === "navigation"} onClick={openNavigation}><img src={logo} alt="" />
@@ -194,12 +212,16 @@ export function Navigation(props: NavigationProps) {
         <button className="project-menu-trigger" ref={project} aria-label={t("项目菜单", "Project menu")}
           aria-expanded={panel === "project"} onClick={() => setPanel(panel === "project" ? null : "project")}>
           <span>{t("项目", "Project")}</span><ChevronDown /></button>
-        {active && <button className="codex-toggle" aria-label="Codex" aria-pressed={chat} onClick={props.toggleChat}>
+        {active && <button className="codex-toggle" disabled={!props.chatReady} aria-label="Codex" aria-pressed={chat} onClick={props.toggleChat}>
           <PanelRight /><span>Codex</span></button>}
       </div>
     </header>
-    {panel === "navigation" && <div ref={nav} id="project-navigation" className="island" role={mobile ? "dialog" : "complementary"}
-      aria-label={navigation} aria-modal={mobile || undefined} data-pinned={pinned}>
+    {visible === "navigation" && <div ref={nav} id="project-navigation" className="island" role={mobile ? "dialog" : "complementary"}
+      aria-label={navigation} aria-modal={mobile || undefined} data-pinned={pinned}
+      style={{ width: mobile ? "100%" : props.navigationWidth }}
+      onMouseDown={event => {
+        if (mobile && !(event.target as Element).closest("button")) event.preventDefault();
+      }}>
       <header><h2>{t("研究项目", "Research projects")}</h2>
         {!mobile && <button aria-label={t("保持展开", "Keep open")} aria-pressed={pinned} onClick={() => setPinned(!pinned)}><Pin /></button>}
         <button aria-label={t("关闭", "Close")} onClick={() => close(true)}><X /></button></header>
@@ -229,7 +251,7 @@ export function Navigation(props: NavigationProps) {
           <Grid2X2 />{t("点阵背景", "Dot grid")}{prefs.dots && <Check />}</button>
       </section>
     </div>}
-    {panel === "project" && <div className="island" id="project-menu" role="menu" aria-label={t("项目菜单", "Project menu")}>
+    {visible === "project" && <div className="island" id="project-menu" role="menu" aria-label={t("项目菜单", "Project menu")}>
       {active ? <>
         <h2>{description(active)}</h2>
         <button role="menuitem" onClick={() => setModal("rename")}>{rename}</button>

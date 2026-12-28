@@ -3,8 +3,9 @@ import { Eye, EyeOff, MessageSquarePlus, NotebookPen, Trash2 } from "lucide-reac
 import type { CardIndex } from "./commands";
 import type { Translate } from "./preferences";
 
-export function CardControls({ card, editing, titleLocked, paused, bounds, begin, type, done, composition, open, preview, attach, remove, t }: {
+export function CardControls({ card, interact, editing, titleLocked, paused, bounds, begin, type, done, composition, open, preview, attach, remove, t }: {
   card: CardIndex;
+  interact(): void;
   editing: boolean;
   titleLocked: boolean;
   paused: boolean;
@@ -70,7 +71,8 @@ export function CardControls({ card, editing, titleLocked, paused, bounds, begin
   const toggle = visible ? t("关闭正文预览", "Hide body preview") : t("开启正文预览", "Show body preview");
   const annotation = t("添加随动批注", "Add attached annotation");
   const deletion = t("删除卡片", "Delete card");
-  return <div ref={bar} className={editing ? "title-anchor" : "card-tools island"} style={{ visibility: ready ? "visible" : "hidden" }}>
+  return <div ref={bar} onPointerDownCapture={interact} onInputCapture={interact}
+    onKeyDownCapture={event => { if (event.key !== "Tab") interact(); }} className={editing ? "title-anchor" : "card-tools island"} style={{ visibility: ready ? "visible" : "hidden" }}>
     {editing ? <textarea ref={title} className="card-title-editor" rows={1} maxLength={200000}
       aria-label={label} placeholder={t("未命名卡片", "Untitled card")} defaultValue={card.title}
       onInput={event => {

@@ -18,7 +18,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from ".
 import { rasterImage } from "../../backend/src/services/raster-image";
 import { appendAction, cardIn, type DesktopChange, type Pair } from "./actions";
 import {
-  CacheCommand, Command, Query, followerVersions, type Drawing, type QueryResults, type Research, type SearchResponse, type Stack, type Upload,
+  CacheCommand, Command, LayoutCommand, Query, followerVersions, type Drawing, type QueryResults, type Research, type SearchResponse, type Stack, type Upload,
 } from "./commands";
 import { applyDrawing, canvasUpdate, changeRef, newAnnotation, pageUpdate, restoreBoard, verifyBoard, xywh } from "./documents";
 import { cardExcerpt, editorPage, elements, projectDrawings, requireNative, tree } from "./blocks";
@@ -189,6 +189,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       return query.creation ? { projects, activation, creationAllowed: permitted(query.creation.projectId, true) }
         : { projects, activation };
     }).deferred();
+    if (query.type === "chat.layout") {
+      authorize(actor, query.activation, "*");
+      return store.chatLayout.read();
+    }
     if (query.type === "preview.info") {
       authorize(actor, query.activation);
       return previews.info();
@@ -612,5 +616,12 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       },
     });
   }
-  return { execute, read, cache, activation };
+  function saveLayout(input: unknown, actor: Authority) {
+    const parsed = LayoutCommand.safeParse(input);
+    expect(parsed.success, "INVALID_COMMAND");
+    const { activation, patch } = parsed.data;
+    store.chatLayout.save(patch, () => authorize(actor, activation, "*"));
+    return true;
+  }
+  return { execute, read, cache, saveLayout, activation };
 }

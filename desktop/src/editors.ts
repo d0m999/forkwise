@@ -167,7 +167,7 @@ function toolHit(event: MouseEvent) {
 }
 function externalControl(target: EventTarget | null) {
   return target instanceof Element && !target.closest("editor-host") &&
-    target.closest("button,input,textarea,select,[contenteditable=true],.affine-page-viewport,.original-body");
+    target.closest("button,input,textarea,select,[role=separator],[contenteditable=true],.affine-page-viewport,.original-body");
 }
 
 export class Editors {
@@ -818,6 +818,11 @@ export class Editors {
     if (active) this.closePage();
     this.release(id);
     if (active) await this.show(card);
+  }
+  hideInactive(canvas: boolean, board: boolean) {
+    if (!canvas) this.editor.std.event.active = false;
+    const page = this.paper.querySelector("page-editor");
+    if (page && !board) page.std.event.active = false;
   }
   closePage(flush = true) {
     if (flush) this.flushPreview();

@@ -13,6 +13,7 @@
       "node"
     ],
     "paths": {
+      "zod": ["./node_modules/zod"],
       "@/*": [
         "./.upstream/orca/src/renderer/src/*"
       ],

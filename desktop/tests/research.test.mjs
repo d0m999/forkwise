@@ -51,6 +51,37 @@ function fixture(t) {
   };
 }
 
+test("对话布局仅限当前工作台通配授权，重开保留偏好，不产生研究修订和撤销", async t => {
+  const f = fixture(t);
+  await f.create();
+  const before = f.read();
+  const activation = f.store.activation;
+  const query = { type: "chat.layout", activation };
+  const save = { type: "chat.save", activation, patch: { visible: true, mode: "full", width: 416 } };
+  assert.throws(() => f.store.read(query, f.actor), /DENIED/);
+  assert.throws(() => f.store.saveLayout(save, f.actor), /DENIED/);
+  const owner = f.store.ownerSession();
+  assert.deepEqual(f.store.read(query, owner), { visible: false, mode: "sidebar", width: 360 });
+  for (const patch of [{}, { width: 721 }, { mode: "floating" }, { visible: true, projectId: "first" }]) {
+    assert.throws(() => f.store.saveLayout({ ...save, patch }, owner), /INVALID_COMMAND/);
+  }
+  assert.throws(() => f.store.saveLayout({ ...save, activation: "0".repeat(64) }, owner), /ACTIVATION_CHANGED/);
+  f.store.saveLayout(save, owner);
+  owner.close();
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  const second = f.store.ownerSession();
+  assert.deepEqual(f.store.read(query, second), save.patch);
+  f.store.saveLayout({ ...save, patch: { visible: false } }, second);
+  second.close();
+  f.reopen();
+  assert.equal(f.store.admission, "verified");
+  const third = f.store.ownerSession();
+  assert.deepEqual(f.store.read(query, third), { ...save.patch, visible: false });
+  third.close();
+  assert.deepEqual(f.read(), before);
+});
+
 test("空研究、空卡、独立标题零增量、创建分组、删除与原身份恢复", async t => {
   const f = fixture(t);
   const initial = await f.create();

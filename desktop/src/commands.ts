@@ -1,5 +1,6 @@
 import type { BlockSnapshot } from "@blocksuite/store";
 import type { CacheInfo, PreviewItem } from "./preview-slice";
+import { chatLayoutPatch, type ChatLayout, type ChatLayoutPatch } from "../../backend/src/mapping/chat-layout";
 import { z } from "zod";
 import type { BodyHit, SearchResult, SearchStateView } from "../../backend/src/mapping/search-contracts";
 import { TAG_COLORS } from "../../backend/src/mapping/tag-contracts";
@@ -80,6 +81,12 @@ export const CacheCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("preview.retry"), activation: digest }).strict(),
 ]);
 export type CacheCommand = z.infer<typeof CacheCommand>;
+// backend 单独安装时使用 Zod 4，桌面使用 Zod 3。只跨包调用公开的校验接口。
+export const LayoutCommand = z.object({
+  type: z.literal("chat.save"), activation: digest,
+  patch: z.custom<ChatLayoutPatch>(value => chatLayoutPatch.safeParse(value).success),
+}).strict();
+export type LayoutCommand = z.infer<typeof LayoutCommand>;
 export const Query = z.discriminatedUnion("type", [
   z.object({ type: z.literal("directory"), creation: z.object(scope).strict().optional() }).strict(),
   z.object({ type: z.literal("creation.access"), ...scope }).strict(),
@@ -87,6 +94,7 @@ export const Query = z.discriminatedUnion("type", [
   z.object({ type: z.literal("search"), ...scope, ...conditions.shape, retry: z.boolean().optional(), literal: z.boolean().optional() }).strict(),
   z.object({ type: z.literal("search.state"), ...scope }).strict(),
   z.object({ type: z.literal("previews"), ...scope, ids: z.array(id).max(128) }).strict(),
+  z.object({ type: z.literal("chat.layout"), activation: digest }).strict(),
   z.object({ type: z.literal("preview.info"), activation: digest }).strict(),
   z.object({ type: z.literal("preview.body"), ...task }).strict(),
   z.object({ type: z.literal("body.access"), ...scope, id, version: id }).strict(),
@@ -130,6 +138,7 @@ export type SearchResponse = Omit<SearchResult, "results"> & {
   })[];
 };
 export type QueryResults = {
+  "chat.layout": ChatLayout;
   search: SearchResponse; "search.state": SearchStateView;
   directory: Directory; "creation.access": true; project: Research; body: BodyView;
   previews: { epoch: string; items: PreviewItem[] }; "preview.info": CacheInfo; "preview.body": BodyView;

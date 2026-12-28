@@ -66,6 +66,7 @@ const serve = getRequestListener(async (request, { incoming }) => {
         { type: "receipt", projectId: value?.projectId, activation: value?.activation, request: value } : value;
       return Response.json(await workspace.read(query, access));
     }
+    if (value?.type === "chat.save") return Response.json(workspace.saveLayout(value, access));
     if (typeof value?.type === "string" && value.type.startsWith("preview.")) {
       return Response.json(await workspace.cache(value, access));
     }
