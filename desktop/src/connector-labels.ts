@@ -4,12 +4,12 @@ import { SurfaceBlockModel } from "@blocksuite/std/gfx";
 import * as Y from "yjs";
 import type { Card } from "../../backend/src/mapping/contracts";
 import { ConnectorPathGenerator, PathGenerator } from "../.upstream/affine/blocksuite/affine/gfx/connector/src/connector-manager";
-import { elements, requireNative, tree } from "./blocks";
-import type { Drawing } from "./commands";
+import { decodeBytes, elements, encodeBytes, requireNative, tree } from "./blocks";
+import type { Drawing, Operation, Research } from "./commands";
 
 // 用未挂入任何文档的原生几何模型重放路径，不让待验的 Yjs 增量决定标签位置。
 export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, drawings: ReadonlyMap<string, Drawing>,
-  moved: ReadonlySet<string>) {
+  moved: ReadonlySet<string>, originalPoses?: ReadonlyMap<string, Card["item"]["pose"]>) {
   const labels = new Map<string, number[]>();
   if (!moved.size) return labels;
   const shapes = elements(tree(doc).surface);
@@ -18,7 +18,7 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
   const options = (id: string) => ({ id, yMap: new Y.Map<unknown>(), model: surface ??= new SurfaceBlockModel(), stashedStore: new Map(), onChange() {} });
   function endpoint(id: string) {
     const shape = drawings.get(id);
-    const pose = poses.get(id) ?? shape?.item?.pose;
+    const pose = originalPoses?.get(id) ?? poses.get(id) ?? shape?.item?.pose;
     requireNative(pose && (!shape || shape.kind === "shape"));
     const model = new ShapeElementModel(options(id));
     model.xywh = new Bound(pose.x, pose.y, pose.width, pose.height).serialize();
@@ -43,9 +43,8 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
     const text = shapes.get(row.id)?.get("text");
     if (!(text instanceof Y.Text && text.length) || labelDisplay === false || !labelXYWH) continue;
     const distance = labelOffset && typeof labelOffset === "object" && "distance" in labelOffset ? labelOffset.distance : 0.5;
-    // 旧折线可能把拐点数量也计入路径长度。沿用原生 pointAt 对越过终点的处理，不改旧偏移。
+    // 旧折线的越界偏移也会随原生切换路径留在直线或曲线上。移动按终点重算，保留历史偏移。
     requireNative(typeof distance === "number" && Number.isFinite(distance) && distance >= 0 &&
-      (distance <= 1 || mode === ConnectorMode.Orthogonal) &&
       Array.isArray(labelXYWH) && labelXYWH.length === 4 && labelXYWH.every(Number.isFinite) &&
       (mode === ConnectorMode.Straight || mode === ConnectorMode.Orthogonal || mode === ConnectorMode.Curve));
     const line = new ConnectorElementModel(options(row.id));
@@ -65,11 +64,54 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
       line.mode = mode;
       ConnectorPathGenerator.updatePath(line, points.map(p => new PointLocation(p)));
     }
-    const [cx, cy] = line.getPointByOffsetDistance(distance);
+    const [cx, cy] = line.getPointByOffsetDistance(Math.min(distance, 1));
     const [, , width, height] = labelXYWH;
     const next = [cx - width / 2, cy - height / 2, width, height];
     requireNative(next.every(Number.isFinite));
     if (!next.every((n, i) => Object.is(n, labelXYWH[i]))) labels.set(row.id, next);
   }
   return labels;
+}
+
+// 前笔确认时，服务可能额外移动了批注或增高了卡。后笔只改样式时沿用已确认框；
+// 若后笔拖了标签，保留用户的新偏移，按最终路径投影。其余申报字段仍由服务与原生增量逐项核对。
+export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { type: "canvas.draw" }>,
+  poses: ReadonlyMap<string, Card["item"]["pose"]>, vector: Uint8Array) {
+  const rows = new Map(scene.drawings.map(d => [d.id, d]));
+  const moved = new Set<string>();
+  for (const [id, before] of poses) {
+    const after = rows.get(id)?.item?.pose ?? scene.cards.find(c => c.item.id === id)?.item.pose;
+    if (after && (before.x !== after.x || before.y !== after.y || before.width !== after.width || before.height !== after.height)) moved.add(id);
+  }
+  if (!moved.size) return op;
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, decodeBytes(scene.canvas.state));
+    const intermediate = movedLabels(doc, scene.cards, rows, moved, poses);
+    Y.applyUpdate(doc, decodeBytes(op.update));
+    const shapes = elements(tree(doc).surface);
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const drawings = op.drawings.map(change => {
+      const { id, value } = change;
+      const row = rows.get(id), line = shapes.get(id);
+      if (!value || !line || row?.kind !== "connector") return change;
+      const { source, target, mode, labelXYWH, labelOffset } = row.native;
+      if (!(source.id && moved.has(source.id) || target.id && moved.has(target.id)) ||
+          !same(value.source, source) || !same(value.target, target) || value.mode !== mode ||
+          !Array.isArray(labelXYWH) || !Array.isArray(value.labelXYWH) ||
+          !same(value.labelXYWH.slice(2), labelXYWH.slice(2)) || !same(line.get("labelOffset"), value.labelOffset)) return change;
+      let box = labelXYWH;
+      const actual = line.get("labelXYWH");
+      if (same(value.labelOffset, labelOffset)) {
+        if (!same(value.labelXYWH, intermediate.get(id)) || !same(actual, labelXYWH)) return change;
+      } else {
+        if (!same(actual, value.labelXYWH) && !same(actual, labelXYWH)) return change;
+        rows.set(id, { ...row, native: { ...row.native, labelOffset: value.labelOffset } });
+        box = movedLabels(doc, scene.cards, rows, moved).get(id) ?? labelXYWH;
+        if (!same(actual, box)) line.set("labelXYWH", box);
+      }
+      return { id, value: { ...value, labelXYWH: box } };
+    });
+    return { ...op, drawings, update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)) };
+  } finally { doc.destroy(); }
 }

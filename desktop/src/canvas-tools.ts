@@ -10,6 +10,7 @@ import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
+import { EdgelessZoomToolbar } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-toolbar";
 import { css, html } from "lit";
 import { EdgelessElementToolbarExtension } from "../.upstream/affine/blocksuite/affine/blocks/root/src/edgeless/configs/toolbar";
 import { connectorExtension } from "./connector-tools";
@@ -53,6 +54,19 @@ EdgelessToolIconButton.styles = css`
     min-height: var(--tool-hit, 0px);
     justify-content: var(--justify, center);
   }
+`;
+
+EdgelessZoomToolbar.styles = css`
+  ${EdgelessZoomToolbar.styles}
+  .edgeless-zoom-toolbar-container.vertical {
+    --tool-hit: 44px;
+    display: grid;
+    grid-template-columns: repeat(var(--zoom-columns, 4), 44px);
+    width: max-content;
+    padding: 0;
+  }
+  .vertical > * { justify-content: center; --justify: center; }
+  .vertical .zoom-percent { min-width: var(--tool-hit, 0px); min-height: var(--tool-hit, 0px); }
 `;
 
 // D406、D584 保留上游绘图工具，去掉橡皮擦及布局锁。
@@ -110,6 +124,40 @@ function menuPosition(bounds: DOMRect, anchor: number, right: number, height: nu
   return best;
 }
 
+function menuObstacles(bounds: DOMRect) {
+  const controls = document.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .feedback, .welcome h1, .welcome button, .placement, #project-navigation, .card-tools, .title-anchor, .board-resizer, .chat-divider");
+  return Array.from(controls, el => el.getBoundingClientRect())
+    .filter(box => box.width && box.right > bounds.left && box.left < bounds.right);
+}
+
+// 缩放挂在按钮自己的 ShadowRoot 中，保留原生开合、命中和动作。
+export function arrangeZoom(canvas: HTMLElement, available: number) {
+  const zoom = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
+  const scope = zoom?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot;
+  const popup = scope?.querySelector<HTMLElement>(".blocksuite-portal");
+  const button = scope?.querySelector("edgeless-tool-icon-button");
+  if (button) button.showTooltip = !popup && !matchMedia("(any-pointer: coarse)").matches;
+  if (!popup || !zoom) return;
+  const bounds = canvas.getBoundingClientRect();
+  bounds.width = available;
+  const boxes = menuObstacles(bounds);
+  const anchor = zoom.getBoundingClientRect();
+  // 上游在开关正上方留 4px。只平移这一个 portal，保持四个缩放动作始终各占完整一格。
+  for (const columns of [4, 2, 1]) {
+    const width = columns * 44 + 2;
+    const right = anchor.left + (anchor.width + width) / 2;
+    const plan = menuPosition(bounds, anchor.top, right, 176 / columns + 2, width, width, 0, width, boxes);
+    if (!plan) continue;
+    popup.style.setProperty("--zoom-columns", String(columns));
+    popup.style.translate = `${plan.x}px ${plan.y + 4}px`;
+    return;
+  }
+  // 当前没有可避让的完整行，优先把四项留在画布内，避免沿用上次布局的位置。
+  popup.style.setProperty("--zoom-columns", "4");
+  popup.style.translate = `${bounds.left - anchor.left + (178 - anchor.width) / 2}px 0px`;
+  return "zoom";
+}
+
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
 export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
   const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
@@ -129,7 +177,15 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (!(node instanceof HTMLElement)) continue;
       const tip = node.querySelector<Tooltip>(":scope > affine-tooltip");
       // 上游浮层的内联 pointer-events 会盖过提示默认样式。只让普通提示透传点击。
-      if (tip && !tip.allowInteractive && !tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host, .affine-tooltip, .arrow { pointer-events: none !important; }`;
+      if (!tip || tip.allowInteractive) continue;
+      if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host, .affine-tooltip, .arrow { pointer-events: none !important; }`;
+      if (path.some(t => t instanceof Element && t.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) {
+        const edge = Math.min(...Array.from(document.querySelectorAll(".actions-bar, .connector-style-panel, .service"),
+          el => el.getBoundingClientRect().top));
+        tip.placement = "top";
+        tip.autoShift = true;
+        tip.offsetY = Math.max(6, node.getBoundingClientRect().top - edge + 4);
+      }
     }
   };
   canvas.addEventListener("pointerover", event => {
@@ -165,9 +221,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const arrow = next.offsetWidth / 2;
       const minimum = widest + 2 * (arrow + 6);
       const padding = arrow - scroll.parentElement!.clientLeft;
-      const controls = document.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .service, .feedback");
-      const boxes = Array.from(controls, el => el.getBoundingClientRect())
-        .filter(box => box.width && box.right > bounds.left && box.left < bounds.right);
+      const boxes = menuObstacles(bounds);
       const plan = menuPosition(bounds, bar.top, bar.left + (bar.width + menu.clientWidth) / 2,
         panel.height, preferred, content, arrow, minimum, boxes);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";

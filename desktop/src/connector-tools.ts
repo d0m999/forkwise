@@ -176,8 +176,12 @@ export function connectTools(gfx: GfxController) {
   const crud = gfx.std.get(EdgelessCRUDIdentifier);
   const update = crud.updateElement;
   crud.updateElement = (id, changes) => {
-    if (gfx.getElementById(id) instanceof ConnectorElementModel) gfx.surface?.updateElement(id, changes);
-    else update(id, changes);
+    const model = gfx.getElementById(id);
+    if (!(model instanceof ConnectorElementModel)) return update(id, changes);
+    // 用户明确切换路径才把旧折线越过终点的距离归一；颜色、端点外观等修改保留原值。
+    if ("mode" in changes && changes.mode !== model.mode && model.labelOffset.distance > 1) {
+      gfx.surface?.updateElement(id, { ...changes, labelOffset: { ...model.labelOffset, distance: 1 } });
+    } else gfx.surface?.updateElement(id, changes);
   };
   return {
     style: props.lastProps$,

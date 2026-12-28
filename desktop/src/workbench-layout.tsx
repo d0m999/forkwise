@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
+import { arrangeZoom } from "./canvas-tools";
 
 export function useChatLayout(activation: string | undefined, refreshAccess: () => Promise<void>) {
   const [value, setValue] = useState(initialChatLayout);
@@ -162,6 +163,8 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       }
       if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
       const items = [];
+      const conflict = arrangeZoom(canvas, available);
+      if (conflict) items.push(conflict);
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
       if (actions && actionSlot < 46) {
@@ -185,6 +188,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       } else if (root.dataset.toolConflict) delete root.dataset.toolConflict;
     };
     const observer = new ResizeObserver(measure);
+    const structure = new MutationObserver(() => attach());
     const attach = () => {
       observer.disconnect();
       const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector(".edgeless-toolbar-container");
@@ -192,11 +196,12 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget"))
         observer.observe(node);
       if (divider) observer.observe(divider);
+      const toggle = canvas.querySelector("affine-edgeless-zoom-toolbar-widget")?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot;
+      if (toggle) structure.observe(toggle, { childList: true, subtree: true });
       measure();
     };
     attach();
     const frame = requestAnimationFrame(attach);
-    const structure = new MutationObserver(attach);
     structure.observe(root, { childList: true });
     structure.observe(canvas, { childList: true });
     for (const bar of root.querySelectorAll(".actions-bar,.connector-style-panel")) {

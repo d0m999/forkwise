@@ -13,6 +13,9 @@ const watchCanvas = surfaceMiddlewareExtension("connector-watcher", surface => {
     // 初始挂载和已确认版本回放只重算路径，不能在撤销后另起一次绘图覆盖原框。
     const hasLabel = line.hasLabel.bind(line);
     line.hasLabel = () => (!line.updatingPath || local.has(line)) && hasLabel();
+    // 旧折线切换成其他路径后可能仍保存大于 1 的距离。只按终点求坐标，不回写历史。
+    const position = line.getPointByOffsetDistance.bind(line);
+    line.getPointByOffsetDistance = (distance = 0.5, bounds) => position(Math.min(distance, 1), bounds);
     const offset = line.getOffsetDistanceByPoint.bind(line);
     line.getOffsetDistanceByPoint = (point, bounds) => {
       const path = line.absolutePath;

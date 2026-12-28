@@ -1,5 +1,5 @@
 import { openDB, type IDBPObjectStore } from "idb";
-import type { Command, Operation, Upload } from "./commands";
+import type { CardIndex, Command, Operation, Upload } from "./commands";
 
 export interface Draft {
   card: string;
@@ -24,7 +24,11 @@ export interface Gesture {
   commandId: string;
   generation: number;
   op: Extract<Operation, { type: "card.move" | "canvas.draw" }>;
-  base: { revision: number; digest: string; pose: string | undefined; labels?: Map<string, number[]> };
+  base: {
+    revision: number; digest: string; pose: string | undefined;
+    originalPoses?: Map<string, CardIndex["item"]["pose"]>;
+    labels?: Map<string, number[]>; // 旧手势日志只保留预先计算的中间框。
+  };
   predecessor: string | undefined;
   confirmed?: Revisions;
 }

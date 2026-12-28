@@ -295,12 +295,14 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (selected) editor.choose(selected);
       if (writing) void editor.show(writing).catch(error => fault(errorCode(error), q, editor));
     };
+    let lineSelected = false;
     const editor = new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
       select(id, line) {
         setSelected(id);
         // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
-        if (line) setInlineStyles(false);
+        if (line || lineSelected) setInlineStyles(false);
+        lineSelected = !!line;
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false, true);
       },
       open: id => void reveal(id, true),
@@ -310,8 +312,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       toolLocked: () => latest.current.toolLocked, fault,
       restoreCanvas, cancelPlacement: () => setPlacement(false),
       unavailableTool: () => { setPlacement(false); setToolBlocked(true); },
-      command(cmd, base, commandId) {
-        if (q && q === queue.current) void q.command(cmd, base, commandId);
+      command(cmd, base, commandId, prior) {
+        if (q && q === queue.current) void q.command(cmd, base, commandId, prior);
       },
     }, q);
     setRegularStyles(false);

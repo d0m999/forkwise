@@ -30,7 +30,7 @@ import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { decodeBytes, editorPage, encodeBytes, projectDrawings, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
-import { errorCode, type SaveQueue } from "./save-queue";
+import { errorCode, type BoardFrame, type SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
 import { editorScheme } from "./preferences";
@@ -135,7 +135,6 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 customElements.define("fw-reference-card", ReferenceCard);
 
 type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
-type BoardFrame = { cards: Map<string, string>; drawings: ReturnType<typeof projectDrawings> };
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
@@ -145,7 +144,7 @@ type EditHost = {
   create(x: number, y: number): void;
   remove(id: string): void;
   travel(direction: Travel): void;
-  command(command: Gesture, base: Research, commandId: string): void;
+  command(command: Gesture, base: Research, commandId: string, prior?: BoardFrame): void;
   fault(error: string): void;
   unavailableTool(): void;
   cancelPlacement(): void;
@@ -552,8 +551,9 @@ export class Editors {
       if (!gesture) return true;
       const commandId = crypto.randomUUID();
       this.pendingGestures.add(commandId);
+      const prior = this.pendingFrame;
       this.pendingFrame = frame;
-      this.events.command(gesture, this.scene, commandId);
+      this.events.command(gesture, this.scene, commandId, prior);
       return true;
     } catch {
       this.events.restoreCanvas();

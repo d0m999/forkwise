@@ -482,7 +482,7 @@ for (const external of [false, true]) {
   });
 }
 
-for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志无标签字段", "拖动夹带错误框"]) {
+for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志无标签字段", "旧日志仅存中间框", "拖动夹带错误框"]) {
   test("已确认标题增高后恢复移卡，" + scenario, async t => {
     const { queue, scene, journal } = fixture(t);
     const block = "pose-a";
@@ -515,7 +515,9 @@ for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志�
     scene.drawings = [{ id: "line", kind: "connector", native: { ...line, labelXYWH: confirmed } }];
     queue.scene = structuredClone(scene);
     const gesture = { commandId: "move", generation: 1, predecessor: "title", confirmed: { from: 1, through: 2 },
-      base: { revision: 1, digest: "a".repeat(64), pose: "before", ...(!legacy && { labels: new Map([["line", intermediate]]) }) },
+      base: { revision: 1, digest: "a".repeat(64), pose: "before",
+        ...(!legacy && (scenario === "旧日志仅存中间框" ? { labels: new Map([["line", intermediate]]) }
+          : { originalPoses: new Map([[block, card.item.pose]]) })) },
       op: { type: "card.move", id: card.id, expected: "before", x: 200, y: 100, followers: [],
         native: { previous: "a".repeat(64), update: bytes(Y.encodeStateAsUpdate(drag, vector)) } } };
     journal.set("gesture:move", gesture);
@@ -537,6 +539,104 @@ for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志�
     // 夹带的框必须送达原有整图校验，不能被重基当成原生中间帧抹去。
     assert.deepEqual(nativeLine(title).get("labelXYWH"), forged ? wrong : confirmed);
     assert.equal(Y.decodeStateVector(Y.encodeStateVector(title)).get(drag.clientID), legacy ? 1 : 2);
+  });
+}
+
+for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注后拖卡", "移卡后改线宽", "移卡后拖标签"]) {
+  test("本卡连向随动批注，前笔回执迟到：" + scenario, async t => {
+    const mark = scenario === "移批注后拖卡", forged = scenario === "旧偏移错误框";
+    const reverse = scenario.startsWith("移卡后"), resize = scenario === "移卡后改线宽";
+    const { queue, scene, journal } = fixture(t);
+    const card = { id: "a", body: { id: "body:a" }, item: { id: "pose-a", versionId: "a0",
+      pose: { x: 0, y: 0, width: 280, height: 52 } } };
+    const shape = { id: "mark", kind: "shape", native: { id: "mark", type: "shape", xywh: "[680,0,100,52]" }, item: { id: "mark", versionId: "s0",
+      pose: { x: 680, y: 0, width: 100, height: 52 } },
+      attachment: { id: "link", versionId: "f0", target: { itemId: card.item.id } } };
+    const line = { id: "line", type: "connector", mode: 0, source: { id: card.item.id, position: [1, 0.5] },
+      target: { id: shape.id, position: [0, 0.5] }, labelXYWH: [460, 16, 40, 20], labelOffset: { distance: 0.5 } };
+    const initial = canvasUpdate(undefined, doc => {
+      changeRef(doc, null, card);
+      elements(tree(doc).surface).set(shape.id, new Y.Map(Object.entries(shape.native)));
+      elements(tree(doc).surface).set(line.id, new Y.Map(Object.entries({ ...line, text: new Y.Text("标签") })));
+    });
+    const bytes = update => Buffer.from(update).toString("base64");
+    const board = new Y.Doc(), saved = new Y.Doc();
+    t.after(() => { board.destroy(); saved.destroy(); });
+    for (const doc of [board, saved]) Y.applyUpdate(doc, initial.bytes);
+    scene.cards = [card];
+    scene.drawings = [shape, { id: line.id, kind: "connector", native: line }];
+    scene.canvas.state = bytes(initial.bytes);
+    queue.scene = structuredClone(scene);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const requests = [];
+    const fields = mark ? { labelOffset: line.labelOffset, labelXYWH: [510, 16, 40, 20] }
+      : { labelOffset: { distance: 0.25 }, labelXYWH: [360, 16, 40, 20] };
+    const markX = mark ? 780 : 680;
+    const nativeLine = doc => elements(tree(doc).surface).get(line.id);
+    const nativeMark = doc => elements(tree(doc).surface).get(shape.id);
+    window.forkwise.applyCommand = async request => {
+      requests.push(request);
+      if (requests.length === 1) {
+        Y.applyUpdate(saved, Buffer.from(request.update ?? request.native.update, "base64"));
+        if (reverse) {
+          // 写入端自动随动，但画布仍显示拖动时的旧批注。
+          scene.cards[0] = { ...card, item: { ...card.item, pose: { ...card.item.pose, x: 200, y: 100 } } };
+          nativeLine(saved).set("labelXYWH", [660, 116, 40, 20]);
+          nativeMark(saved).set("xywh", "[880,100,100,52]");
+        }
+        scene.drawings[0] = { ...shape, native: nativeMark(saved).toJSON(), item: { ...shape.item,
+          pose: { ...shape.item.pose, x: reverse ? 880 : markX, y: reverse ? 100 : 0 } } };
+        scene.drawings[1].native = nativeLine(saved).toJSON();
+        scene.canvas = { digest: "b".repeat(64), state: bytes(Y.encodeStateAsUpdate(saved)) };
+        started.resolve();
+        await resume.promise;
+      }
+      return { projectId: "p", commandId: request.commandId, revision: ++scene.project.revision };
+    };
+    const vector = Y.encodeStateVector(board), previous = scene.canvas.digest;
+    const update = () => bytes(Y.encodeStateAsUpdate(board, vector));
+    const wrong = [560, 66, 40, 20];
+    const move = prior => {
+      tree(board).blocks.get(card.item.id).set("prop:xywh", "[200,100,280,52]");
+      nativeLine(board).set("labelXYWH", forged || reverse ? wrong : mark ? [610, 66, 40, 20] : [510, 91, 40, 20]);
+      return queue.command({ type: "card.move", id: card.id, expected: "a0", x: 200, y: 100,
+        followers: [{ id: shape.id, pose: "s0", attachment: "f0" }], native: { previous, update: update() } }, queue.scene, "move", prior);
+    };
+    const draw = prior => {
+      if (mark) nativeMark(board).set("xywh", "[780,0,100,52]");
+      const changes = resize ? { strokeWidth: 10 } : reverse ? { ...fields, labelXYWH: [510, 91, 40, 20] } : fields;
+      for (const [key, value] of Object.entries(changes)) nativeLine(board).set(key, value);
+      const drawings = [{ id: line.id, value: nativeLine(board).toJSON() }];
+      if (mark) drawings.push({ id: shape.id, value: nativeMark(board).toJSON() });
+      return queue.command({ type: "canvas.draw", previous, update: update(), drawings }, queue.scene, "draw", prior);
+    };
+    const first = reverse ? move() : draw();
+    await started.promise;
+    const prior = { cards: new Map([[card.id, tree(board).blocks.get(card.item.id).get("prop:xywh")]]),
+      drawings: new Map([[shape.id, nativeMark(board).toJSON()], [line.id, nativeLine(board).toJSON()]]) };
+    const second = reverse ? draw(prior) : move(prior);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    const pending = journal.get(reverse ? "gesture:draw" : "gesture:move");
+    assert.deepEqual(pending.base.originalPoses.get(shape.id), { ...shape.item.pose, x: markX });
+    resume.resolve();
+    await Promise.all([first, second]);
+    assert.ok(await queue.drain());
+    assert.equal(journal.size, 0);
+    assert.equal(requests.length, 2);
+    const change = requests[1].native ?? requests[1];
+    assert.equal(change.previous, scene.canvas.digest);
+    Y.applyUpdate(saved, Buffer.from(change.update, "base64"));
+    if (reverse) {
+      const actual = nativeLine(saved).toJSON();
+      assert.deepEqual(change.drawings[0].value, actual);
+      assert.deepEqual(actual.labelXYWH, resize ? [660, 116, 40, 20] : [560, 116, 40, 20]);
+      assert.equal(actual.labelOffset.distance, resize ? 0.5 : 0.25);
+      if (resize) assert.equal(actual.strokeWidth, 10);
+      return;
+    }
+    assert.deepEqual(nativeLine(saved).get("labelXYWH"), forged ? wrong : fields.labelXYWH);
+    assert.deepEqual(nativeLine(saved).get("labelOffset"), fields.labelOffset);
   });
 }
 

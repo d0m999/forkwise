@@ -580,6 +580,9 @@ test("随卡移动只允许带字连线的原框或原生新框，补写、版�
     labelOffset: { distance: mode ? 0.25 : 0.5, anchor: "center" },
   }));
   lines.push({ ...lines[0], id: "other", index: "a3", target: { position: [140, 42] } });
+  // 旧折线在末端拖动会多计四个拐点，换成直线或曲线后旧距离也可能保留下来。
+  for (const mode of [0, 1, 2]) lines.push({ ...lines[mode], id: "legacy" + mode, index: "a" + (4 + mode),
+    labelOffset: { distance: 613 / 609, anchor: "center" } });
   const update = (state, changes) => execFileSync(process.execPath, ["--input-type=module", "-e", `
     import * as Y from "yjs";
     import { readFileSync } from "node:fs";
@@ -606,24 +609,26 @@ test("随卡移动只允许带字连线的原框或原生新框，补写、版�
     drawings: lines.map(value => ({ id: value.id, value })) }));
   const before = f.read();
   const boxes = [[-428.5, -36.5, 77, 23], [-265, -36.5, 77, 23], [-236, 9.5625, 77, 23]];
+  const endpoint = [-648.5, -103.5, 77, 23];
   const move = changes => f.command("card.move", { id: b.id, expected: b.item.versionId, followers: [], x: -610, y: -118,
     native: { update: update(before.canvas.state, changes), previous: before.canvas.digest } });
   for (const changes of [{ line0: { labelXYWH: [-428, -36.5, 77, 23] } }, { line0: { labelXYWH: [-428.5, -36.5, 78, 23] } },
     { line0: { labelXYWH: boxes[0], strokeWidth: 6 } }, { line0: { text: "改字" } },
+    { legacy0: { labelXYWH: [-649, -103.5, 77, 23] } }, { legacy2: { labelOffset: { distance: 1, anchor: "center" } } },
     { line0: { labelOffset: { distance: 0.3, anchor: "center" } } }, { other: { labelXYWH: boxes[0] } }]) {
     const rejected = move(changes);
     await assert.rejects(f.run(rejected), /NATIVE_MISMATCH/);
     assert.equal(f.store.readReceipt("first", rejected.commandId), undefined);
     assert.deepEqual(f.read(), before);
   }
-  // 第一条线原生监听已完成，其余两条仍保留原框，由写入端统一补齐。
-  await f.run(move({ line0: { labelXYWH: boxes[0] } }));
+  // 部分原生监听已完成，其余仍保留原框，由写入端统一补齐。
+  await f.run(move({ line0: { labelXYWH: boxes[0] }, legacy0: { labelXYWH: endpoint } }));
   const after = f.read();
   for (const row of before.drawings) {
     const moved = after.drawings.find(d => d.id === row.id);
     if (row.id === "other") { assert.deepEqual(moved, row); continue; }
     assert.notEqual(moved.versionId, row.versionId);
-    assert.deepEqual(moved.native, { ...row.native, labelXYWH: boxes[row.native.mode] });
+    assert.deepEqual(moved.native, { ...row.native, labelXYWH: row.id.startsWith("legacy") ? endpoint : boxes[row.native.mode] });
     assert.deepEqual(f.store.readVersion("first", "connector", row.id, row.versionId), row);
   }
   const labels = scene => scene.drawings.map(row => row.native);
