@@ -56,6 +56,7 @@ function fixture(t, apply) {
     journal.set(key, value);
     if (settle?.request) journal.delete("pending:" + settle.request.commandId);
     if (settle?.gesture) journal.delete("gesture:" + settle.gesture);
+    for (const id of settle?.gestures ?? []) journal.delete("gesture:" + id);
     if (settle?.draft) await queue.journal.remove("draft:" + settle.draft.kind + ":" + settle.draft.card, settle.draft);
   };
   queue.journal.remove = async (key, draft) => {
@@ -65,6 +66,64 @@ function fixture(t, apply) {
   const title = (card, text) => { queue.type(card, "title", text, []); queue.boundary(); };
   return { queue, scene, states, writes, journal, title };
 }
+
+test("文字确定删除先收口续写再发布，重开仅显式恢复一份，副本丢回执沿新原号核实", async t => {
+  const { queue, journal, scene, writes, states } = fixture(t, request => {
+    if (request.drawings[0].id === "old") throw new Error("TEXT_DELETED");
+    throw new Error("ACK_UNKNOWN");
+  });
+  const initial = canvasUpdate(undefined, () => {});
+  scene.canvas = { state: Buffer.from(initial.bytes).toString("base64"), digest: "b".repeat(64) };
+  const value = { id: "old", type: "text", index: "a1", xywh: "[1,2,410,55]", fontSize: 26, fontWeight: "700",
+    hasMaxWidth: true, textAlign: "right", color: "#ad343e", text: { delta: [{ insert: "甲" }] } };
+  const latest = { ...value, text: { delta: [{ insert: "甲" }, { insert: "乙", attributes: { bold: true } }] } };
+  const op = text => ({ type: "canvas.draw", previous: queue.scene.canvas.digest,
+    update: "AAA=", drawings: [{ id: text.id, value: text }] });
+  const sequence = [];
+  queue.beforeFailure = async () => {
+    sequence.push("保护");
+    await queue.command(op(latest), queue.scene, "late");
+  };
+  queue.publish = async () => { sequence.push("发布"); };
+  await queue.command(op(value), queue.scene, "first");
+  assert.deepEqual(sequence, ["保护", "发布"]);
+  assert.equal(states.at(-1).error, "TEXT_DELETED");
+  assert.deepEqual(queue.deletedText.value, latest);
+  const reopened = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state));
+  reopened.journal = queue.journal;
+  reopened.initialize({ pending: [structuredClone(journal.get("pending:first"))],
+    gestures: [structuredClone(journal.get("gesture:late"))], drafts: [], images: [], copies: [] });
+  assert.equal(states.at(-1).status, "recover");
+  assert.equal(reopened.canRetry, false);
+  assert.equal(reopened.canCancelCommand, false);
+  await reopened.retry();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(reopened.deletedText.value, latest);
+  await reopened.recoverTextCopy();
+  assert.equal(writes.length, 2);
+  const copy = writes[1], { id, value: restored } = copy.drawings[0];
+  assert.notEqual(id, value.id);
+  assert.equal(copy.previous, scene.canvas.digest);
+  assert.deepEqual(restored, { ...latest, id, index: "a0", xywh: "[25,26,410,55]" });
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  Y.applyUpdate(doc, initial.bytes);
+  Y.applyUpdate(doc, Buffer.from(copy.update, "base64"));
+  const drawings = elements(tree(doc).surface);
+  assert.deepEqual([...drawings.keys()], [id]);
+  assert.deepEqual(drawings.get(id).get("text").toDelta(), latest.text.delta);
+  assert.deepEqual([...journal.keys()], ["pending:" + copy.commandId]);
+  assert.equal(states.at(-1).error, "ACK_UNKNOWN");
+  window.forkwise.readResearch = async query => {
+    if (query.type !== "receipt") return structuredClone(scene);
+    assert.deepEqual(query.request, copy);
+    return { projectId: "p", commandId: copy.commandId, revision: 2 };
+  };
+  await reopened.retry();
+  assert.equal(writes.length, 2);
+  assert.equal(journal.size, 0);
+  assert.equal(await reopened.drain(), true);
+});
 
 test("空闲 399/400 ms、连续输入 1999/2000 ms 精确分批，输入法组合期间不提交", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

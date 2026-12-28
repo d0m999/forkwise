@@ -22,7 +22,7 @@ import {
 } from "./commands";
 import { applyDrawing, canvasUpdate, changeRef, newAnnotation, pageUpdate, restoreBoard, verifyBoard, xywh } from "./documents";
 import { cardExcerpt, editorPage, elements, projectDrawings, requireNative, tree } from "./blocks";
-import { hash } from "./history-codec";
+import { decode, hash } from "./history-codec";
 import { readNative, type NativeInput } from "./native-chain";
 import { checkDrawings, drawingRows, getAsset, readDrawings } from "./objects";
 import { movedLabels } from "./connector-labels";
@@ -414,6 +414,13 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       expect(target && target.item.versionId === cmd.expected);
       expect(!next.has(cmd.id), "IDENTITY_USED");
     } else if (cmd.type === "canvas.draw") {
+      // 普通图形和文字共用 shape 身份表。只有同研究历史能证明原对象确为独立文字。
+      const entry = cmd.drawings.length === 1 && cmd.drawings[0];
+      if (canvas?.digest !== cmd.previous && entry && entry.value?.type === "text" && !next.has(entry.id)) {
+        const version = db.prepare("SELECT value FROM mapping_versions WHERE project_id=? AND domain='shape' AND id=? LIMIT 1")
+          .pluck().get(id, entry.id) as Buffer | string | undefined;
+        if (version !== undefined && JSON.parse(decode(db, id, version)).native?.type === "text") throw new Error("TEXT_DELETED");
+      }
       expect(canvas && canvas.digest === cmd.previous);
     } else if (cmd.type === "card.move") {
       const current = store.cards(base!).get(cmd.id);

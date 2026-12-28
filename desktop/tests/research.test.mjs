@@ -591,6 +591,28 @@ test("独立文字必须来自原生 Y.Text，撤销重做和重开保留分段�
   assert.deepEqual(f.read().drawings[0].native, { ...field, text });
 });
 
+test("同研究历史仅为已删除的原生独立文字返回确定删除，普通图形沿用版本冲突", async t => {
+  const f = fixture(t);
+  await f.create();
+  for (const type of ["text", "shape"]) {
+    const { canvas } = f.read();
+    const value = { id: "old-" + type, type, index: "a1", xywh: "[1,2,400,55]",
+      ...(type === "text" && { text: { delta: [{ insert: "原文" }] } }) };
+    await f.run(f.command("canvas.draw", { previous: canvas.digest,
+      update: drawingUpdate(canvas.state, value), drawings: [{ id: value.id, value }] }));
+    const stale = f.read().canvas;
+    await f.history("undo");
+    const before = f.read();
+    assert.deepEqual(before.drawings, []);
+    const changed = { ...value, type: "text", text: { delta: [{ insert: "本地新增" }] } };
+    const request = f.command("canvas.draw", { previous: stale.digest, update: drawingUpdate(stale.state, changed),
+      drawings: [{ id: changed.id, value: changed }] });
+    await assert.rejects(f.run(request), type === "text" ? /TEXT_DELETED/ : /CONFLICT/);
+    assert.equal(f.store.readReceipt("first", request.commandId), undefined);
+    assert.deepEqual(f.read(), before);
+  }
+});
+
 test("随卡移动只允许带字连线的原框或原生新框，补写、版本和撤销覆盖三种路径", async t => {
   const f = fixture(t);
   await f.run(f.command("project.create", { name: "随动标签" }));

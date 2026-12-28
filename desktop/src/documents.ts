@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import type { Card } from "../../backend/src/mapping/contracts";
-import { children, editableTables, elements, plain, projectBody, projectDrawing, projectDrawings, requireNative, tree, type NativeBlock } from "./blocks";
+import { children, editableTables, elements, nextIndex, plain, projectBody, projectDrawing, projectDrawings, requireNative, tree, type NativeBlock } from "./blocks";
 import type { Drawing } from "./commands";
 import type { NativeInput } from "./native-chain";
 
@@ -88,13 +87,6 @@ export function pageUpdate(card: Card, base: Tip | undefined, input?: { update: 
     if (input && "blocks" in input) requireNative(isDeepStrictEqual(blocks, input.blocks));
     return { blocks, native: { doc: card.body.id, bytes: bytes ?? Y.encodeStateAsUpdate(doc, vector), previous: base?.digest ?? "" } };
   } finally { doc.destroy(); }
-}
-
-function nextIndex(doc: Y.Doc) {
-  const { surface, blocks } = tree(doc);
-  const keys = [...children(surface)].map(id => blocks.get(id)?.get("prop:index") as string);
-  for (const value of elements(surface).values()) keys.push(value.get("index") as string);
-  return generateKeyBetween(keys.sort().at(-1) ?? null, null);
 }
 
 export function newAnnotation(doc: Y.Doc, item: string, pose: Card["item"]["pose"]) {

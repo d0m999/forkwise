@@ -1,4 +1,4 @@
-import { generateNKeysBetween } from "fractional-indexing";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import type { Block } from "../../backend/src/mapping/contracts";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
@@ -314,6 +314,13 @@ export function cardExcerpt(blocks: Block[]) {
   const points = Array.from(text);
   if (points.length <= 120) return text;
   return points.slice(0, 120).join("").replace(/[+−-]?[0-9.,]+$/u, "") + "…";
+}
+
+export function nextIndex(doc: Y.Doc) {
+  const { surface, blocks } = tree(doc);
+  const keys = [...children(surface)].map(id => blocks.get(id)?.get("prop:index") as string);
+  for (const value of elements(surface).values()) keys.push(value.get("index") as string);
+  return generateKeyBetween(keys.sort().at(-1) ?? null, null);
 }
 
 export function projectDrawing(id: string, shape: NativeBlock) {

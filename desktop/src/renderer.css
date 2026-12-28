@@ -214,6 +214,11 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
 .search { gap: 6px; padding-left: 12px; }
 .modal .project-list { max-height: 50vh; }
 .modal pre { max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-conflict {
+  overflow-wrap: anywhere;
+  & textarea { display: block; width: 100%; background: var(--surface); border: 1px solid var(--edge); margin: 6px 0 12px; }
+  & button.primary { white-space: normal; max-width: 100%; }
+}
 .panes, .paper .page-editor-container[data-theme=dark] {
   --affine-background-primary-color: var(--surface);
   --affine-text-primary-color: var(--ink);
@@ -433,13 +438,14 @@ affine-menu.fw-quick-menu + affine-menu {
   @media (any-pointer: coarse) { & .affine-menu-button { min-height: 44px; } }
 }
 .card-tools[hidden] { display: none; }
-.card-tools {
+.card-tools.island {
   width: max-content;
+  border-radius: 5px;
   overflow-x: auto;
   scrollbar-width: none;
   scroll-snap-type: x mandatory;
   touch-action: pan-x;
-  & button { flex: none; scroll-snap-align: start; }
+  & button { flex: none; scroll-snap-align: start; border-radius: 5px; }
 }
 .title-anchor .card-title-editor, .reference-card > strong {
   display: block;

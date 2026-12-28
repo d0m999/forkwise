@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { guardPress } from "./press";
 import { createRoot } from "react-dom/client";
-import { ChevronLeft, ChevronRight, Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { Bold, ChevronLeft, ChevronRight, Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
@@ -969,6 +969,8 @@ function Workbench({ root }: { root: HTMLElement }) {
     } catch (failure) { fault(errorCode(failure), q, editor); }
   };
   const copy = copyIndex === undefined ? undefined : queue.current?.copy(copyIndex);
+  const deletedText = queue.current?.deletedText;
+  const savedText = deletedText && scene?.drawings.find(row => row.id === deletedText.source)?.native;
   const target = copy?.kind === "body" ? scene?.cards.find(card => card.id === copy.card) : undefined;
   // 副本可跨版本、跨卡查看。用目标卡当前正文核对恢复能力，不依赖正在显示的写字板。
   useEffect(() => {
@@ -1203,6 +1205,8 @@ function Workbench({ root }: { root: HTMLElement }) {
           name={t("复制操作", "Copy actions")} icon={<Ellipsis />} items={menus.copy} />}
         {menus && !!menus.layer.length && <CanvasMenu key={scope + ":layer:" + drawing} label={t("图层", "Layer")}
           name={t("图层", "Layer")} icon={<Layers />} items={menus.layer} />}
+        {menus && menus.text && <button aria-label={t("加粗文字", "Bold text")} aria-pressed={menus.text.bold}
+          onClick={menus.text.toggle}><Bold /></button>}
       </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
       {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
@@ -1305,10 +1309,34 @@ function Workbench({ root }: { root: HTMLElement }) {
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
+        {deletedText && saving.status === "recover" && <button onClick={() => setSaving({ status: "failed", error: "TEXT_DELETED" })}>
+          {t("恢复独立文字草稿", "Recover text draft")}</button>}
         {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { setNotice(""); setError(""); setCreationFailure(""); }}><X /></button>}
       </div>}
+    {deletedText && saving.status === "failed" && <Modal t={t} title={t("独立文字保存冲突", "Text save conflict")}
+      close={() => setSaving({ status: "recover", error: saving.error })}>
+      <section className="text-conflict" aria-label={t("独立文字保存冲突", "Text save conflict")}>
+        <label>{t("已保存的独立文字", "Saved text")}
+          <textarea readOnly value={savedText ? JSON.stringify(savedText, null, 2) : t("原文字已删除", "Original text deleted")} />
+        </label>
+        <label>{t("我的独立文字", "My text")}
+          <textarea readOnly value={deletedText.value.text.delta.map(part => part.insert).join("")} />
+        </label>
+        <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
+          deletedText.value.fontSize, deletedText.value.fontWeight, deletedText.value.color, deletedText.value.textAlign,
+        ].join(" / ")}</p>
+        <p>{t("位置与尺寸", "Position and size")} · {deletedText.value.xywh}</p>
+        <p>{t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
+        <button className="primary" onClick={() => {
+          const q = queue.current;
+          void q?.recoverTextCopy().then(() => {
+            if (q === queue.current && !q.paused) { setClosed(false); setError(""); }
+          });
+        }}>{t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
+      </section>
+    </Modal>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>
       <p>{scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
       {(queue.current?.copyCount ?? 0) > 1 && <div className="actions">

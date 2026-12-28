@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { MAX_COMMAND } from "./bridge";
-import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, projectBody, tree } from "./blocks";
+import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, tree } from "./blocks";
 import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
 import { Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
@@ -11,6 +11,25 @@ export type BoardFrame = { cards: Map<string, string>; drawings: Map<string, Rec
 export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string;
   originalReadOnly?: boolean; draftReadOnly?: boolean };
 const cardKey = (card: string, kind: string) => kind + ":" + card;
+type TextSnapshot = Record<string, unknown> & {
+  xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
+};
+
+function textCopy(scene: Research, value: TextSnapshot) {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, decodeBytes(scene.canvas.state));
+    const vector = Y.encodeStateVector(doc);
+    const id = crypto.randomUUID(), text = new Y.Text();
+    const [x, y, width, height] = JSON.parse(value.xywh);
+    const xywh = JSON.stringify([x + 24, y + 24, width, height]);
+    const model = new Y.Map<unknown>(Object.entries({ ...value, id, index: nextIndex(doc), xywh, text }));
+    elements(tree(doc).surface).set(id, model);
+    text.applyDelta(value.text.delta);
+    return { type: "canvas.draw" as const, previous: scene.canvas.digest,
+      update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)), drawings: [{ id, value: projectDrawing(id, model) }] };
+  } finally { doc.destroy(); }
+}
 
 export function errorCode(error: unknown) {
   return error instanceof Error ? error.message.split(" ").at(-1)! : "WRITE_FAILED";
@@ -75,6 +94,8 @@ export class SaveQueue {
       }
       // IndexedDB 按槽名遍历，随机命令号不是输入顺序。中途失败时还要逐个查完未处理的原请求。
       this.remaining = [...entries.pending].sort((a, b) => (a.draft?.generation ?? Infinity) - (b.draft?.generation ?? Infinity));
+      const rejected = this.remaining.findIndex(p => p.deletedText);
+      if (rejected >= 0) this.stopped = { command: this.remaining.splice(rejected, 1)[0]!, error: "TEXT_DELETED" };
       this.unrecovered = true;
       this.report({ status: "recover", error: "RECOVERY" });
     } else this.status();
@@ -138,7 +159,40 @@ export class SaveQueue {
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED",
         "TAG_SCOPE_CHANGED", "TAG_NAME_CONFLICT", "INVALID_TAGS"].includes(failure.error));
   }
-  get canRetry() { return !this.settlingDeletion && (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
+  get canRetry() { return !this.stopped?.command?.deletedText && !this.settlingDeletion &&
+    (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
+  get deletedText() {
+    const pending = this.stopped?.command;
+    if (!pending?.deletedText || pending.request.type !== "canvas.draw") return;
+    const source = pending.request.drawings[0]!;
+    let value = source.value;
+    const gestures: string[] = [];
+    // 只接管同一目标的连续完整快照。其他手势保留自己的原始依赖。
+    for (const { commandId, op } of this.gestures.values()) {
+      const item = op.type === "canvas.draw" && op.drawings.length === 1 && op.drawings[0];
+      if (!item || item.id !== source.id || item.value?.type !== "text") break;
+      gestures.push(commandId);
+      value = item.value;
+    }
+    return { source: source.id, value: value as TextSnapshot, request: pending.request, gestures };
+  }
+
+  async recoverTextCopy() {
+    const deleted = this.deletedText, failure = this.stopped;
+    if (!deleted || !failure) return;
+    await this.enqueue(async () => {
+      try {
+        // 读取失败不能改写原槽。只有用户明确恢复后才生成新身份，原子换槽后沿用新请求回查。
+        await this.refresh();
+        const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, deleted.value) };
+        await this.send({ request }, false, false, deleted);
+      } catch (error) {
+        this.stopped ??= failure;
+        throw error;
+      }
+      await this.resumeDrafts();
+    }, { recovering: true });
+  }
   get canReloadCanvas() {
     if (this.stopped?.gesture) return true;
     const type = this.stopped?.command?.request.type;
@@ -263,6 +317,14 @@ export class SaveQueue {
     if (state.status !== "denied" && this.beforeFailure) {
       await this.beforeFailure();
       await Promise.all(this.protected);
+    }
+    // 权威删除合并到本地 Y.Doc 时会清空原 Y.Text。先收口回执期间的续写，再发布删除。
+    if (state.error === "TEXT_DELETED" && this.stopped?.command?.deletedText) {
+      try { await this.refresh(); }
+      catch (error) {
+        const code = errorCode(error);
+        state = { status: code === "DENIED" ? "denied" : "failed", error: code };
+      }
     }
     this.report(state);
   }
@@ -593,24 +655,35 @@ export class SaveQueue {
     return new Blob([JSON.stringify(query)]).size > MAX_COMMAND ? { ...query, legacyReceipt: true } : query;
   }
 
-  private async send(pending: Pending, retry = false, reload = retry) {
+  private async send(pending: Pending, retry = false, reload = retry,
+    replace?: { request: Command; gestures: string[] }) {
     const { request, draft } = pending;
     const gesture = this.gestures.get(request.commandId);
     const lookup = this.lookup(request);
     // 新请求须能在普通信封内回查。旧 pending 只有原命令本身也超限，才可确定从未发出。
     if ("legacyReceipt" in lookup && (!retry || new Blob([JSON.stringify(request)]).size > MAX_COMMAND)) {
+      if (replace) throw new Error("INVALID_SIZE");
       this.stopped = gesture ? { gesture, error: "INVALID_SIZE", unsent: true }
         : { command: pending, error: "INVALID_SIZE", unsent: true, legacy: retry };
       throw new Error("INVALID_SIZE");
     }
     this.sending = request;
+    let registered = false;
     try {
-      await this.journal.put(pendingSlot(request), pending, gesture ? { gesture: gesture.commandId } : undefined);
+      await this.journal.put(pendingSlot(request), pending, replace ?? (gesture ? { gesture: gesture.commandId } : undefined));
+      registered = true;
+      for (const id of replace?.gestures ?? []) this.gestures.delete(id);
       this.gestures.delete(request.commandId);
       const prior = retry ? await window.forkwise.readResearch(lookup) : null;
       // 登记原号或回查期间也可能撤权。已在途的请求仍按原回执结清。
       if (!prior && this.revoked) throw new Error("DENIED");
-      const receipt = prior ?? await window.forkwise.applyCommand(request);
+      const receipt = prior ?? await window.forkwise.applyCommand(request).catch(async error => {
+        if (request.type === "canvas.draw" && errorCode(error) === "TEXT_DELETED") {
+          pending.deletedText = true;
+          await this.journal.put(pendingSlot(request), pending);
+        }
+        throw error;
+      });
       if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
       if (draft && receipt.versions && (request.type === "body.edit" || request.type === "card.title")) {
         const version = draft.kind === "body" ? receipt.versions.body : receipt.versions.thought;
@@ -639,6 +712,7 @@ export class SaveQueue {
       }
     } catch (error) {
       this.sending = undefined;
+      if (replace && !registered) throw error;
       this.stopped = { command: pending, error: errorCode(error) };
       throw error;
     }

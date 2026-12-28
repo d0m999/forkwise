@@ -300,7 +300,23 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const element = model.menuElement;
     element.classList.add("fw-quick-menu");
     bar["_moreQuickToolsMenu"] = { menu: model, close, reopen: () => { close(); button.click(); } };
-    mask.onpointerdown = event => { if (event.target === mask) close(); };
+    element.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close();
+      if (button.isConnected && !button.hasAttribute("disabled") && button.getClientRects().length) {
+        button.focus({ preventScroll: true });
+      }
+    }, true);
+    // 触控按下就移除遮罩时，Chromium 会把同次抬手后的 click 投给背后的按钮。
+    mask.onpointerdown = event => {
+      if (event.target !== mask) return;
+      if (event.pointerType === "touch") mask.setPointerCapture(event.pointerId);
+      else close();
+    };
+    mask.onclick = event => { if (event.target === mask) close(); };
+    mask.onpointercancel = event => { if (event.target === mask) close(); };
     mask.oncontextmenu = event => { event.preventDefault(); if (event.target === mask) close(); };
     signal.addEventListener("abort", close, { once: true });
     mask.append(element);

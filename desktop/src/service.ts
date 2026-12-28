@@ -74,7 +74,7 @@ const serve = getRequestListener(async (request, { incoming }) => {
     return Response.json(receipt);
   } catch (error) {
     const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "WRITE_FAILED";
-    return new Response(code, { status: code === "DENIED" || code === "DENIED_HIDDEN" ? 403 : 409 });
+    return new Response(code, { status: code === "DENIED" || code === "DENIED_HIDDEN" ? 403 : code === "TEXT_DELETED" ? 404 : 409 });
   }
 }, { overrideGlobalObjects: false });
 const server = createServer(serve);

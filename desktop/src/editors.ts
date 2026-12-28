@@ -17,7 +17,7 @@ import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockCom
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
-import { ConnectorElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
+import { ConnectorElementModel, TextElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
 import { BehaviorSubject } from "rxjs";
@@ -265,7 +265,7 @@ export class Editors {
     class PendingLayer extends SurfaceMiddlewareBuilder {
       static override key = "forkwisePendingLayer";
       middleware: SurfaceMiddleware = ({ payload }) => {
-        if (!["shape", "brush", "highlighter", "connector"].includes(payload.type)) return;
+        if (!["shape", "brush", "highlighter", "connector", "text"].includes(payload.type)) return;
         const reserved = queue?.pendingDrawingIndex;
         if (!reserved) return;
         // 只接续本画布默认新增的顶层。上游可能已先把默认 index 填进 props。
@@ -357,6 +357,22 @@ export class Editors {
       this.events.select(current ? current.id : null,
         selected.length === 1 && this.gfx.getElementById(selected[0]!) instanceof ConnectorElementModel,
         !current && selected.length === 1 ? selected[0] : undefined);
+      // Lit 复用相同方向的把手。保留外层方向标识供原生布局和指针拖动使用。
+      requestAnimationFrame(() => {
+        if (this.abort.signal.aborted) return;
+        const rect = canvas.querySelector("edgeless-selected-rect");
+        const handle = rect?.shadowRoot?.querySelector<HTMLElement>('.handle[aria-label="right"] .resize');
+        if (!handle) return;
+        if (!selection.editing && selection.selectedElements.length === 1 && selection.selectedElements[0] instanceof TextElementModel) {
+          handle.role = "button";
+          handle.tabIndex = 0;
+          handle.ariaLabel = english() ? "Resize text: right" : "调整文字尺寸：右";
+        } else {
+          handle.removeAttribute("role");
+          handle.removeAttribute("tabindex");
+          handle.removeAttribute("aria-label");
+        }
+      });
     });
     if (this.scene) {
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
@@ -555,15 +571,21 @@ export class Editors {
     clearTimeout(this.boardTimer);
     this.boardTimer = window.setTimeout(() => {
       if (!this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
+      else {
+        this.resumeUpdate?.();
+        this.resumeUpdate = undefined;
+      }
     }, 45);
   }
 
-  private async settleGesture() {
+  private async settleGesture(preserveEditor = false) {
     // 按住时沿用按下前的版本和原生画布，等上游写完终点。下一笔只入队，不等它在本次回执后提交。
     while (this.held && !this.abort.signal.aborted) {
       await new Promise<void>(resume => { this.resumeUpdate = resume; });
     }
-    return !this.abort.signal.aborted && this.flushGesture();
+    if (this.abort.signal.aborted) return false;
+    if (preserveEditor && this.canvas.querySelector("edgeless-text-editor")) return true;
+    return this.flushGesture();
   }
 
   async restoreFailedGesture() {
@@ -850,6 +872,21 @@ export class Editors {
       }
     }
     if (this.gfx.selection.editing) return;
+    if (event instanceof KeyboardEvent && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        event.composedPath().some(node => node instanceof Element && node.matches('.handle[aria-label="right"] .resize'))) {
+      const [model] = this.gfx.selection.selectedElements;
+      if (model instanceof TextElementModel && this.gfx.selection.selectedElements.length === 1) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const step = (event.shiftKey ? 10 : 1) * (event.key === "ArrowRight" ? 1 : -1);
+        const { x, y, w, h } = model.elementBound;
+        const width = Math.max(20 * model.fontSize / 18, w + step);
+        this.gfx.updateElement(model.id, { hasMaxWidth: true, xywh: JSON.stringify([x, y, width, h]) });
+        this.flushGesture();
+        return;
+      }
+    }
     if (event instanceof KeyboardEvent && event.key === "Escape" && !event.isComposing &&
         this.held && this.gfx.tool.currentToolName$.peek() === "connector") {
       this.cancelLine();
@@ -1096,7 +1133,7 @@ export class Editors {
 
   async update(scene: Research, command?: Command, settled?: Draft, confirmed?: string) {
     const old = this.scene!;
-    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture()) return;
+    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(true)) return;
     // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
     if (confirmed) this.pendingGestures.delete(confirmed);
     this.scene = scene;
@@ -1120,7 +1157,15 @@ export class Editors {
       Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
       // 标题增高与在途拖动合并时，原生时钟决定暂时显示哪一组姿势和标签。
       // 下一笔从实际合并帧比较；已受保护的原始手势与确认版本均不改写。
-      this.pendingFrame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
+      const frame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
+      const editing = this.canvas.querySelector("edgeless-text-editor")?.element.id;
+      if (frame && editing) {
+        // 前一笔回执不提交正在编辑的文字，也不能把中间输入并入下一笔比较基准。
+        const prior = this.pendingFrame?.drawings.get(editing) ?? scene.drawings.find(d => d.id === editing)?.native;
+        if (prior) frame.drawings.set(editing, prior);
+        else frame.drawings.delete(editing);
+      }
+      this.pendingFrame = frame;
     } else if (!this.pendingGestures.size) this.pendingFrame = undefined;
     if (command?.type === "body.edit") {
       for (const upload of command.uploads) this.uploads.delete(upload.id);

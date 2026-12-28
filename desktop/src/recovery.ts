@@ -35,6 +35,8 @@ export interface Gesture {
 }
 export interface Pending {
   request: Command;
+  // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
+  deletedText?: true;
   draft?: Draft;
   revisions?: Revisions;
 }
@@ -84,12 +86,13 @@ export class Recovery {
   }
 
   async put(slot: string, data: Pending | SavedCopy | Draft | ImageImport | Gesture,
-    settle?: { request?: Command; draft?: Draft; gesture?: string }) {
+    settle?: { request?: Command; draft?: Draft; gesture?: string; gestures?: string[] }) {
     const tx = (await database).transaction("entries", "readwrite", { durability: "strict" });
     await tx.store.put(data, this.key(slot));
     // 留副本和结清原槽同成同败。期间产生的更新一代输入独立保留。
     if (settle?.request) await tx.store.delete(this.key(pendingSlot(settle.request)));
     if (settle?.gesture) await tx.store.delete(this.key(gestureSlot(settle.gesture)));
+    for (const id of settle?.gestures ?? []) await tx.store.delete(this.key(gestureSlot(id)));
     if (settle?.draft) await this.removeDraft(tx.store, settle.draft);
     await tx.done;
   }

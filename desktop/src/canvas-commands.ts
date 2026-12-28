@@ -1,4 +1,4 @@
-import { ConnectorElementModel } from "@blocksuite/affine-model";
+import { ConnectorElementModel, FontWeight, TextElementModel } from "@blocksuite/affine-model";
 import { generateKeyBetween, type GfxController } from "@blocksuite/std/gfx";
 import * as Y from "yjs";
 import { nextLayerOrder, type LayerOperation } from "../../backend/src/mapping/layer-algorithm";
@@ -23,7 +23,7 @@ export class CanvasCommands {
     private clipboard: CanvasClipboard) {
     window.addEventListener("pointermove", e => {
       this.pointer = [e.clientX, e.clientY];
-    }, { signal });
+    }, { capture: true, signal });
   }
 
   private snapshot(id: string): Clip {
@@ -125,6 +125,13 @@ export class CanvasCommands {
         } });
       }
     }
-    return { copy, layer };
+    const model = source && !this.gfx.selection.editing && this.gfx.getElementById(source.id);
+    const text = model instanceof TextElementModel ? {
+      bold: model.fontWeight === FontWeight.Bold,
+      toggle: () => this.gfx.updateElement(model.id, {
+        fontWeight: model.fontWeight === FontWeight.Bold ? FontWeight.Regular : FontWeight.Bold,
+      }),
+    } : undefined;
+    return { copy, layer, text };
   }
 }
