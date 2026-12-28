@@ -96,10 +96,12 @@ export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { ty
       const row = rows.get(id), line = shapes.get(id);
       if (!value || !line || row?.kind !== "connector") return change;
       const { source, target, mode, labelXYWH, labelOffset } = row.native;
-      if (!(source.id && moved.has(source.id) || target.id && moved.has(target.id)) ||
-          !same(line.get("source"), value.source) || !same(line.get("target"), value.target) || line.get("mode") !== value.mode ||
+      if (!same(line.get("source"), value.source) || !same(line.get("target"), value.target) || line.get("mode") !== value.mode ||
           !Array.isArray(labelXYWH) || !Array.isArray(value.labelXYWH) ||
           !same(value.labelXYWH.slice(2), labelXYWH.slice(2)) || !same(line.get("labelOffset"), value.labelOffset)) return change;
+      const start = Endpoint.safeParse(value.source), end = Endpoint.safeParse(value.target);
+      if (!start.success || !end.success) return change;
+      if (!(start.data.id && moved.has(start.data.id) || end.data.id && moved.has(end.data.id))) return change;
       let box = labelXYWH;
       const actual = line.get("labelXYWH");
       if (same(value.source, source) && same(value.target, target) && value.mode === mode && same(value.labelOffset, labelOffset)) {
@@ -107,9 +109,6 @@ export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { ty
         if (!same(value.labelXYWH, intermediate.get(id)) || !same(actual, labelXYWH)) return change;
       } else {
         if (!same(actual, value.labelXYWH) && !same(actual, labelXYWH)) return change;
-        const start = Endpoint.safeParse(value.source), end = Endpoint.safeParse(value.target);
-        if (!start.success || !end.success) return change;
-        if (!(start.data.id && moved.has(start.data.id) || end.data.id && moved.has(end.data.id))) return change;
         rows.set(id, { ...row, native: { ...row.native, mode: value.mode, labelOffset: value.labelOffset,
           source: start.data, target: end.data } });
         box = movedLabels(doc, scene.cards, rows, moved).get(id) ?? labelXYWH;

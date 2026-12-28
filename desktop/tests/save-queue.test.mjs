@@ -543,12 +543,13 @@ for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志�
 }
 
 for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注后拖卡", "改绑后拖卡", "移卡后改线宽", "移卡后拖标签",
-  "移卡后切折线", "移卡后拖标签再改线宽", "移卡后改绑"]) {
+  "移卡后切折线", "移卡后拖标签再改线宽", "移卡后改绑", "移卡后从无关卡改绑到批注"]) {
   test("本卡连向随动批注，前笔回执迟到：" + scenario, async t => {
     const mark = scenario === "移批注后拖卡", forged = scenario === "旧偏移错误框";
     const reverse = scenario.startsWith("移卡后"), resize = scenario === "移卡后改线宽";
     const route = scenario === "移卡后切折线", triple = scenario === "移卡后拖标签再改线宽";
     const rebind = scenario === "改绑后拖卡", retarget = scenario === "移卡后改绑";
+    const incoming = scenario === "移卡后从无关卡改绑到批注";
     const { queue, scene, journal } = fixture(t);
     const card = { id: "a", body: { id: "body:a" }, item: { id: "pose-a", versionId: "a0",
       pose: { x: 0, y: 0, width: 280, height: 52 } } };
@@ -558,10 +559,17 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     const line = { id: "line", type: "connector", mode: 0, source: { id: card.item.id, position: [1, 0.5] },
       target: { id: shape.id, position: [0, 0.5] }, labelXYWH: [460, 16, 40, 20], labelOffset: { distance: 0.5 } };
     const other = { ...card, id: "b", body: { id: "body:b" }, item: { ...card.item, id: "pose-b" } };
-    if (rebind) line.source.id = other.item.id;
+    const thirdCard = { ...card, id: "c", body: { id: "body:c" }, item: { ...card.item, id: "pose-c",
+      pose: { ...card.item.pose, x: 580 } } };
+    if (rebind || incoming) line.source.id = other.item.id;
+    if (incoming) {
+      line.target.id = thirdCard.item.id;
+      line.labelXYWH = [410, 16, 40, 20];
+    }
     const initial = canvasUpdate(undefined, doc => {
       changeRef(doc, null, card);
-      if (rebind || retarget) changeRef(doc, null, other);
+      if (rebind || retarget || incoming) changeRef(doc, null, other);
+      if (incoming) changeRef(doc, null, thirdCard);
       elements(tree(doc).surface).set(shape.id, new Y.Map(Object.entries(shape.native)));
       elements(tree(doc).surface).set(line.id, new Y.Map(Object.entries({ ...line, text: new Y.Text("标签") })));
     });
@@ -569,7 +577,7 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     const board = new Y.Doc(), saved = new Y.Doc();
     t.after(() => { board.destroy(); saved.destroy(); });
     for (const doc of [board, saved]) Y.applyUpdate(doc, initial.bytes);
-    scene.cards = rebind || retarget ? [card, other] : [card];
+    scene.cards = incoming ? [card, other, thirdCard] : rebind || retarget ? [card, other] : [card];
     scene.drawings = [shape, { id: line.id, kind: "connector", native: line }];
     scene.canvas.state = bytes(initial.bytes);
     queue.scene = structuredClone(scene);
@@ -587,7 +595,7 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
         if (reverse) {
           // 写入端自动随动，但画布仍显示拖动时的旧批注。
           scene.cards[0] = { ...card, item: { ...card.item, pose: { ...card.item.pose, x: 200, y: 100 } } };
-          nativeLine(saved).set("labelXYWH", [660, 116, 40, 20]);
+          if (!incoming) nativeLine(saved).set("labelXYWH", [660, 116, 40, 20]);
           nativeMark(saved).set("xywh", "[880,100,100,52]");
         }
         scene.drawings[0] = { ...shape, native: nativeMark(saved).toJSON(), item: { ...shape.item,
@@ -609,7 +617,7 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     const wrong = [560, 66, 40, 20];
     const move = prior => {
       tree(board).blocks.get(card.item.id).set("prop:xywh", "[200,100,280,52]");
-      nativeLine(board).set("labelXYWH", forged || reverse ? wrong : mark ? [610, 66, 40, 20] : [510, 91, 40, 20]);
+      if (!incoming) nativeLine(board).set("labelXYWH", forged || reverse ? wrong : mark ? [610, 66, 40, 20] : [510, 91, 40, 20]);
       return queue.command({ type: "card.move", id: card.id, expected: "a0", x: 200, y: 100,
         followers: [{ id: shape.id, pose: "s0", attachment: "f0" }], native: { previous, update: update() } }, queue.scene, "move", prior);
     };
@@ -617,7 +625,8 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
       if (mark) nativeMark(board).set("xywh", "[780,0,100,52]");
       if (rebind) nativeLine(board).set("source", { ...line.source, id: card.item.id });
       // 真实最近点与用偏移反算的位置可能只差浮点末位。
-      const changes = retarget ? { source: { ...line.source, id: other.item.id }, labelXYWH: [460, 16, 40, 20] }
+      const changes = incoming ? { target: { ...line.target, id: shape.id }, labelXYWH: [460, 16, 40, 20] }
+        : retarget ? { source: { ...line.source, id: other.item.id }, labelXYWH: [460, 16, 40, 20] }
         : resize || widthOnly ? { strokeWidth: 10 } : route ? { mode: 1, labelXYWH: wrong }
         : reverse ? { ...fields, labelXYWH: [triple ? 510.00000000000006 : 510, 91, 40, 20] } : fields;
       for (const [key, value] of Object.entries(changes)) nativeLine(board).set(key, value);
@@ -646,9 +655,10 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     if (reverse) {
       const actual = nativeLine(saved).toJSON();
       assert.deepEqual(change.drawings[0].value, actual);
-      assert.deepEqual(actual.labelXYWH, retarget ? [560, 66, 40, 20] : resize || route ? [660, 116, 40, 20] : [560, 116, 40, 20]);
-      assert.equal(actual.labelOffset.distance, resize || route || retarget ? 0.5 : 0.25);
-      assert.equal(actual.source.id, retarget ? other.item.id : card.item.id);
+      assert.deepEqual(actual.labelXYWH, retarget || incoming ? [560, 66, 40, 20] : resize || route ? [660, 116, 40, 20] : [560, 116, 40, 20]);
+      assert.equal(actual.labelOffset.distance, resize || route || retarget || incoming ? 0.5 : 0.25);
+      assert.equal(actual.source.id, retarget || incoming ? other.item.id : card.item.id);
+      assert.equal(actual.target.id, shape.id);
       assert.equal(actual.mode, route ? 1 : 0);
       if (resize || triple) assert.equal(actual.strokeWidth, 10);
       return;
@@ -1834,6 +1844,30 @@ for (const failure of ["none", "missing", "unknown"]) {
     assert.deepEqual(state.history, history);
   });
 }
+
+test("预览合批前撤销正文，空卡不再读正文，同批仍可见的卡照常读取", async t => {
+  const reads = [];
+  let enter, batch;
+  globalThis.ResizeObserver = class { disconnect() {} };
+  globalThis.IntersectionObserver = class { constructor(callback) { enter = callback; } disconnect() {} };
+  globalThis.window = { setTimeout(fn) { batch = fn; return 1; }, forkwise: {
+    async readResearch(query) {
+      reads.push(query);
+      return { epoch: "test", items: query.ids.map(id => ({ id, version: "v1", status: "empty", thumbnails: {} })) };
+    },
+  } };
+  const views = new CanvasPreviews({ scope: {}, protectedBody() {} }, { dispose() {} }, () => {});
+  t.after(() => { views.dispose(); delete globalThis.ResizeObserver; delete globalThis.IntersectionObserver; delete globalThis.window; });
+  const cards = ["a", "b"].map(id => ({ id, body: { id: "body:" + id, versionId: "v1" }, empty: false }));
+  views.update(cards);
+  enter(cards.map(({ id }) => ({ isIntersecting: true, target: { isConnected: true, dataset: { card: id }, closest() {} } })));
+  views.update([{ id: "a", body: { id: "body:a", versionId: "v2" }, empty: true }, cards[1]]);
+  batch();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [{ type: "previews", ids: ["b"] }]);
+  assert.equal(views.views.get("body:a").status, "empty");
+  assert.equal(views.views.get("body:b").status, "empty");
+});
 
 test("单栏编辑已确认片段独立落缓存，迟到回执只写所属草稿，失效后不复活", async t => {
   const scope = { projectId: "p", activation: "a" };

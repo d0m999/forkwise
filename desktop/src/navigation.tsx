@@ -3,6 +3,7 @@ import { Check, ChevronDown, Columns2, Ellipsis, Grid2X2, HardDrive, LayoutGrid,
 import type { Project } from "../../backend/src/mapping/contracts";
 import logo from "../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg";
 import { Modal, PreferenceControls, SpaceControls, type Preferences } from "./preferences";
+import { useMenu } from "./command-menu";
 
 interface NavigationProps {
   projects: Project[];
@@ -54,6 +55,7 @@ export function Navigation(props: NavigationProps) {
   };
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
+  const projectMenu = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const search = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
@@ -67,6 +69,7 @@ export function Navigation(props: NavigationProps) {
   }, [props.creationBlocked, modal]);
   const mobile = width <= 520;
   const visible = props.hidden ? null : panel;
+  useMenu(visible === "project" && !modal, project, projectMenu, () => setPanel(null));
   const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
   const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
   const close = (restore: boolean) => {
@@ -123,9 +126,9 @@ export function Navigation(props: NavigationProps) {
     else brand.current?.focus();
   }, [props.creationBlocked]);
   useEffect(() => {
-    if (!visible || modal) return;
+    if (visible !== "navigation" || modal) return;
     const cancel = new AbortController();
-    const target = panel === "navigation" ? nav.current : document.querySelector("#project-menu");
+    const target = nav.current;
     const hide = (event: PointerEvent) => {
       if (target?.contains(event.target as Node) || (event.target as Element)?.closest(".workspace-brand,.project-menu-trigger,.overflow")) return;
       if (panel === "navigation" && pinned && !mobile) return;
@@ -210,7 +213,7 @@ export function Navigation(props: NavigationProps) {
           <Plus /><span>{create}</span></button>}
       <div className="floating-end island">
         <button className="project-menu-trigger" ref={project} aria-label={t("项目菜单", "Project menu")}
-          aria-expanded={panel === "project"} onClick={() => setPanel(panel === "project" ? null : "project")}>
+          aria-haspopup="menu" aria-expanded={panel === "project"} onClick={() => setPanel(panel === "project" ? null : "project")}>
           <span>{t("项目", "Project")}</span><ChevronDown /></button>
         {active && <button className="codex-toggle" disabled={!props.chatReady} aria-label="Codex" aria-pressed={chat} onClick={props.toggleChat}>
           <PanelRight /><span>Codex</span></button>}
@@ -253,7 +256,7 @@ export function Navigation(props: NavigationProps) {
           <Grid2X2 /><span>{t("点阵背景", "Dot grid")}</span>{prefs.dots && <Check />}</button>
       </section>
     </div>}
-    {visible === "project" && <div className="island" id="project-menu" role="menu" aria-label={t("项目菜单", "Project menu")}>
+    {visible === "project" && <div className="island" id="project-menu" role="menu" ref={projectMenu} tabIndex={-1} aria-label={t("项目菜单", "Project menu")}>
       {active ? <>
         <h2>{description(active)}</h2>
         <button role="menuitem" onClick={() => setModal("rename")}>{rename}</button>

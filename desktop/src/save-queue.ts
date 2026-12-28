@@ -94,6 +94,9 @@ export class SaveQueue {
   protectedBody(card: string) {
     return this.recovering(card, "body") ? undefined : this.drafts.get(cardKey(card, "body"));
   }
+  protectedTitle(card: string) {
+    return this.recovering(card, "title") ? undefined : this.drafts.get(cardKey(card, "title"))?.state;
+  }
   async protectedImage(card: string, ticket: string) {
     await Promise.all(this.protected);
     const draft = await this.journal.get<Draft>("draft:body:" + card);
@@ -406,6 +409,14 @@ export class SaveQueue {
       const item = op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item : undefined;
       const changed = new Set(op.type === "canvas.draw" ? op.drawings.filter(d => d.value?.labelXYWH).map(d => d.id) : []);
       const endpoints = new Set<string>();
+      if (op.type === "canvas.draw") for (const { id, value } of op.drawings) {
+        if (!value || !changed.has(id)) continue;
+        // 新端点只用来选取要保留的对象。姿势仍来自前一帧，不能采用这笔增量里的坐标。
+        for (const raw of [value.source, value.target]) {
+          const endpoint = Endpoint.safeParse(raw);
+          if (endpoint.success && endpoint.data.id) endpoints.add(endpoint.data.id);
+        }
+      }
       // 改绑也可能在途。用画面上已结束的前笔找端点，当前手势的增量不参与取样。
       const links = prior ? [...prior.drawings].flatMap(([id, value]) => value.type === "connector"
         ? [{ id, source: Endpoint.parse(value.source), target: Endpoint.parse(value.target) }] : [])

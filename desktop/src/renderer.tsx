@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
@@ -46,7 +47,7 @@ async function pendingAccess(dir: Directory, request: Creation): Promise<Pending
   }
 }
 const blank: SaveState = { status: "saved", error: "" };
-const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,#project-menu");
+const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,[role=menu]");
 
 function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
@@ -81,6 +82,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
+  const [drawing, setDrawing] = useState<string>();
   const [selected, setSelected] = useState<string | null>(null);
   const [writing, setWriting] = useState<string>();
   const [original, setOriginal] = useState<OriginalBody>();
@@ -138,7 +140,9 @@ function Workbench({ root }: { root: HTMLElement }) {
     setRevealingMain(true);
     if (view === "page") setFocus(false);
   }
-  const current = scene?.cards.find(c => c.id === selected);
+  const stored = scene?.cards.find(c => c.id === selected);
+  const draftTitle = stored && queue.current?.protectedTitle(stored.id);
+  const current = stored && draftTitle !== undefined ? { ...stored, title: draftTitle } : stored;
   const written = scene?.cards.find(c => c.id === writing);
   const deleted = scene?.deleted.find(d => d.id === writing);
   const name = t("未命名卡片", "Untitled card");
@@ -158,6 +162,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   function reset() {
     setFind(undefined);
     setSelected(null);
+    setDrawing(undefined);
     setTitle(undefined);
     setWriting(undefined);
     setOriginal(undefined);
@@ -299,8 +304,9 @@ function Workbench({ root }: { root: HTMLElement }) {
     let lineSelected = false;
     const editor = new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
-      select(id, line) {
+      select(id, line, element) {
         setSelected(id);
+        setDrawing(element);
         // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
         if (line || lineSelected) setInlineStyles(false);
         lineSelected = !!line;
@@ -952,6 +958,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const creationError = creationFailure && t("创建结果尚未确认。", "Creation is unconfirmed.") + " (" + creationFailure + ")";
   const feedback = media || error || notice || denied || closed ||
     ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted;
+  const menus = scene && showCanvas && !focus && !queue.current?.paused && host.current?.commands.items(scene, t, setNotice);
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
     failed: t("保存失败", "Save failed"), conflict: t("版本冲突", "Version conflict"),
@@ -1070,7 +1077,9 @@ function Workbench({ root }: { root: HTMLElement }) {
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} inert={!chatVisible} style={{ width: chatWidth }}
         onPointerDownCapture={event => { if (!(event.target as Element).closest(".chat-mode")) setChatActive(true); }}
         onInputCapture={() => setChatActive(true)}>
-        <Draft key={scope} ref={draft} cards={scene?.cards ?? []} open={go} english={prefs.language === "en"} full={mode === "full"} toggle={() => {
+        <Draft key={scope} ref={draft} cards={scene?.cards ?? []} open={go} project={scene?.project.id ?? ""}
+          missing={() => setNotice(t("这张卡已删除", "This card has been deleted."))}
+          english={prefs.language === "en"} full={mode === "full"} toggle={() => {
           const expand = mode === "sidebar";
           setRevealingMain(false);
           layout.setTemporaryChat(layout.narrow);
@@ -1105,7 +1114,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       {!focus && !queue.current?.paused && <div className="island actions-bar" onPointerDownCapture={() => mainInput("canvas")}
         onFocus={event => {
           const bar = event.currentTarget, button = event.target;
-          if (button === bar) return;
+          if (button === bar || !bar.contains(button)) return;
           const left = button.offsetLeft, right = left + button.offsetWidth;
           if (left < bar.scrollLeft) bar.scrollLeft = left;
           else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
@@ -1126,12 +1135,16 @@ function Workbench({ root }: { root: HTMLElement }) {
           }}><Magnet /><span className="canvas-tool-hint" role="tooltip">
             {snap ? t("对齐吸附开启，拖动时按 Alt 暂停", "Snapping on · Hold Alt to pause") : t("对齐吸附已关闭", "Snapping off")}
           </span></button>
+        {menus && <CanvasMenu key={scope + ":copy:" + drawing} label={t("更多操作", "More actions")}
+          name={t("复制操作", "Copy actions")} icon={<Ellipsis />} items={menus.copy} />}
+        {menus && !!menus.layer.length && <CanvasMenu key={scope + ":layer:" + drawing} label={t("图层", "Layer")}
+          name={t("图层", "Layer")} icon={<Layers />} items={menus.layer} />}
       </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
       {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
         begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
-        done={() => { queue.current?.boundary(); setTitle(undefined); }}
+        done={() => { queue.current?.boundary(); setTitle(undefined); host.current?.redraw(); }}
         composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
         include={pin => {
           const title = current.title || name;
@@ -1229,6 +1242,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
         {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
+          onMouseDown={event => event.preventDefault()}
           onClick={() => { setNotice(""); setError(""); setCreationFailure(""); }}><X /></button>}
       </div>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>

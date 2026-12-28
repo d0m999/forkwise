@@ -5,9 +5,13 @@ export interface Projection {
   occupied: DOMRect[];
   dock: DOMRect | undefined;
   header?: DOMRect;
+  toolsTop: number;
   card?: DOMRect;
 }
 export const projections = new WeakMap<HTMLElement, Projection>();
+export function clearFeedback(overlay: HTMLElement) {
+  for (const property of ["left", "top", "bottom", "transform", "max-height", "max-width"]) overlay.style.removeProperty(property);
+}
 
 const within = (x: number, start: number, end: number) => Math.max(start, Math.min(end, x));
 const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -56,9 +60,13 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     if (rect?.width && rect.height && overlaps(rect, bounds)) list.push(rect);
     return rect;
   }
-  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button, .placement")) add(el);
+  let toolsTop = bounds.bottom;
+  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button, .placement")) {
+    const rect = add(el);
+    if (rect?.height && el.matches(".actions-bar, .connector-style-panel, .service")) toolsTop = Math.min(toolsTop, rect.top);
+  }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
-  const frame: Projection = { bounds, fixed, occupied, dock: add(dock) };
+  const frame: Projection = { bounds, fixed, occupied, dock: add(dock), toolsTop };
   const header = root.querySelector(".topbar[data-compact-topbar=true]")?.getBoundingClientRect();
   if (header?.height) frame.header = header;
   projections.set(canvas, frame);
@@ -72,6 +80,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     conflicts.missingHeight = Math.max(conflicts.missingHeight, gap.missingHeight);
   }
   const cards: DOMRect[] = [];
+  const textBoxes = new Set<DOMRect>();
   let selected: DOMRect | undefined;
   if (controls || feedback) {
     for (const card of canvas.querySelectorAll<HTMLElement>(".reference-card")) {
@@ -86,16 +95,26 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       if (title) {
         const text = new Range();
         text.selectNodeContents(title);
-        for (const line of text.getClientRects()) if (overlaps(bounds, line)) occupied.push(line);
+        for (const line of text.getClientRects()) if (overlaps(bounds, line)) {
+          occupied.push(line);
+          textBoxes.add(line);
+        }
       }
       for (const node of card.querySelectorAll(".card-tags, .card-attachments")) add(node, occupied);
     }
-    for (const host of canvas.querySelectorAll("edgeless-selected-rect, edgeless-auto-complete")) {
-      for (const node of (host.shadowRoot ?? host).querySelectorAll(".handle, .edgeless-auto-complete-arrow")) add(node, occupied);
+  }
+  for (const host of canvas.querySelectorAll("edgeless-selected-rect, edgeless-auto-complete")) {
+    const scope = host.shadowRoot ?? host;
+    for (const node of scope.querySelectorAll(".handle, .edgeless-auto-complete-arrow")) add(node, occupied);
+    for (const handles of scope.querySelectorAll("edgeless-connector-handle, edgeless-auto-complete")) {
+      for (const node of (handles.shadowRoot ?? handles).querySelectorAll(".line-controller:not(.line-controller-hidden), .edgeless-auto-complete-arrow")) add(node, occupied);
     }
   }
+  add(canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar"), occupied);
   const zoom = arrangeZoom(canvas, frame);
   if (zoom) report(zoom.item, zoom);
+  // 当标题本身大于整个可见区时，保留完整操作位和固定工具，冲突需要随平移重新计算。
+  const anchors = occupied.filter(rect => !textBoxes.has(rect));
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
   if (controls) {
     const edit = controls.querySelector("textarea");
@@ -107,8 +126,8 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       if (edit) {
         controls.style.removeProperty("max-width");
         controls.style.width = Math.min(Math.max(96, selected.width), pane.width) + "px";
-        const room = fitOverlay(pane, fixed, new DOMRect(selected.left, selected.top, controls.offsetWidth, 50));
-        edit.style.maxHeight = Math.max(50, Math.min(bounds.height * .6, room.room)) + "px";
+        const room = fitOverlay(pane, fixed, new DOMRect(selected.left, selected.top, controls.offsetWidth, 46));
+        edit.style.maxHeight = Math.max(46, Math.min(bounds.height * .6, room.room)) + "px";
       } else controls.style.removeProperty("width");
       const widths = Array.from(controls.querySelectorAll("button"), b => b.getBoundingClientRect().width);
       const width = edit ? controls.offsetWidth : Math.ceil(widths.reduce((a, b) => a + b, 2));
@@ -120,28 +139,42 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       if (!result.box && !edit) result = fitOverlay(pane, [...blocked, selected], wanted);
       while (!result.box && widths.length > 1) {
         wanted.width -= widths.pop()!;
-        result = fitOverlay(pane, [...blocked, selected], wanted);
+        result = fitOverlay(pane, blocked, wanted);
       }
       if (!edit) controls.style.maxWidth = wanted.width + "px";
       if (!result.box) report("card-tools", result);
-      const slot = result.box;
+      const slot = result.box ?? fitOverlay(pane, anchors, wanted).box;
       controls.hidden = !slot;
       if (slot) {
         controls.style.left = slot.left + "px";
         controls.style.top = slot.top + "px";
         occupied.push(slot);
+        anchors.push(slot);
       }
     }
   }
-  if (feedback && (cards.length || controls)) {
-    const width = feedback.offsetWidth, height = Math.min(pane.height, feedback.scrollHeight + 2);
+  if (feedback?.style.top) clearFeedback(feedback);
+  if (feedback && (cards.length || controls || occupied.length > fixed.length)) {
+    const width = feedback.getBoundingClientRect().width, height = feedback.scrollHeight + 2;
     const wanted = new DOMRect(bounds.left + (available - width) / 2,
       (frame.dock?.top ?? bounds.bottom) - height - 6, width, height);
     let result = fitOverlay(pane, [...occupied, ...cards], wanted);
     if (!result.box) result = fitOverlay(pane, occupied, wanted);
-    if (!result.box) {
-      wanted.height = Math.min(46, height);
+    // 长消息可借第二排导航一侧的空间。先按该宽度真实换行，再量高度，最后才允许正文滚动。
+    const nav = root.querySelector(".topbar nav")?.getBoundingClientRect();
+    if (!result.box && nav && pane.right - nav.right >= 100 && pane.right - nav.right < width) {
+      wanted.width = pane.right - nav.right;
+      feedback.style.maxWidth = wanted.width + "px";
+      wanted.height = feedback.scrollHeight + 2;
       result = fitOverlay(pane, occupied, wanted);
+    }
+    if (!result.box) {
+      wanted.height = 46;
+      result = fitOverlay(pane, occupied, wanted);
+      if (!result.box) {
+        report("feedback", result);
+        result = fitOverlay(pane, anchors, wanted);
+      }
     }
     if (result.box) {
       const slot = result.box;
@@ -150,11 +183,33 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       feedback.style.bottom = "auto";
       feedback.style.transform = "none";
       feedback.style.maxHeight = slot.height + "px";
-    } else report("feedback", result);
-  } else if (feedback?.style.top) {
-    for (const key of ["left", "top", "bottom", "transform", "max-height"]) feedback.style.removeProperty(key);
+    } else clearFeedback(feedback);
   }
   add(feedback, occupied);
+  const menu = root.querySelector<HTMLElement>(".canvas-menu");
+  const trigger = root.querySelector(".actions-bar button[aria-haspopup=menu][aria-expanded=true]");
+  if (menu && trigger) {
+    const button = trigger.getBoundingClientRect();
+    const height = menu.scrollHeight + 2, width = menu.getBoundingClientRect().width;
+    const wanted = new DOMRect(button.left, button.top - height - 5, width, height);
+    let result = fitOverlay(bounds, occupied, wanted);
+    if (!result.box && result.room >= 46) {
+      wanted.height = result.room;
+      result = fitOverlay(bounds, occupied, wanted);
+    }
+    if (!result.box) {
+      report("menu", result);
+      wanted.height = 46;
+      result = fitOverlay(bounds, fixed, wanted);
+    }
+    const slot = result.box;
+    if (slot) {
+      menu.style.left = slot.left + "px";
+      menu.style.top = slot.top + "px";
+      menu.style.maxHeight = slot.height + "px";
+      occupied.push(slot);
+    }
+  }
   if (conflicts.items.length) canvas.dataset.overlayConflict = JSON.stringify(conflicts);
   else delete canvas.dataset.overlayConflict;
   return frame;

@@ -166,6 +166,18 @@ main > :not(.panes), .paper > header, .deletion, .codex {
 #project-navigation { left: 16px; max-height: min(75%, 100% - 88px); overflow-y: auto; overscroll-behavior: contain; }
 #project-menu { right: 16px; width: min(290px, 100% - 32px); max-height: calc(100% - 88px); overflow: auto; }
 #project-menu h2 { overflow-wrap: anywhere; padding: 8px 10px; }
+.canvas-menu {
+  position: fixed;
+  width: max-content;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  max-width: var(--tool-width);
+  & button { flex: none; scroll-snap-align: start; justify-content: flex-start; }
+}
 #project-menu button, #project-navigation > button, #project-navigation section button, #project-navigation .project-list button {
   width: 100%; justify-content: flex-start; text-align: left;
 }
@@ -407,6 +419,18 @@ affine-menu.fw-quick-menu {
   & .affine-menu-search { min-width: 0; width: 0; }
   & .affine-menu-button { min-height: 44px; box-sizing: border-box; }
 }
+affine-menu.fw-quick-menu + affine-menu {
+  box-sizing: border-box;
+  min-width: 0 !important;
+  width: 178px;
+  padding: 0;
+  overflow: auto;
+  & .affine-menu-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+  & .affine-menu-button { box-sizing: border-box; }
+  & .affine-menu-search-container { left: 0; max-width: 100%; box-sizing: border-box; }
+  & .affine-menu-search { width: 0; min-width: 0; }
+  @media (any-pointer: coarse) { & .affine-menu-button { min-height: 44px; } }
+}
 .card-tools[hidden] { display: none; }
 .card-tools {
   width: max-content;
@@ -496,6 +520,7 @@ affine-menu.fw-quick-menu {
 .composer:focus-within { border-color: var(--focus); }
 .composer .ProseMirror { min-height: 74px; max-height: 45vh; overflow: auto; outline: none; line-height: 1.65; overflow-wrap: anywhere; }
 .composer p { margin: 0; }
+.composer .draft-reference { color: var(--focus); background: var(--selected); border-radius: 4px; cursor: pointer; }
 .composer p.is-editor-empty:only-child::before {
   content: attr(data-placeholder); float: left; height: 0; color: var(--muted); pointer-events: none;
 }
@@ -542,6 +567,7 @@ affine-menu.fw-quick-menu {
 /* 跨页撤销可能带有很长的标题。让正文滚动，关闭按钮始终留在右上方。 */
 :where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback:has(> button:only-child > svg) {
   display: grid;
+  padding-block: 0;
   grid-template-columns: minmax(0, 1fr) 44px;
   & > button { position: sticky; top: 0; align-self: start; }
 }

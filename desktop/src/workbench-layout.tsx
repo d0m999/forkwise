@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
 import { arrangeMore, arrangeZoom } from "./canvas-tools";
-import { projectCanvas, projections } from "./canvas-overlays";
+import { clearFeedback, projectCanvas, projections } from "./canvas-overlays";
 
 export function useChatLayout(activation: string | undefined, refreshAccess: () => Promise<void>) {
   const [value, setValue] = useState(initialChatLayout);
@@ -107,6 +107,8 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
   useLayoutEffect(() => {
     if (!canvasWidth) {
       delete root.dataset.toolConflict;
+      const tip = root.querySelector<HTMLElement>(".feedback");
+      if (tip) clearFeedback(tip);
       return;
     }
     const canvas = root.querySelector<HTMLElement>(".canvas")!;
@@ -203,6 +205,8 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       observer.disconnect();
       const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector(".edgeless-toolbar-container");
       if (dock) observer.observe(dock);
+      const popup = root.querySelector(".canvas-menu");
+      if (popup) observer.observe(popup);
       const controls = root.querySelector(".card-tools,.title-anchor");
       if (controls) structure.observe(controls, { childList: true, attributes: true, attributeFilter: ["class","data-for-card"] });
       for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget,.card-tools,.title-anchor"))
@@ -214,7 +218,8 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     };
     attach();
     const frame = requestAnimationFrame(attach);
-    structure.observe(root, { childList: true });
+    // 宿主可在窗口尺寸不变时直接改高。原工具会随 CSS 同步上移，菜单也必须在同一帧避让。
+    structure.observe(root, { childList: true, attributes: true, attributeFilter: ["style"] });
     structure.observe(canvas, { childList: true });
     const changes = new MutationObserver(records => {
       if (!root.querySelector(".card-tools,.title-anchor,.feedback")) return;

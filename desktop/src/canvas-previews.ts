@@ -40,6 +40,7 @@ export class CanvasPreviews {
     private extract: (data: BodyView) => Preview) {}
 
   get tags() { return this.queue.scene.tags; }
+  title(view: CardView) { return this.queue.protectedTitle(view.card.id) ?? view.title; }
 
   observe(element: HTMLElement, enabled: boolean) {
     if (enabled) this.observer.observe(element);
@@ -93,6 +94,7 @@ export class CanvasPreviews {
         continue;
       }
       this.tasks.delete(id);
+      this.queued.delete(id);
       if (old?.body) this.resize.unobserve(old.body);
       const view: CardView = { card, title: card.title, status };
       if (pending && !local) view.pending = pending;
@@ -175,6 +177,13 @@ export class CanvasPreviews {
         const { id, version } = item;
         const view = this.views.get("body:" + id);
         if (!view || this.tasks.get(id) !== task || view.card.body.versionId !== version) continue;
+        // 撤销可能在批读前清空正文。空态和关闭预览都无需补建片段。
+        if (item.status === "empty" || item.status === "off") {
+          this.tasks.delete(id);
+          view.status = item.status;
+          this.redraw();
+          continue;
+        }
         const job = async () => {
           const current = () => this.tasks.get(id) === task;
           if (!current()) return;

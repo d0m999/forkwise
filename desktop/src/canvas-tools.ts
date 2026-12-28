@@ -1,7 +1,7 @@
 import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
 import type { Tooltip } from "@blocksuite/affine-components/tooltip";
-import { createModal, Menu, menu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
+import { createModal, Menu, menu, type MenuSubMenu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
 import { EditPropsStore } from "@blocksuite/affine-shared/services";
 import { ConnectorLIcon } from "@blocksuite/icons/lit";
 import { fitOverlay, projections, type Projection } from "./canvas-overlays";
@@ -147,6 +147,11 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
     const anchor = trigger.getBoundingClientRect();
     const height = more.scrollHeight + 2, width = more.getBoundingClientRect().width;
     const wanted = new DOMRect(anchor.left + (anchor.width - width) / 2, dock.top - height - 6, width, height);
+    const child = more.querySelector<MenuSubMenu>("affine-menu-sub-menu");
+    // Frame 的五个预设排为两列。先给母子菜单留出连续的悬停通道，再退回单独寻找空位。
+    const group = new DOMRect(wanted.left, wanted.top, width + 178,
+      Math.max(height, matchMedia("(any-pointer: coarse)").matches ? 134 : 92));
+    const pair = child && fitOverlay(bounds, occupied, group).box;
     let result = fitOverlay(bounds, occupied, wanted);
     if (!result.box && result.room >= 46) {
       wanted.height = result.room;
@@ -156,11 +161,28 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
       more.menu.close();
       return { item: "more", ...result };
     }
-    more.style.left = result.box.left + "px";
-    more.style.top = result.box.top + "px";
-    more.style.maxHeight = result.box.height + "px";
+    const slot = pair ? new DOMRect(pair.left, pair.top, width, height) : result.box;
+    more.style.left = slot.left + "px";
+    more.style.top = slot.top + "px";
+    more.style.maxHeight = slot.height + "px";
     more.style.visibility = "visible";
-    occupied.push(result.box);
+    occupied.push(slot);
+    // 保留上游子菜单及其 autoUpdate。只替换默认的视窗定位规则，不能让它跨到对话或底栏。
+    if (child) child.data.middleware = [{ name: "workspace", fn({ rects, elements }) {
+      const { width, height } = rects.floating;
+      const target = new DOMRect(slot.right, slot.top, width, height);
+      const place = fitOverlay(bounds, occupied, target);
+      if (!place.box) {
+        target.height = Math.max(46, place.room);
+        elements.floating.style.maxHeight = target.height + "px";
+      }
+      const box = place.box ?? fitOverlay(bounds, occupied, target).box;
+      if (!box) {
+        more.menu.closeSubMenu();
+        return {};
+      }
+      return { x: box.left, y: box.top };
+    } }];
   }
 }
 
@@ -285,8 +307,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (!tip || tip.allowInteractive) continue;
       if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`:host, .affine-tooltip, .arrow { pointer-events: none !important; }`;
       if (path.some(t => t instanceof Element && t.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) {
-        const edge = Math.min(...Array.from(document.querySelectorAll(".actions-bar, .connector-style-panel, .service"),
-          el => el.getBoundingClientRect().top));
+        const edge = projections.get(canvas)?.toolsTop ?? Infinity;
         tip.placement = "top";
         tip.autoShift = true;
         tip.offsetY = Math.max(6, node.getBoundingClientRect().top - edge + 4);

@@ -4,6 +4,7 @@ import { ref } from "lit/directives/ref.js";
 import { connectTools } from "./connector-tools";
 import { canvasTools, guardToolPlacement } from "./canvas-tools";
 import { fitOverlay, projections } from "./canvas-overlays";
+import { CanvasCommands } from "./canvas-commands";
 import { ViewExtensionManager } from "@blocksuite/affine/ext-loader";
 import { getInternalViewExtensions } from "@blocksuite/affine/extensions/view";
 import { EmbedDocViewExtension } from "@blocksuite/affine-block-embed-doc/view";
@@ -118,7 +119,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
       space -= width;
     }
     return html`<article class="reference-card" data-card=${id.slice(5)} data-preview=${data.status} tabindex="-1" ${ref(this.observe)}>
-      <strong>${data.title || (english() ? "Untitled card" : "未命名卡片")}</strong>
+      <strong>${previews.title(data) || (english() ? "Untitled card" : "未命名卡片")}</strong>
       ${tags.length ? html`<section class="card-tags">
         ${shown.map(tag => html`<span class="tag-pill" style=${"background-color:" + tag.color} title=${tag.name}>${tag.name}</span>`)}
         ${shown.length < tags.length ? html`<button class="more-tags"
@@ -139,7 +140,7 @@ type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
-  select(id: string | null, line?: boolean): void;
+  select(id: string | null, line?: boolean, drawing?: string): void;
   open(id: string): void;
   title(id: string): void;
   create(x: number, y: number): void;
@@ -186,6 +187,7 @@ export class Editors {
   private readonly abort = new AbortController();
   private readonly gfx;
   readonly connectorTools;
+  readonly commands;
   private readonly stores = new Map<string, Store>();
   private readonly versions = new Map<string, string>();
   private readonly recent: string[] = [];
@@ -300,6 +302,7 @@ export class Editors {
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
     this.connectorTools = connectTools(this.gfx);
+    this.commands = new CanvasCommands(this.gfx, canvas, this.abort.signal);
     if (queue) {
       const renderer = new StaticPreview(this.board, this.editor.std.get(ThemeProvider));
       this.previews = new CanvasPreviews(queue, renderer, () => this.redraw(), data => this.previewBody(data));
@@ -347,7 +350,8 @@ export class Editors {
       const selected = this.gfx.selection.selectedIds;
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
       this.events.select(current ? current.id : null,
-        selected.length === 1 && this.gfx.getElementById(selected[0]!) instanceof ConnectorElementModel);
+        selected.length === 1 && this.gfx.getElementById(selected[0]!) instanceof ConnectorElementModel,
+        !current && selected.length === 1 ? selected[0] : undefined);
     });
     if (this.scene) {
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
@@ -840,9 +844,10 @@ export class Editors {
       const whole = fitOverlay(bounds, fixed, wanted);
       // 整卡放不下时让标题留在可读区域，卡片尺寸和缩放保持不变，仍可平移阅读下半部。
       if (!whole.box) {
+        wanted.x = bounds.left + Math.max(0, (bounds.width - w) / 2);
         wanted.y = bounds.top;
         wanted.width = Math.min(bounds.width, w);
-        wanted.height = Math.min(h, Math.max(52 * zoom, whole.room));
+        wanted.height = Math.min(h, fitOverlay(bounds, fixed, wanted).room);
       }
       const slot = whole.box ?? fitOverlay(bounds, fixed, wanted).box;
       if (slot) {
