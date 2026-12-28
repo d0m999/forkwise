@@ -13,7 +13,7 @@ import { CardControls } from "./card-controls";
 import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "./workbench-layout";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
-import { Draft } from "./draft";
+import { Draft, type DraftActions } from "./draft";
 import { showConnectorStyles, showConnectorSummary } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
 import "@toeverything/theme/style.css";
@@ -53,6 +53,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const { t, toolLocked, setToolLocked } = prefs;
   const canvas = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
+  const draft = useRef<DraftActions>(null);
   const file = useRef<HTMLInputElement>(null);
   const feedbackFocus = useRef<HTMLButtonElement | null>(null);
   const host = useRef<Editors | undefined>(undefined);
@@ -244,7 +245,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     await q.command({ type: direction === "undo" ? "history.undo" : "history.redo",
       expected: q.scene.project.revision, action: currentAction.id });
     if (q.paused) return;
-    if (currentAction.target !== latest.current.writing && currentAction.type === "body.edit") {
+    if (currentAction.type === "card.title" || currentAction.target !== latest.current.writing && currentAction.type === "body.edit") {
       setNotice((direction === "undo" ? t("已撤销 · ", "Undid · ") : t("已重做 · ", "Redid · ")) + (currentAction.title || name));
     }
     if (currentAction.type === "card.delete" && direction === "undo" && latest.current.writing === currentAction.target) {
@@ -686,9 +687,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   useLayoutEffect(() => {
     // 上游的「更多」挂到宿主外。锚点离开原栏位前先关闭，避免宽度通知用已清除的锚点重开。
     const toolbar = canvas.current?.querySelector("edgeless-toolbar-widget");
-    if (toolbar?.shadowRoot?.querySelector(".quick-tool-more-button.active")) {
-      document.querySelector("affine-menu")?.menu.close();
-    }
+    toolbar?.["_moreQuickToolsMenu"]?.close();
     // 上游合并 300ms 内的连续宽度通知。按本帧列宽先收纳，后续原生通知仍负责工具菜单和翻页。
     if (toolbar && canvasWidth && toolbar.containerWidth !== canvasWidth) toolbar.containerWidth = canvasWidth;
   }, [canvasWidth, focus, scope]);
@@ -1071,7 +1070,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} inert={!chatVisible} style={{ width: chatWidth }}
         onPointerDownCapture={event => { if (!(event.target as Element).closest(".chat-mode")) setChatActive(true); }}
         onInputCapture={() => setChatActive(true)}>
-        <Draft key={scope} english={prefs.language === "en"} full={mode === "full"} toggle={() => {
+        <Draft key={scope} ref={draft} cards={scene?.cards ?? []} open={go} english={prefs.language === "en"} full={mode === "full"} toggle={() => {
           const expand = mode === "sidebar";
           setRevealingMain(false);
           layout.setTemporaryChat(layout.narrow);
@@ -1130,11 +1129,16 @@ function Workbench({ root }: { root: HTMLElement }) {
       </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
       {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
-        bounds={() => host.current?.rect(current.id)}
         begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
         type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
         done={() => { queue.current?.boundary(); setTitle(undefined); }}
         composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
+        include={pin => {
+          const title = current.title || name;
+          const added = draft.current?.include({ id: current.id, title }, pin);
+          setNotice(!added ? t("请结束输入后再试。", "Finish typing and try again.") :
+            (pin ? t("已固定到本对话 · ", "Pinned to this chat · ") : t("已加入本次提问 · ", "Added to this question · ")) + title);
+        }}
         preview={async () => {
           const q = queue.current;
           if (!q || !await drain() || q !== queue.current) return;

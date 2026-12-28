@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
-import { arrangeZoom } from "./canvas-tools";
+import { arrangeMore, arrangeZoom } from "./canvas-tools";
+import { projectCanvas, projections } from "./canvas-overlays";
 
 export function useChatLayout(activation: string | undefined, refreshAccess: () => Promise<void>) {
   const [value, setValue] = useState(initialChatLayout);
@@ -104,7 +105,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
   const compactNavigation = sidebar ? available < 700 : width < 650;
   // 浮动导航避开第二排顶栏和完整的分隔条触控区。无侧栏时仍沿用常规面板宽度。
   useLayoutEffect(() => {
-    if (!canvasWidth || focus) {
+    if (!canvasWidth) {
       delete root.dataset.toolConflict;
       return;
     }
@@ -112,6 +113,11 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     const divider = root.querySelector(split ? ".board-resizer" : ".chat-divider");
     const coarse = matchMedia("(any-pointer: coarse)");
     const measure = () => {
+      if (focus) {
+        delete root.dataset.toolConflict;
+        projectCanvas(canvas, canvasWidth, null, () => undefined);
+        return;
+      }
       const top = root.querySelector(".topbar nav");
       const actions = root.querySelector<HTMLElement>(".actions-bar");
       const status = root.querySelector(".service");
@@ -163,8 +169,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       }
       if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
       const items = [];
-      const conflict = arrangeZoom(canvas, available);
-      if (conflict) items.push(conflict);
+      const conflict = arrangeMore(canvas, projectCanvas(canvas, available, dock, arrangeZoom));
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
       if (actions && actionSlot < 46) {
@@ -178,6 +183,11 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
         (menu!.bottom - bounds.top) + feedbackHeight - 8) : topEdge + messageHeight + feedbackHeight;
       let missingHeight = Math.max(0, reserve + needed - size.height);
       if (missingHeight && (message || !items.includes("toolbar"))) items.push(message ? "message" : "toolbar");
+      if (conflict) {
+        items.push(conflict.item);
+        missingWidth = Math.max(missingWidth, conflict.missingWidth);
+        missingHeight = Math.max(missingHeight, conflict.missingHeight);
+      }
       if (nav && nav.scrollHeight > nav.clientHeight) {
         missingHeight = Math.max(missingHeight, nav.scrollHeight - nav.clientHeight);
         items.push("navigation");
@@ -193,7 +203,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       observer.disconnect();
       const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector(".edgeless-toolbar-container");
       if (dock) observer.observe(dock);
-      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget"))
+      const controls = root.querySelector(".card-tools,.title-anchor");
+      if (controls) structure.observe(controls, { childList: true, attributes: true, attributeFilter: ["class","data-for-card"] });
+      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget,.card-tools,.title-anchor"))
         observer.observe(node);
       if (divider) observer.observe(divider);
       const toggle = canvas.querySelector("affine-edgeless-zoom-toolbar-widget")?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot;
@@ -204,6 +216,13 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     const frame = requestAnimationFrame(attach);
     structure.observe(root, { childList: true });
     structure.observe(canvas, { childList: true });
+    const changes = new MutationObserver(records => {
+      if (!root.querySelector(".card-tools,.title-anchor,.feedback")) return;
+      if (records.some(r => r.target instanceof Element &&
+          r.target.matches("fw-reference-card, .reference-card, .reference-card strong, edgeless-selected-rect"))) measure();
+    });
+    changes.observe(canvas, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    canvas.addEventListener("fw-project-overlays", measure);
     for (const bar of root.querySelectorAll(".actions-bar,.connector-style-panel")) {
       structure.observe(bar, { childList: true });
     }
@@ -212,6 +231,10 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       coarse.removeEventListener("change", measure);
       cancelAnimationFrame(frame);
       structure.disconnect();
+      changes.disconnect();
+      canvas.removeEventListener("fw-project-overlays", measure);
+      projections.delete(canvas);
+      delete canvas.dataset.overlayConflict;
       observer.disconnect();
     };
   }, [root, width, size.height, canvasWidth, chatWidth, split, project, focus]);

@@ -543,12 +543,12 @@ for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志�
 }
 
 for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注后拖卡", "改绑后拖卡", "移卡后改线宽", "移卡后拖标签",
-  "移卡后切折线", "移卡后拖标签再改线宽"]) {
+  "移卡后切折线", "移卡后拖标签再改线宽", "移卡后改绑"]) {
   test("本卡连向随动批注，前笔回执迟到：" + scenario, async t => {
     const mark = scenario === "移批注后拖卡", forged = scenario === "旧偏移错误框";
     const reverse = scenario.startsWith("移卡后"), resize = scenario === "移卡后改线宽";
     const route = scenario === "移卡后切折线", triple = scenario === "移卡后拖标签再改线宽";
-    const rebind = scenario === "改绑后拖卡";
+    const rebind = scenario === "改绑后拖卡", retarget = scenario === "移卡后改绑";
     const { queue, scene, journal } = fixture(t);
     const card = { id: "a", body: { id: "body:a" }, item: { id: "pose-a", versionId: "a0",
       pose: { x: 0, y: 0, width: 280, height: 52 } } };
@@ -561,7 +561,7 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     if (rebind) line.source.id = other.item.id;
     const initial = canvasUpdate(undefined, doc => {
       changeRef(doc, null, card);
-      if (rebind) changeRef(doc, null, other);
+      if (rebind || retarget) changeRef(doc, null, other);
       elements(tree(doc).surface).set(shape.id, new Y.Map(Object.entries(shape.native)));
       elements(tree(doc).surface).set(line.id, new Y.Map(Object.entries({ ...line, text: new Y.Text("标签") })));
     });
@@ -569,7 +569,7 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     const board = new Y.Doc(), saved = new Y.Doc();
     t.after(() => { board.destroy(); saved.destroy(); });
     for (const doc of [board, saved]) Y.applyUpdate(doc, initial.bytes);
-    scene.cards = rebind ? [card, other] : [card];
+    scene.cards = rebind || retarget ? [card, other] : [card];
     scene.drawings = [shape, { id: line.id, kind: "connector", native: line }];
     scene.canvas.state = bytes(initial.bytes);
     queue.scene = structuredClone(scene);
@@ -617,7 +617,8 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
       if (mark) nativeMark(board).set("xywh", "[780,0,100,52]");
       if (rebind) nativeLine(board).set("source", { ...line.source, id: card.item.id });
       // 真实最近点与用偏移反算的位置可能只差浮点末位。
-      const changes = resize || widthOnly ? { strokeWidth: 10 } : route ? { mode: 1, labelXYWH: wrong }
+      const changes = retarget ? { source: { ...line.source, id: other.item.id }, labelXYWH: [460, 16, 40, 20] }
+        : resize || widthOnly ? { strokeWidth: 10 } : route ? { mode: 1, labelXYWH: wrong }
         : reverse ? { ...fields, labelXYWH: [triple ? 510.00000000000006 : 510, 91, 40, 20] } : fields;
       for (const [key, value] of Object.entries(changes)) nativeLine(board).set(key, value);
       const drawings = [{ id: line.id, value: nativeLine(board).toJSON() }];
@@ -645,8 +646,9 @@ for (const scenario of ["移标签后拖卡", "旧偏移错误框", "移批注�
     if (reverse) {
       const actual = nativeLine(saved).toJSON();
       assert.deepEqual(change.drawings[0].value, actual);
-      assert.deepEqual(actual.labelXYWH, resize || route ? [660, 116, 40, 20] : [560, 116, 40, 20]);
-      assert.equal(actual.labelOffset.distance, resize || route ? 0.5 : 0.25);
+      assert.deepEqual(actual.labelXYWH, retarget ? [560, 66, 40, 20] : resize || route ? [660, 116, 40, 20] : [560, 116, 40, 20]);
+      assert.equal(actual.labelOffset.distance, resize || route || retarget ? 0.5 : 0.25);
+      assert.equal(actual.source.id, retarget ? other.item.id : card.item.id);
       assert.equal(actual.mode, route ? 1 : 0);
       if (resize || triple) assert.equal(actual.strokeWidth, 10);
       return;

@@ -1,6 +1,10 @@
 import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
 import type { Tooltip } from "@blocksuite/affine-components/tooltip";
+import { createModal, Menu, menu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
+import { EditPropsStore } from "@blocksuite/affine-shared/services";
+import { ConnectorLIcon } from "@blocksuite/icons/lit";
+import { fitOverlay, projections, type Projection } from "./canvas-overlays";
 import { ConnectorTool } from "@blocksuite/affine-gfx-connector";
 import { ShapeTool } from "@blocksuite/affine-gfx-shape";
 import type { PointerEventState } from "@blocksuite/std";
@@ -11,6 +15,7 @@ import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
 import { EdgelessZoomToolbar } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-toolbar";
+import type { ZoomBarToggleButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-bar-toggle-button";
 import { css, html } from "lit";
 import { EdgelessElementToolbarExtension } from "../.upstream/affine/blocksuite/affine/blocks/root/src/edgeless/configs/toolbar";
 import { connectorExtension } from "./connector-tools";
@@ -64,8 +69,17 @@ EdgelessZoomToolbar.styles = css`
     grid-template-columns: repeat(var(--zoom-columns, 4), 44px);
     width: max-content;
     padding: 0;
+    max-width: var(--zoom-clip, none);
+    border-radius: 4px;
+    overflow: var(--zoom-overflow, visible);
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+    touch-action: pan-x;
   }
-  .vertical > * { justify-content: center; --justify: center; }
+  .vertical > * { justify-content: center; --justify: center; scroll-snap-align: start; }
+  :host([data-split]) .vertical { background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
+  :host([data-split]) .vertical > * { pointer-events: auto; background: var(--affine-background-overlay-panel-color); }
+  :host([data-split]) .vertical > :nth-child(n+3) { translate: var(--zoom-second); }
   .vertical .zoom-percent { min-width: var(--tool-hit, 0px); min-height: var(--tool-hit, 0px); }
 `;
 
@@ -124,38 +138,88 @@ function menuPosition(bounds: DOMRect, anchor: number, right: number, height: nu
   return best;
 }
 
-function menuObstacles(bounds: DOMRect) {
-  const controls = document.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .feedback, .welcome h1, .welcome button, .placement, #project-navigation, .card-tools, .title-anchor, .board-resizer, .chat-divider");
-  return Array.from(controls, el => el.getBoundingClientRect())
-    .filter(box => box.width && box.right > bounds.left && box.left < bounds.right);
+export function arrangeMore(canvas: HTMLElement, frame: Projection) {
+  const { bounds, occupied, dock } = frame;
+  const bar = canvas.querySelector("edgeless-toolbar-widget");
+  const more = bar?.["_moreQuickToolsMenu"]?.menu.menuElement;
+  const trigger = bar?.shadowRoot?.querySelector(".quick-tool-more-button");
+  if (more?.querySelector(".affine-menu-button") && trigger && dock) {
+    const anchor = trigger.getBoundingClientRect();
+    const height = more.scrollHeight + 2, width = more.getBoundingClientRect().width;
+    const wanted = new DOMRect(anchor.left + (anchor.width - width) / 2, dock.top - height - 6, width, height);
+    let result = fitOverlay(bounds, occupied, wanted);
+    if (!result.box && result.room >= 46) {
+      wanted.height = result.room;
+      result = fitOverlay(bounds, occupied, wanted);
+    }
+    if (!result.box) {
+      more.menu.close();
+      return { item: "more", ...result };
+    }
+    more.style.left = result.box.left + "px";
+    more.style.top = result.box.top + "px";
+    more.style.maxHeight = result.box.height + "px";
+    more.style.visibility = "visible";
+    occupied.push(result.box);
+  }
 }
 
-// 缩放挂在按钮自己的 ShadowRoot 中，保留原生开合、命中和动作。
-export function arrangeZoom(canvas: HTMLElement, available: number) {
+export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
+  const { bounds, occupied } = frame;
+  // 缩放挂在开关自己的 ShadowRoot 中，保留原生开合及锚点跟随。
   const zoom = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
-  const scope = zoom?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot;
+  const toggle = zoom?.shadowRoot?.querySelector<ZoomBarToggleButton>("zoom-bar-toggle-button");
+  const scope = toggle?.shadowRoot;
   const popup = scope?.querySelector<HTMLElement>(".blocksuite-portal");
   const button = scope?.querySelector("edgeless-tool-icon-button");
   if (button) button.showTooltip = !popup && !matchMedia("(any-pointer: coarse)").matches;
-  if (!popup || !zoom) return;
-  const bounds = canvas.getBoundingClientRect();
-  bounds.width = available;
-  const boxes = menuObstacles(bounds);
+  const toolbar = popup?.querySelector("edgeless-zoom-toolbar");
+  if (!popup || !zoom || !toolbar) return;
   const anchor = zoom.getBoundingClientRect();
+  toolbar.removeAttribute("data-split");
+  popup.style.removeProperty("--zoom-overflow");
+  popup.style.removeProperty("--zoom-clip");
   // 上游在开关正上方留 4px。只平移这一个 portal，保持四个缩放动作始终各占完整一格。
   for (const columns of [4, 2, 1]) {
     const width = columns * 44 + 2;
     const right = anchor.left + (anchor.width + width) / 2;
-    const plan = menuPosition(bounds, anchor.top, right, 176 / columns + 2, width, width, 0, width, boxes);
-    if (!plan) continue;
+    const height = 176 / columns + 2;
+    const wanted = new DOMRect(right - width, anchor.top - height - 4, width, height);
+    const { box } = fitOverlay(bounds, occupied, wanted);
+    if (!box) continue;
     popup.style.setProperty("--zoom-columns", String(columns));
-    popup.style.translate = `${plan.x}px ${plan.y + 4}px`;
+    popup.style.translate = `${box.left - wanted.left}px ${box.top - wanted.top}px`;
+    occupied.push(box);
     return;
   }
-  // 当前没有可避让的完整行，优先把四项留在画布内，避免沿用上次布局的位置。
+  // 只够显示一个完整操作位时按整格横滚，同时报告完整一行的尺寸缺口。
+  const wanted = new DOMRect(anchor.left, anchor.top - 50, 178, 46);
+  const gap = fitOverlay(bounds, occupied, wanted);
+  // 两排可用空间常常错开。分开找两个完整的按钮对，中间的空隙仍由画布接收输入。
+  wanted.width = 90;
+  const first = fitOverlay(bounds, occupied, wanted).box;
+  if (first) {
+    const second = fitOverlay(bounds, [...occupied, first], wanted).box;
+    if (second) {
+      toolbar.setAttribute("data-split", "");
+      popup.style.setProperty("--zoom-columns", "2");
+      popup.style.setProperty("--zoom-second", (second.left - first.left) + "px " + (second.top - first.top - 44) + "px");
+      popup.style.translate = (first.left - anchor.left + (90 - anchor.width) / 2) + "px " + (first.top - anchor.top + 94) + "px";
+      occupied.push(first, second);
+      return;
+    }
+  }
+  wanted.width = 46;
+  const { box } = fitOverlay(bounds, occupied, wanted);
   popup.style.setProperty("--zoom-columns", "4");
-  popup.style.translate = `${bounds.left - anchor.left + (178 - anchor.width) / 2}px 0px`;
-  return "zoom";
+  popup.style.setProperty("--zoom-overflow", "auto");
+  popup.style.setProperty("--zoom-clip", "44px");
+  if (box) {
+    occupied.push(box);
+    popup.style.translate = `${box.left - anchor.left + (46 - anchor.width) / 2}px ${box.top - wanted.top}px`;
+  }
+  else toggle?.["_closeZoomMenu"]();
+  return { item: "zoom", ...gap };
 }
 
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
@@ -163,6 +227,47 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
   frames.createFrameOnViewportCenter = unavailable;
   frames.createFrameOnElements = () => { unavailable(); return undefined; };
+
+  // 沿用 Edgeless 的菜单模型和遮罩。原 popMenu 会另外启动窗口定位监听，
+  // 因此直接把同一个 Menu 交给工作台排版，关闭时同时释放遮罩和监听。
+  canvas.addEventListener("click", event => {
+    const bar = canvas.querySelector("edgeless-toolbar-widget");
+    const button = bar?.shadowRoot?.querySelector<HTMLElement>(".quick-tool-more-button");
+    if (!bar || !button || !event.composedPath().includes(button) || !bar["_denseQuickTools"]) return;
+    event.stopImmediatePropagation();
+    const items = bar["_hiddenQuickTools"].map(tool => tool.menu!);
+    // 上游连线工具没有注册收纳菜单项，收起后仍须能使用同一套新建偏好启动它。
+    if (!bar.shadowRoot!.querySelector("edgeless-connector-tool-button")) {
+      items.push(menu.action({
+        name: document.documentElement.lang === "en" ? "Connector" : "连线",
+        prefix: ConnectorLIcon({ width: "20", height: "20" }),
+        select: () => gfx.tool.setTool(ConnectorTool, { mode: gfx.std.get(EditPropsStore).lastProps$.peek().connector.mode }),
+      }));
+    }
+    const target = popupTargetFromElement(button);
+    const end = target.popupStart(), mask = createModal(target.root);
+    const close = () => model.close();
+    const update = () => canvas.dispatchEvent(new Event("fw-project-overlays"));
+    const observer = new ResizeObserver(update);
+    const model = new Menu({ items, onClose() {
+      observer.disconnect();
+      signal.removeEventListener("abort", close);
+      mask.remove();
+      end();
+      bar["_moreQuickToolsMenu"] = null;
+      update();
+    } });
+    const element = model.menuElement;
+    element.classList.add("fw-quick-menu");
+    bar["_moreQuickToolsMenu"] = { menu: model, close, reopen: () => { close(); button.click(); } };
+    mask.onpointerdown = event => { if (event.target === mask) close(); };
+    mask.oncontextmenu = event => { event.preventDefault(); if (event.target === mask) close(); };
+    signal.addEventListener("abort", close, { once: true });
+    mask.append(element);
+    observer.observe(element);
+    // Lit 初挂时菜单壳只有边框，等真实菜单项排版后再计入投影。
+    requestAnimationFrame(() => { if (!model.closed) update(); });
+  }, { capture: true, signal });
 
   // 横移时 pointerover 可能只在同一 ShadowRoot 内派发。沿首次进入的路径逐层监听。
   const hoverOptions = { capture: true, signal };
@@ -210,7 +315,9 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const next = slide?.shadowRoot?.querySelector<HTMLElement>(".next-slide-button");
     if (slide && scroll && track && next && basket.toolbarContainer && scroll.clientWidth) {
       // 用未移动的工具栏和完整内容求原宽，不能把上一次的收窄结果当作固有宽度。
-      const bounds = canvas.getBoundingClientRect();
+      const frame = projections.get(canvas);
+      if (!frame) return;
+      const { bounds } = frame;
       const bar = basket.toolbarContainer.getBoundingClientRect();
       const panel = slide.getBoundingClientRect();
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
@@ -221,7 +328,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const arrow = next.offsetWidth / 2;
       const minimum = widest + 2 * (arrow + 6);
       const padding = arrow - scroll.parentElement!.clientLeft;
-      const boxes = menuObstacles(bounds);
+      const boxes = frame.occupied.slice();
       const plan = menuPosition(bounds, bar.top, bar.left + (bar.width + menu.clientWidth) / 2,
         panel.height, preferred, content, arrow, minimum, boxes);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";

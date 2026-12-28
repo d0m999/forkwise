@@ -3,6 +3,7 @@ import { exportPreview, StaticPreview } from "./static-preview";
 import { ref } from "lit/directives/ref.js";
 import { connectTools } from "./connector-tools";
 import { canvasTools, guardToolPlacement } from "./canvas-tools";
+import { fitOverlay, projections } from "./canvas-overlays";
 import { ViewExtensionManager } from "@blocksuite/affine/ext-loader";
 import { getInternalViewExtensions } from "@blocksuite/affine/extensions/view";
 import { EmbedDocViewExtension } from "@blocksuite/affine-block-embed-doc/view";
@@ -328,7 +329,19 @@ export class Editors {
         viewport.setCenter(x, y, true, false);
       });
     });
-    this.abort.signal.addEventListener("abort", () => resize.unsubscribe());
+    let projectionFrame: number | undefined;
+    const refresh = viewport.viewportUpdated.subscribe(() => {
+      if (projectionFrame !== undefined || this.canvas.hidden) return;
+      projectionFrame = requestAnimationFrame(() => {
+        projectionFrame = undefined;
+        this.canvas.dispatchEvent(new Event("fw-project-overlays"));
+      });
+    });
+    this.abort.signal.addEventListener("abort", () => {
+      resize.unsubscribe();
+      refresh.unsubscribe();
+      if (projectionFrame !== undefined) cancelAnimationFrame(projectionFrame);
+    });
     this.gfx.selection.slots.updated.subscribe(() => {
       this.pressedSelection = undefined;
       const selected = this.gfx.selection.selectedIds;
@@ -812,17 +825,32 @@ export class Editors {
     if (card) this.gfx.selection.set({ elements: [card.item.id], editing: false });
   }
   resetTool() { this.gfx.tool.setTool(DefaultTool); }
-  rect(id: string) {
-    const card = this.scene?.cards.find(c => c.id === id);
-    const view = card && this.gfx.view.get(card.item.id);
-    return view instanceof ReferenceCard ? view.querySelector("strong")?.getBoundingClientRect() : undefined;
-  }
   locate(card: CardIndex) {
     const p = card.item.pose;
     // 从写字板搜索时，定位可能先于画布恢复尺寸，旧视野不再适用。
     this.hiddenCenter = undefined;
     const viewport = this.gfx.viewport;
-    viewport.setViewport(viewport.zoom, [p.x + p.width / 2, p.y + p.height / 2], !matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const zoom = viewport.zoom, frame = projections.get(this.canvas);
+    const center: [number, number] = [p.x + p.width / 2, p.y + p.height / 2];
+    if (frame) {
+      const { bounds } = frame;
+      const fixed = frame.header ? [...frame.fixed, frame.header] : frame.fixed;
+      const w = p.width * zoom, h = p.height * zoom;
+      const wanted = new DOMRect(bounds.left + (bounds.width - w) / 2, bounds.top + (bounds.height - h) / 2, w, h);
+      const whole = fitOverlay(bounds, fixed, wanted);
+      // 整卡放不下时让标题留在可读区域，卡片尺寸和缩放保持不变，仍可平移阅读下半部。
+      if (!whole.box) {
+        wanted.y = bounds.top;
+        wanted.width = Math.min(bounds.width, w);
+        wanted.height = Math.min(h, Math.max(52 * zoom, whole.room));
+      }
+      const slot = whole.box ?? fitOverlay(bounds, fixed, wanted).box;
+      if (slot) {
+        center[0] += (viewport.width / 2 - (slot.left - bounds.left + w / 2)) / zoom;
+        center[1] += (viewport.height / 2 - (slot.top - bounds.top + h / 2)) / zoom;
+      }
+    }
+    viewport.setViewport(zoom, center, !matchMedia("(prefers-reduced-motion: reduce)").matches);
     this.choose(card.id);
     // 上游在下一帧恢复离屏卡片的可见性，恢复前无法聚焦。
     requestAnimationFrame(() => {
