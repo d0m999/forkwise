@@ -302,10 +302,15 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
   // 从按钮所在工具栏的上缘向上找空位，箭头不能隔着另一排控件指向按钮。
   const center = anchor.left + anchor.width / 2;
   const inset = (arrow?.offsetWidth ?? 0) / 2;
+  // 只有实际宿主可提供工具栏上缘。平移到按钮下方的卡片仍然阻挡箭头。
   let bottom = Math.min(anchor.top, bounds.bottom);
-  for (const box of obstacles) {
-    if (box.left <= anchor.left && box.right >= anchor.right && box.top <= anchor.top && box.bottom >= anchor.bottom)
-      bottom = Math.min(bottom, box.top);
+  for (let root = tip.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+    const dock = root.host.matches("edgeless-toolbar-widget") ? frame.dock :
+      root.host.matches("affine-edgeless-zoom-toolbar-widget") ? root.host.getBoundingClientRect() : undefined;
+    if (dock && dock.left <= center && center <= dock.right && dock.top <= anchor.top && dock.bottom >= anchor.bottom) {
+      bottom = Math.min(bottom, dock.top);
+      break;
+    }
   }
   let top = bounds.top;
   for (const box of obstacles) {
@@ -316,13 +321,19 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
   const left = Math.max(bounds.left, center - wanted.width + inset);
   const right = Math.min(bounds.right, center + wanted.width - inset);
   const column = new DOMRect(left, top, right - left, Math.max(0, bottom - top));
-  let slot = fitOverlay(column, obstacles, wanted).box;
+  // 为浮层平移的亚像素舍入留出 1px。空间紧张时按真实边界重试，保留放得下的箭头和文字。
+  const spaced = obstacles.map(box => new DOMRect(box.left - 1, box.top - 1, box.width + 2, box.height + 2));
+  const place = (area: DOMRect) => {
+    const result = fitOverlay(area, spaced, wanted);
+    return result.box ? result : fitOverlay(area, obstacles, wanted);
+  };
+  let slot = place(column).box;
   const aligned = !!slot;
   // 同列放不下时仍保留完整提示，不让偏离目标的箭头指向另一项工具。
   if (!slot) {
     wanted.height = origin.height;
     wanted.y = bottom - wanted.height - 4;
-    const result = fitOverlay(bounds, obstacles, wanted);
+    const result = place(bounds);
     if (!result.box) {
       portal.dataset.tooltipConflict = JSON.stringify({ missingWidth: result.missingWidth, missingHeight: result.missingHeight });
       return;

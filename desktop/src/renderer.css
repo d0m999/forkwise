@@ -512,6 +512,7 @@ affine-menu.fw-quick-menu + affine-menu {
   flex-direction: column;
   & > header { width: 100%; margin: 0 auto; }
   & :is(.affine-page-viewport, .original-body) { width: 100%; flex: 1; min-height: 0; }
+  & > .original-body { box-sizing: border-box; }
 }
 .board-options { position: relative; }
 .board-options summary { list-style: none; font-size: 13px; min-width: 44px; line-height: 44px; text-align: center; cursor: pointer; }
