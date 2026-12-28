@@ -107,6 +107,15 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     resize.observe(node);
     return () => { live.current = false; cancelAnimationFrame(toastBlur.current); resize.disconnect(); node.close(); };
   }, []);
+  const hasQuery = !!query;
+  useLayoutEffect(() => {
+    // 在输入框首次可编辑时定位，避免下一帧覆盖用户刚选中的文字。
+    if (!hasQuery) return;
+    const box = input.current;
+    if (!box || (document.activeElement !== box && document.activeElement !== dialog.current && dialog.current?.contains(document.activeElement))) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, [hasQuery]);
   useEffect(() => {
     if (query) return;
     let active = true;
@@ -115,12 +124,6 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
       setState(initial);
       setSaveError(!!session.retry);
       setQuery(session.query);
-      requestAnimationFrame(() => {
-        const box = input.current;
-        if (!box || (document.activeElement !== box && document.activeElement !== dialog.current && dialog.current?.contains(document.activeElement))) return;
-        box.focus();
-        box.setSelectionRange(box.value.length, box.value.length);
-      });
     }, error => {
       if (errorCode(error) === "DENIED") q.report({ status: "denied", error: "DENIED" });
       if (active) { setFailed(true); setPending(false); }
@@ -266,7 +269,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
       }
     }}>
     <div className="search-conditions">
-      <div className="search"><Search/><input ref={input} maxLength={10000} readOnly={!query}
+      <div className="search"><Search/><input ref={input} maxLength={10000} readOnly={!hasQuery}
         placeholder={t("搜索标题或正文…", "Search titles or body…")} value={query?.text ?? ""}
         onCompositionStart={() => { setComposing(true); setPending(true); }}
         onCompositionEnd={event => { setComposing(false); if (query) change({ ...query, text: event.currentTarget.value }, 200); }}
