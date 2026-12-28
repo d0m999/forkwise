@@ -35,7 +35,8 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   const [removed, setRemoved] = useState("");
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
-  const undoTime = useRef(8000);
+  const undoTime = useRef({ remaining: 8000 });
+  const toastBlur = useRef(0);
   const [limit, setLimit] = useState(session.listLimit);
   const [selected, select] = useState(session.selected);
   const [index, setIndex] = useState(session.index);
@@ -59,10 +60,14 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     if (saved) {
       setState(saved);
       if (confirmed.type === "search.clear" || confirmed.type === "search.delete") {
-        undoTime.current = 8000;
+        undoTime.current = { remaining: 8000 };
         setRemoved(saved.removed!.id);
       }
-      if (confirmed.type === "search.restore") setRemoved("");
+      if (confirmed.type === "search.restore") {
+        setHover(false);
+        setFocused(false);
+        setRemoved("");
+      }
     }
   });
   const exit = async () => {
@@ -100,7 +105,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     node.showModal();
     const resize = new ResizeObserver(restoreFocus);
     resize.observe(node);
-    return () => { live.current = false; resize.disconnect(); node.close(); };
+    return () => { live.current = false; cancelAnimationFrame(toastBlur.current); resize.disconnect(); node.close(); };
   }, []);
   useEffect(() => {
     if (query) return;
@@ -170,9 +175,11 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   }, [response]);
   useEffect(() => {
     if (!removed || hover || focused) return;
+    // 新回执可能先于旧计时器清理到达。暂停只扣本条提示实际显示的时间。
+    const clock = undoTime.current;
     const start = performance.now();
-    const timer = setTimeout(() => setRemoved(""), undoTime.current);
-    return () => { clearTimeout(timer); undoTime.current -= performance.now() - start; };
+    const timer = setTimeout(() => setRemoved(""), clock.remaining);
+    return () => { clearTimeout(timer); clock.remaining -= performance.now() - start; };
   }, [removed, hover, focused]);
   const change = (next: SearchConditions, wait = 0) => {
     session.listLimit = 40;
@@ -301,8 +308,15 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
         }
       }}>{t("未能保存搜索记录 · 重试", "Save failed · Retry")}</button>}
       {removed && <div className="search-toast" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>{t("已删除历史记录", "History deleted")}
-        <button onClick={() => { setHover(false); setFocused(false); void write({ type: "search.restore", payload: { undoId: removed } }); }}>{t("撤销", "Undo")}</button>
+        onFocus={() => { cancelAnimationFrame(toastBlur.current); setFocused(true); }}
+        onBlur={event => {
+          // Tab 移交期间焦点暂落在 body。等浏览器完成移交再恢复计时，避免重绘把焦点抢回搜索框。
+          const toast = event.currentTarget;
+          toastBlur.current = requestAnimationFrame(() => {
+            if (toast.isConnected && !toast.contains(document.activeElement)) setFocused(false);
+          });
+        }}>{t("已删除历史记录", "History deleted")}
+        <button onClick={() => void write({ type: "search.restore", payload: { undoId: removed } })}>{t("撤销", "Undo")}</button>
       </div>}
       {overlay && query && <div className="search-popup">
         {overlay === "tags" && <>
@@ -316,13 +330,13 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
           unit.text + (unit.phrase ? t("（连续文字）", " (phrase)") : "")).join("、")}</p>
           <p>{t("不区分英文大小写和简繁体", "Ignores case and Chinese script variants")}</p></>}
         {overlay === "history" && <>
+          {state?.history.length ? <button onClick={() => void write({ type: "search.clear", payload: { query } })}>
+            {t("清空历史", "Clear history")}</button> : <p>{t("暂无搜索历史", "No search history")}</p>}
           {state?.history.map(item => <div key={item.id} className="search-history">
             <button onClick={() => { change(item.query); dismiss(); }}>{[item.query.text, ...item.query.tagIds.map(name)].filter(Boolean).join(" · ")}</button>
             <button aria-label={t("删除这条记录", "Delete entry")} onClick={() =>
               void write({ type: "search.delete", payload: { query, id: item.id } })}><X/></button>
           </div>)}
-          {state?.history.length ? <button onClick={() => void write({ type: "search.clear", payload: { query } })}>
-            {t("清空历史", "Clear history")}</button> : <p>{t("暂无搜索历史", "No search history")}</p>}
         </>}
         <button onClick={dismiss}>{t("完成", "Done")}</button>
       </div>}
