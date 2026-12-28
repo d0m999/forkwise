@@ -943,6 +943,28 @@ test("多卡标签整组删除、失效条件、缩回与撤销逐卡保序，�
   assert.equal(f.read().tags[0].deleted, true);
 });
 
+test("窄屏摘要保留首个命中的原文和有限的同行字素，即使正文带图或换行", async t => {
+  const f = fixture(t);
+  await f.create();
+  const long = "LONG".repeat(40);
+  const source = "前言" + "观察".repeat(365) + "尾段繁體供應鏈 ALPHA\n\n\t  return BETA\n" +
+    "Ｗ".repeat(40) + " GAMMA\n" + "e\u0301".repeat(15) + " " + long + "。下文";
+  await f.run(edit(f, source, true));
+  for (const [text, original] of [["供应链 alpha", "供應鏈"], ["beta", "BETA"], ["gamma", "GAMMA"], [long, long]]) {
+    const result = await f.store.read({ type: "search", projectId: "first", activation: f.store.activation, text, tagIds: [] }, f.actor);
+    const { offset, summary, bodyHits, more, imageCount } = result.results[0];
+    const first = bodyHits[0];
+    assert.equal(imageCount, 1);
+    assert.equal(summary, source.slice(offset, offset + summary.length));
+    assert.equal(summary.slice(first.start - offset, first.end - offset), original);
+    assert.equal(more, offset + summary.length < source.length);
+    const before = source.slice(offset, first.start);
+    assert.doesNotMatch(before, /[\n\t]|^\p{M}/u);
+    const count = [...new Intl.Segmenter().segment(before)].length;
+    assert.ok(count > 0 && count <= 8, text + " " + count);
+  }
+});
+
 test("全文检索保留尾段原文和跨字段命中，整组历史清理独立于项目撤销、回执和重启", async t => {
   const f = fixture(t);
   await f.create();
@@ -1202,34 +1224,37 @@ test("只调宽按新标题和标签增高，保留手调下限，撤销重做�
   assert.deepEqual(f.body(), body);
 });
 
-test("同版正文的旧规则片段失效，按需重建后可复用", async t => {
-  const f = fixture(t);
-  await f.create();
-  await f.run(edit(f, "甲".repeat(596) + "30 m²"));
-  const scope = { projectId: "first", activation: f.store.activation };
-  const read = () => f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
-  const body = f.body();
-  const put = () => f.store.cache({ type: "preview.put", ...scope, id: "one", version: body.version, epoch: read().epoch,
-    preview: { truncated: true, snapshot: { type: "slice", workspaceId: "first", pageId: "body:one", content: [
-      { type: "block", id: body.blocks[0].id, flavour: "affine:paragraph", props: { text: "甲".repeat(596) }, children: [] },
-    ] } } }, f.actor);
-  await put();
-  f.close();
-  const db = new Database(join(f.profile, "Canvas Previews/previews.sqlite"), {
-    fileMustExist: true, nativeBinding: join(app, "better_sqlite3.node"),
+for (const [rule, value, cut] of [[4, "30 m²", "30 m"], [5, "1\u202f200 万元", "1"]]) {
+  test("同版正文的旧规则片段失效，按需重建后可复用 " + rule, async t => {
+    const prefix = "甲".repeat(600 - cut.length);
+    const f = fixture(t);
+    await f.create();
+    await f.run(edit(f, prefix + value));
+    const scope = { projectId: "first", activation: f.store.activation };
+    const read = () => f.store.read({ type: "previews", ...scope, ids: ["one"] }, f.actor);
+    const body = f.body();
+    const put = () => f.store.cache({ type: "preview.put", ...scope, id: "one", version: body.version, epoch: read().epoch,
+      preview: { truncated: true, snapshot: { type: "slice", workspaceId: "first", pageId: "body:one", content: [
+        { type: "block", id: body.blocks[0].id, flavour: "affine:paragraph", props: { text: prefix }, children: [] },
+      ] } } }, f.actor);
+    await put();
+    f.close();
+    const db = new Database(join(f.profile, "Canvas Previews/previews.sqlite"), {
+      fileMustExist: true, nativeBinding: join(app, "better_sqlite3.node"),
+    });
+    try {
+      const { project, doc, version, payload } = db.prepare("SELECT * FROM slices").get();
+      const old = JSON.parse(payload);
+      old.snapshot.content[0].props.text += cut;
+      const text = JSON.stringify(old);
+      const checksum = createHash("sha256").update(JSON.stringify([rule, project, doc, version, text])).digest("hex");
+      db.prepare("UPDATE slices SET payload=?,checksum=?").run(text, checksum);
+    } finally { db.close(); }
+    f.reopen();
+    assert.equal(read().items[0].status, "waiting");
+    await put();
+    f.reopen();
+    assert.equal(read().items[0].status, "ready");
+    assert.deepEqual(f.body(), body);
   });
-  try {
-    const { project, doc, version, payload } = db.prepare("SELECT * FROM slices").get();
-    const old = JSON.parse(payload);
-    old.snapshot.content[0].props.text += "30 m";
-    const text = JSON.stringify(old);
-    const checksum = createHash("sha256").update(JSON.stringify([4, project, doc, version, text])).digest("hex");
-    db.prepare("UPDATE slices SET payload=?,checksum=?").run(text, checksum);
-  } finally { db.close(); }
-  f.reopen();
-  assert.equal(read().items[0].status, "waiting");
-  await put();
-  f.reopen();
-  assert.equal(read().items[0].status, "ready");
-  assert.deepEqual(f.body(), body);
-});
+}

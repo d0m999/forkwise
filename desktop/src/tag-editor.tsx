@@ -20,6 +20,7 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
   const restore = useRef<HTMLButtonElement>(null);
   const deleting = useRef("");
   const revision = scene.project.revision;
+  const affected = removal ? Object.keys(removal.expected.cardTags).length : 0;
   const last = scene.history.undo.at(-1);
   const ids = card.cardTags?.tagIds ?? [];
   const tags = scene.tags.filter(tag => !tag.deleted).sort((a, b) => a.name.localeCompare(b.name));
@@ -60,7 +61,8 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
           <button ref={restore} disabled={busy || locked} onClick={() => undo(last.id)}>{t("撤销", "Undo")}</button></div>}
         {removal ? <>
           <h3>{t("删除标签", "Delete tag")} · {tags.find(tag => tag.id === removal.payload.id)?.name}</h3>
-          <p>{t("此操作会从以下数量的卡片中移除标签，可通过项目撤销恢复。", "Cards affected by this deletion. You can undo it in this project.")} {Object.keys(removal.expected.cardTags).length}</p>
+          <p>{t("将从本项目的 " + affected + " 张卡片中移除此标签。可通过项目撤销恢复。",
+            "This will remove the tag from " + affected + (affected === 1 ? " card" : " cards") + " in this project. You can undo this deletion.")}</p>
           <button autoFocus ref={cancel} disabled={busy} onClick={() => setRemoval(undefined)}>{t("取消", "Cancel")}</button>
           <button className="primary" disabled={busy || locked} onClick={() => void submit(removal)}>{t("确认删除", "Confirm deletion")}</button>
         </> : <fieldset disabled={busy || locked}>

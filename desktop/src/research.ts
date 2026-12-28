@@ -6,7 +6,7 @@ import { tagChanges, type TagChanges } from "./tag-changes";
 import { searchSegments } from "./search-content";
 import type { CardDirectory } from "./card-directory";
 import type { PreviewCache } from "./preview-cache";
-import { imageIds } from "./preview-slice";
+import { graphemes, imageIds } from "./preview-slice";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -149,16 +149,22 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     return { ...result, results: result.results.map(({ segments, ...row }) => {
       const first = row.bodyHits[0];
       const source = first ? segments[first.segment]!.text : segments.find(segment => segment.text.trim())?.text ?? "";
-      let offset = Math.max(0, (first?.start ?? 0) - 36);
-      if (offset && /[\uDC00-\uDFFF]/.test(source[offset]!)) offset--;
-      let end = Math.max(offset + 120, first?.end ?? 0);
-      if (/[\uDC00-\uDFFF]/.test(source[end] ?? "")) end++;
+      // 窄屏带图的结果只有两行。只回看命中同行的少量字素，仍按原文码元定位高亮。
+      const parts = graphemes.segment(source);
+      let offset = first?.start ?? 0;
+      for (let i = 0; i < 8 && offset; i++) {
+        const previous = parts.containing(offset - 1)!;
+        if (/[\r\n\t\u2028\u2029]/.test(previous.segment)) break;
+        offset = previous.index;
+      }
+      const end = parts.containing(Math.max(offset + 120, first?.end ?? 0) - 1);
+      const limit = end ? end.index + end.segment.length : source.length;
       const images = pictures.get(row.cardId)!;
       const bodyHits = row.bodyHits.map(hit => {
         const cell = segments[hit.segment]!;
         return cell.row === undefined ? hit : { ...hit, row: cell.row, column: cell.column! };
       });
-      return { ...row, bodyHits, summary: source.slice(offset, end), offset, more: end < source.length,
+      return { ...row, bodyHits, summary: source.slice(offset, limit), offset, more: limit < source.length,
         imageCount: images.length, ...(images.length && { firstImage: images[0]! }) };
     }) };
   }

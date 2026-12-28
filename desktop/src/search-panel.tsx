@@ -293,7 +293,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
         <button data-overlay="history" aria-expanded={overlay === "history"}
           onClick={() => setOverlay(overlay === "history" ? undefined : "history")}>{t("历史", "History")}</button>
         <span role="status">{pending ? t("正在搜索…", "Searching…") :
-          response?.state === "ready" ? rows.length + t(" 张卡片", " cards") : ""}</span>
+          response?.state === "ready" ? rows.length + t(" 张卡片", rows.length === 1 ? " card" : " cards") : ""}</span>
         {!!units?.length && <button data-overlay="help" aria-expanded={overlay === "help"}
           onClick={() => setOverlay(overlay === "help" ? undefined : "help")}>{t("匹配说明", "Match details")}</button>}
         {response?.query.unclosedQuote && <span>{t("可补全右引号", "Missing closing quote")}</span>}
@@ -368,7 +368,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
             <div><strong>{marked(row.title || untitled, row.titleHits)}</strong>
               {row.summary && <p>{!!row.offset && "…"}{marked(row.summary, row.bodyHits.filter(h =>
                 h.segment === row.bodyHits[0]?.segment), row.offset)}{row.more && "…"}</p>}
-              {!row.summary && row.imageCount > 0 && <small>{row.imageCount + t(" 张图片", " images")}</small>}
+              {!row.summary && row.imageCount > 0 && <small>{row.imageCount + t(" 张图片", row.imageCount === 1 ? " image" : " images")}</small>}
               {ids.length > 0 && <ResultTags tags={ids.map(id => tags.find(tag => tag.id === id)!)} />}
             </div>
             {row.firstImage && <SearchImage key={row.firstImage} q={q} t={t} id={row.firstImage}/>}

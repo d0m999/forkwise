@@ -1576,6 +1576,25 @@ test("迟到的删除回执在下笔条件保存前通知撤销入口，无需�
   assert.equal(session.retry, undefined);
 });
 
+test("分组数字和科学计数法跨行内格式时，卡面与片段都保留完整数量", () => {
+  for (const value of ["1\u202f200 万元", "1 200 万元", "1\u00a0200 万元", "123\u202f456.78 美元",
+    "−1 234 567.80 美元", "USD −1 234.56/股", "3元/1\u202f000股", "1.2E+6 元", "1.2E6 元",
+    "1.2e-6 元", "1.2e−6 元", "1.2×10^8 元", "1.2 × 10^−8%", "1.2×10⁻³ mol/L", "1.2E+6至1.5E+6 元", "30 m²"]) {
+    assert.deepEqual([...value.matchAll(quantity)].map(match => match[0]), [value]);
+    for (let i = 1; i < value.length; i++) {
+      const prefix = "甲".repeat(600 - i);
+      const delta = [{ insert: prefix }, { insert: value.slice(0, i), attributes: { bold: true } }, { insert: value.slice(i) + "。下文" }];
+      const { snapshot } = limitPreview({ type: "slice", workspaceId: "p", pageId: "body:a", content: [
+        { type: "block", id: "p", flavour: "affine:paragraph", props: { text: { delta } }, children: [] },
+      ] });
+      assert.deepEqual(snapshot.content[0]?.props.text.delta, [{ insert: prefix }], value + " @" + i);
+    }
+  }
+  for (const text of ["1 23", "1 2345", "1\n234", "2026 2027", "2026 123 张卡片", "2026 Earnings rose"]) {
+    assert.equal([...text.matchAll(quantity)][0][0], text.split(/\s/)[0]);
+  }
+});
+
 test("独立和复合中文单位、币种后直接接分母、跨字母与汉字时不在单位中间截断", () => {
   for (const value of ["30 元/兆瓦时", "30兆瓦时", "100美元/桶", "$5/股", "5€/100桶", "10元/标准箱", "3.6元/万kWh", "6升/100公里", "₹5/kg", "JPY −12/件", "USD − 12.5/磅"]) {
     for (let index = 1; index < value.length; index++) {

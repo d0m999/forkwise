@@ -8,7 +8,7 @@ export interface PreviewItem {
 export interface CacheInfo { bytes: number; failed: boolean }
 export const previewBytes = 16 * 1024;
 const encoder = new TextEncoder();
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // 行内格式可以把符号、整数、小数和单位分成多个 Delta。截取和排版共享连续文本的边界。
 // 中文计量词在单位结束时停下，避免把“2026年市场预计…”整句包进不可换行的数值。
@@ -23,10 +23,13 @@ const unit = "(?:" + calendar + "|" + letter + "{1,8}(?![\\p{L}\\p{M}\\p{No}⁺�
   measure.source + "|" + symbol.source + "|" + letter + "{1,8}|[%％‰\\p{Sc}])";
 // 数字后的英文冠词、连词和常见谓语属于下一段叙述，不能随数字整段省略。
 const prose = /(?!\s+(?:[Tt]he|a|an|and|or|of|for|to|is|was|were|are|[Ww]e|[Tt]hey|[Oo]ur|with|from|by|at|will|has|have|had|saw|[Rr]evenue|[Ee]arnings|[Ss]ales|[Pp]rofits?)\b)/u.source;
-const compound = "(?:" + prose + "\\s*" + unit + ")?(?:\\s*" + operator + "\\s*(?:\\p{Nd}+\\s*)?" + unit + ")*";
 const currency = "(?:\\p{Sc}|人民币|美元|欧元|日元|港币|港元|RMB|" + Intl.supportedValuesOf("currency").join("|") + ")";
 const sign = /(?:[+＋−–－-]\s*)?/u.source;
-const number = /\p{Nd}+(?:[,，]\p{Nd}+)*(?:[.．]\p{Nd}+)?(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u.source;
+// 空格只连接完整的三位数组，避免把并列年份或换行后的数字并入前一项。
+const integer = /(?:\p{Nd}{1,3}(?:[ \u00a0\u202f]\p{Nd}{3})+(?!\p{Nd})|\p{Nd}+(?:[,，]\p{Nd}+)*)/u.source;
+const exponent = /(?:(?:[eE]|[ \u00a0\u202f]*×[ \u00a0\u202f]*10\^)[+＋−－-]?\p{Nd}+|(?:[ \u00a0\u202f]*×[ \u00a0\u202f]*10)?[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u.source;
+const number = integer + /(?:[.．]\p{Nd}+)?/u.source + exponent;
+const compound = "(?:" + prose + "\\s*" + unit + ")?(?:\\s*" + operator + "\\s*(?:" + number + "\\s*)?" + unit + ")*";
 const value = sign + "(?:" + currency + "\\s*" + sign + ")?" + number;
 const amount = value + "(?:\\s*(?:[十百千]?[万萬]?[亿億]|[十百千]?[万萬]|[十百千](?!瓦)))?" + compound;
 export const quantity = new RegExp(amount + "(?:\\s*[–—~～至到－-]\\s*" + amount + ")?", "gu");
