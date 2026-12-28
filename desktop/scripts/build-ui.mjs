@@ -30,7 +30,13 @@ const lifecycle = new Map([
   ]],
   ["gfx/shape/src/draggable/shape-draggable.ts", hotkey],
   ["gfx/mindmap/src/toolbar/mindmap-tool-button.ts", hotkey],
-  ["gfx/mindmap/src/toolbar/mindmap-menu.ts", hotkey],
+  ["gfx/mindmap/src/toolbar/mindmap-menu.ts", [
+    ...hotkey,
+    // Blink 会经 clip-path 的本地资源引用保留整个菜单。原静态 SVG 在独立图像中解析。
+    ["icon: mindmapMenuMediaIcon,", `icon: html\`<svg width="44" height="37" viewBox="0 0 44 37">
+      <image width="44" height="37" href=\${"data:image/svg+xml," + encodeURIComponent(mindmapMenuMediaIcon.strings[0])} />
+    </svg>\`,`],
+  ]],
   ["widgets/edgeless-toolbar/src/edgeless-toolbar.ts", [
     [`this._seniorTools
           .slice(

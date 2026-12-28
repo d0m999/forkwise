@@ -32,7 +32,9 @@ export function seniorPage(bar: EdgelessToolbarWidget, tools: SeniorTool[]) {
           if (!drag.states.draggingElement) continue;
           drag.cancel();
           drag.reset();
-          if (bar.gfx.tool.currentToolName$.peek() === "empty") bar.gfx.tool.setTool(DefaultTool);
+          // 只退出本次拖动激活的工具。单按 S 选择形状时没有在途拖动。
+          const tool = drag === handle?.draggableController ? "shape" : "empty";
+          if (bar.gfx.tool.currentToolName$.peek() === tool) bar.gfx.tool.setTool(DefaultTool);
         }
         if (button.popper) {
           button.popper.dispose();

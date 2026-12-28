@@ -66,7 +66,7 @@ function readWidth(key: string): Preference {
 }
 
 export function useWorkbenchLayout(root: HTMLElement, project: string, chat: ChatLayout | undefined,
-  main: "canvas" | "page" | "canvas-interaction", together: boolean, recentChat: boolean, focus: boolean) {
+  main: "canvas" | "page" | "canvas-interaction", together: boolean, recentChat: boolean, focus: boolean, feedback: boolean) {
   const [size, setSize] = useState(() => ({ width: root.clientWidth, height: root.clientHeight }));
   useLayoutEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -103,24 +103,29 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
   const boardWidth = split ? Math.min(boardMax, previewBoard ?? board.width) : !focus && (collapsed ?? main) === "page" ? available : 0;
   const canvasWidth = available - boardWidth;
   const compactNavigation = sidebar ? available < 700 : width < 650;
-  // 写字板在最右侧时，保存提示与恢复按钮共用一块底部空间。窄栏和原件都由同一个宿主扣除。
+  // 写字板只为本列的状态和反馈预留底部，正文和只读原件沿用各自的滚动区。
   const reserveStatus = boardWidth > 0 && !chatWidth;
+  const reserveFeedback = boardWidth > 0 && !canvasWidth && feedback;
   useLayoutEffect(() => {
-    if (!reserveStatus) return;
+    if (!reserveStatus && !reserveFeedback) return;
     const paper = root.querySelector<HTMLElement>(".paper")!;
-    const status = root.querySelector<HTMLElement>(".service")!;
+    const status = reserveStatus && root.querySelector<HTMLElement>(".service");
+    const notice = reserveFeedback && root.querySelector<HTMLElement>(".feedback");
     const measure = () => {
-      const bottom = paper.getBoundingClientRect().bottom - status.getBoundingClientRect().top;
-      paper.style.paddingBottom = Math.max(0, bottom) + "px";
+      const bottom = status ? Math.max(0, paper.getBoundingClientRect().bottom - status.getBoundingClientRect().top) : 0;
+      if (notice) root.style.setProperty("--paper-notice-bottom", bottom + 4 + "px");
+      paper.style.paddingBottom = bottom + (notice ? notice.getBoundingClientRect().height + 8 : 0) + "px";
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(status);
+    if (status) observer.observe(status, { box: "border-box" });
+    if (notice) observer.observe(notice, { box: "border-box" });
     measure();
     return () => {
       observer.disconnect();
       paper.style.removeProperty("padding-bottom");
+      root.style.removeProperty("--paper-notice-bottom");
     };
-  }, [root, reserveStatus]);
+  }, [root, reserveStatus, reserveFeedback]);
   // 浮动导航避开第二排顶栏和完整的分隔条触控区。无侧栏时仍沿用常规面板宽度。
   useLayoutEffect(() => {
     if (!canvasWidth) {

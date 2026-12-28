@@ -149,7 +149,11 @@ function Workbench({ root }: { root: HTMLElement }) {
   const restricted = creation?.stage === "restricted" || creation?.stage === "unverified" || creation?.stage === "withdrawn";
   const scope = directory && scene ? directory.activation + ":" + scene.project.id : "";
   const mode = revealingMain ? "sidebar" : chat.value.mode;
-  const layout = useWorkbenchLayout(root, scope, scene ? { ...chat.value, mode } : undefined, primary, together && !!writing, chatActive, focus);
+  const saveIssue = saving.status === "failed" || saving.status === "recover";
+  const feedback = media || error || notice || denied || closed || saveIssue || newRequest || unopened || restricted;
+  const showFeedback = !!(feedback || toolBlocked || chat.issue);
+  const layout = useWorkbenchLayout(root, scope, scene ? { ...chat.value, mode } : undefined, primary,
+    together && !!writing, chatActive, focus, showFeedback);
   const { width, split, canvasWidth, boardWidth, chatWidth } = layout;
   const showCanvas = canvasWidth > 0, showPage = boardWidth > 0, chatVisible = chatWidth > 0;
   const stylesOpen = layout.sidebar ? inlineStyles : regularStyles;
@@ -1071,8 +1075,6 @@ function Workbench({ root }: { root: HTMLElement }) {
   const retryCreation = t("先查回原请求，只有未提交时才会按原名称继续创建。",
     "Check the original request. Create with the original name only if it was not committed.");
   const creationError = creationFailure && t("创建结果尚未确认。", "Creation is unconfirmed.") + " (" + creationFailure + ")";
-  const saveIssue = saving.status === "failed" || saving.status === "recover";
-  const feedback = media || error || notice || denied || closed || saveIssue || newRequest || unopened || restricted;
   const menus = scene && showCanvas && !focus && !queue.current?.paused && host.current?.commands.items(scene, t, setNotice);
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
@@ -1319,7 +1321,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
-    {(feedback || toolBlocked || chat.issue) &&
+    {showFeedback &&
       <div className="island feedback" role="alert" onFocusCapture={event => {
         if (event.target instanceof HTMLButtonElement) feedbackFocus.current = event.target;
       }}>

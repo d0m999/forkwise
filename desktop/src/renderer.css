@@ -282,7 +282,7 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .welcome button { pointer-events: auto; padding-inline: 20px; }
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
 /* 反馈和固定导航共用主区域，分隔条只扣一次。 */
-main:has(.canvas:not([hidden]), > .feedback) {
+main:has(.canvas) {
   --nav-slot: 0px;
   &:has(#project-navigation[data-pinned=true]:not([aria-modal=true])) {
     --nav-slot: clamp(156px, calc((var(--tool-width) - 18px) / 2), 360px);
@@ -308,18 +308,49 @@ main:has(.canvas:not([hidden]), > .feedback) {
     max-width: calc(var(--tool-width) - var(--nav-slot) - 24px);
   }
 }
+/* 固定导航只缩进当前主栏的内容，分隔条和右侧对话仍沿用原列宽。 */
+main:has(.canvas[hidden]):has(#project-navigation[data-pinned=true]:not([aria-modal=true])) {
+  &:has(.paper:not([hidden])) {
+    --nav-slot: clamp(156px, var(--tool-width) - 312px, 360px);
+    & .paper { padding-left: calc(var(--nav-slot) + 16px); }
+    & .paper > header[data-narrow] {
+      flex-wrap: wrap;
+      padding-left: 0;
+      & h1 { flex-basis: 100%; order: -1; }
+    }
+  }
+  & .paper[hidden] + .codex { padding-left: calc(var(--nav-slot) + 18px); }
+  &:not(:has(.chat-divider)) > .service { max-width: min(300px, 100% - var(--nav-slot) - 32px); }
+}
 main:has(.canvas[hidden]) > .feedback {
   overflow-wrap: anywhere;
   overflow-y: auto;
   max-height: calc(100vh - 216px);
   & button { white-space: normal; max-width: 100%; }
 }
+main:has(.canvas[hidden] + .paper:not([hidden])) {
+  & > .feedback {
+    bottom: var(--paper-notice-bottom);
+    max-height: max(46px, min(25vh, 100vh - 280px));
+  }
+  &:has(> .feedback, #project-navigation[data-pinned=true]:not([aria-modal=true])) .paper {
+    display: flex;
+    flex-direction: column;
+    & > header { width: 100%; margin: 0 auto; overflow: auto; }
+    /* 极矮窗口保留至少一行正文，标题和按钮在自己的区域滚动。 */
+    & > header[data-narrow] { max-height: max(44px, 100% - 56px - var(--find-height, 0px) - var(--tags-height, 0px)); }
+    & > :is(.affine-page-viewport, .original-body) { width: 100%; flex: 1; min-height: 0; box-sizing: border-box; }
+  }
+}
+@media (max-height: 338px) {
+  main:has(.canvas[hidden] + .paper:not([hidden])) > .feedback { padding-block: 0; }
+}
 /* 全屏对话的草稿靠底排列，反馈和连接状态各占一行，矮窗滚动草稿。 */
+main:has(.canvas[hidden] + .paper[hidden]) .draft-body { overflow-y: auto; }
 main:has(.canvas[hidden] + .paper[hidden] + .codex:not([hidden])):has(> .feedback) {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto auto;
   & .codex { padding-bottom: 6px; }
-  & .draft-body { overflow-y: auto; }
   & > .feedback { grid-row: 2; position: relative; bottom: auto; max-height: 25vh; }
   & > .service { grid-row: 3; position: static; justify-self: end; margin: 4px 8px; }
 }
