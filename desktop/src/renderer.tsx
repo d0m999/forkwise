@@ -644,9 +644,19 @@ function Workbench() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const route = (direction: Travel) => {
-      if (shortcutText(document.activeElement)) document.execCommand(direction);
-      else void travel(direction);
+    const route = (direction: Travel, event?: KeyboardEvent | InputEvent) => {
+      // 切换确认界面时，焦点可能短暂回到 body。模态期间只有当前可编辑控件能做本地撤销。
+      const active = document.activeElement;
+      const modal = document.querySelector("dialog:modal");
+      const local = modal ? active?.closest("dialog:modal") && active.matches(":read-write")
+        : shortcutText(event ? event.target as Element : active);
+      if (local) {
+        if (!event) document.execCommand(direction);
+        return;
+      }
+      event?.preventDefault();
+      event?.stopImmediatePropagation();
+      if (!modal) void travel(direction);
     };
     const menu = window.forkwise.onHistory(route);
     const close = window.forkwise.onClosing(async () => {
@@ -656,7 +666,12 @@ function Workbench() {
       return allowed;
     });
     window.addEventListener("keydown", event => {
-      if (event.isComposing || event.keyCode === 229 || shortcutText(event.target as Element)) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
+        route(event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo", event);
+        return;
+      }
+      if (shortcutText(event.target as Element)) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && queue.current &&
           !(event.target as Element).closest(".paper,[contenteditable=true]") && !document.querySelector("dialog:modal")) {
         event.preventDefault();
@@ -664,18 +679,11 @@ function Workbench() {
         setLookup("search");
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        route(event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo");
-      }
       if (event.key === "Escape") setPlacement(false);
     }, { capture: true, signal: controller.signal });
     window.addEventListener("beforeinput", event => {
-      if (shortcutText(event.target as Element) || !["historyUndo", "historyRedo"].includes(event.inputType)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      void travel(event.inputType === "historyUndo" ? "undo" : "redo");
+      if (!["historyUndo", "historyRedo"].includes(event.inputType)) return;
+      route(event.inputType === "historyUndo" ? "undo" : "redo", event);
     }, { capture: true, signal: controller.signal });
     return () => { controller.abort(); menu(); close(); };
   }, []);

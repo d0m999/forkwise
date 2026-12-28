@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, GripVertical, Plus, Tag as TagIcon, Trash2, X } from "lucide-react";
 import { TAG_COLORS } from "../../backend/src/mapping/tag-contracts";
 import type { Tag } from "../../backend/src/mapping/contracts";
 import type { CardIndex, Operation, Research } from "./commands";
-import { Modal, type Translate } from "./preferences";
+import { Modal, restoreModalFocus, type Translate } from "./preferences";
 
 export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
   card: CardIndex; scene: Research; t: Translate; save(op: Operation): Promise<void>; locked: boolean; undo(action: string): void; prepare(): Promise<boolean>;
@@ -14,6 +14,11 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
   const [removal, setRemoval] = useState<Extract<Operation, { type: "tag.delete" }>>();
   const [drag, setDrag] = useState("");
   const [busy, setBusy] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLButtonElement>(null);
+  const deleting = useRef("");
   const revision = scene.project.revision;
   const last = scene.history.undo.at(-1);
   const ids = card.cardTags?.tagIds ?? [];
@@ -21,6 +26,14 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
   const selected = ids.map(id => tags.find(tag => tag.id === id)!);
   const existing = tags.find(tag => tag.name.toLowerCase() === name.trim().toLowerCase());
   const expected = card.cardTags?.versionId ?? null;
+  useLayoutEffect(() => {
+    const root = section.current;
+    if (removal) deleting.current = removal.payload.id;
+    const trigger = deleting.current && root?.querySelector<HTMLButtonElement>("[data-delete=" + CSS.escape(deleting.current) + "]");
+    restoreModalFocus(root, busy || locked ? null : removal ? cancel.current :
+      trigger || (deleting.current && restore.current) || field.current);
+    if (!removal) deleting.current = "";
+  });
   const submit = async (op: Operation) => {
     if (busy || locked) return;
     setBusy(true);
@@ -42,13 +55,13 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
       <TagIcon />{ids.length > 0 && ids.length}
     </button>
     {open && <Modal title={title} t={t} close={close}>
-      <section className="tag-editor">
-        {last?.type === "tag.delete" && <div role="status">{t("已删除标签", "Tag deleted")}
-          <button disabled={busy || locked} onClick={() => undo(last.id)}>{t("撤销", "Undo")}</button></div>}
+      <section className="tag-editor" tabIndex={-1} ref={section} aria-busy={busy}>
+        {!removal && last?.type === "tag.delete" && <div role="status">{t("已删除标签", "Tag deleted")}
+          <button ref={restore} disabled={busy || locked} onClick={() => undo(last.id)}>{t("撤销", "Undo")}</button></div>}
         {removal ? <>
           <h3>{t("删除标签", "Delete tag")} · {tags.find(tag => tag.id === removal.payload.id)?.name}</h3>
           <p>{t("此操作会从以下数量的卡片中移除标签，可通过项目撤销恢复。", "Cards affected by this deletion. You can undo it in this project.")} {Object.keys(removal.expected.cardTags).length}</p>
-          <button onClick={() => setRemoval(undefined)}>{t("取消", "Cancel")}</button>
+          <button autoFocus ref={cancel} disabled={busy} onClick={() => setRemoval(undefined)}>{t("取消", "Cancel")}</button>
           <button className="primary" disabled={busy || locked} onClick={() => void submit(removal)}>{t("确认删除", "Confirm deletion")}</button>
         </> : <fieldset disabled={busy || locked}>
           {selected.length > 0 && <h3>{t("本卡标签", "Tags on this card")}</h3>}
@@ -70,7 +83,7 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
             else void submit({ type: "tag.create", revision, expected: { cardTags: expected },
               payload: { id: crypto.randomUUID(), name: name.trim(), cardId: card.id } });
           }}>
-            <input maxLength={240} value={name} placeholder={t("标签名称", "Tag name")} aria-label={t("标签名称", "Tag name")}
+            <input ref={field} maxLength={240} value={name} placeholder={t("标签名称", "Tag name")} aria-label={t("标签名称", "Tag name")}
               onChange={event => setName(event.currentTarget.value)} />
             <button className="primary" disabled={!name.trim() || (editing ? (!!existing && existing.id !== editing.id) || name.trim() === editing.name : !!existing && ids.includes(existing.id))}>
               {editing ? t("保存", "Save") : existing ? t("添加", "Add") : t("创建并添加", "Create and add")}
@@ -87,8 +100,8 @@ export function TagEditor({ card, scene, t, save, locked, undo, prepare }: {
           {tags.map(tag => <div key={tag.id} className="tag-line">
             {chip(tag)}
             {!ids.includes(tag.id) && <button aria-label={t("添加到本卡", "Add to card")} onClick={() => void assign([...ids, tag.id])}><Plus /></button>}
-            <button onClick={() => { setEditing(tag); setName(tag.name); }}>{t("编辑", "Edit")}</button>
-            <button aria-label={t("删除标签", "Delete tag") + " " + tag.name} onClick={() => setRemoval({
+            <button onClick={() => { setEditing(tag); setName(tag.name); field.current?.focus(); }}>{t("编辑", "Edit")}</button>
+            <button data-delete={tag.id} aria-label={t("删除标签", "Delete tag") + " " + tag.name} onClick={() => setRemoval({
               type: "tag.delete", revision, payload: { id: tag.id }, expected: { tag: tag.versionId,
                 cardTags: Object.fromEntries(scene.cards.filter(c => c.cardTags?.tagIds.includes(tag.id)).map(c => [c.id, c.cardTags!.versionId])) },
             })}><Trash2 /></button>

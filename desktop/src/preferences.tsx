@@ -75,6 +75,14 @@ export function Modal({ title, close, children, t }: { title: string; close(): v
   </dialog>;
 }
 
+// 控件卸载或禁用时先交给对话框内的稳定区域。异步结束后尊重用户已移到其他控件的焦点。
+export function restoreModalFocus(section: HTMLElement | null, target?: HTMLElement | null) {
+  const active = document.activeElement;
+  if (section?.closest("dialog:modal") && (active === document.body || active === section || active?.matches(":disabled"))) {
+    (target ?? section).focus();
+  }
+}
+
 export function SpaceControls({ activation, reset, t }: {
   activation: string; reset(retry: boolean): void; t: Translate;
 }) {
@@ -82,6 +90,13 @@ export function SpaceControls({ activation, reset, t }: {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  const clear = useRef<HTMLButtonElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    restoreModalFocus(section.current, busy ? null : confirm ? cancel.current : retry.current ?? clear.current);
+  }, [confirm, busy, info]);
   useEffect(() => {
     let current = true;
     window.forkwise.readResearch({ type: "preview.info", activation })
@@ -105,19 +120,19 @@ export function SpaceControls({ activation, reset, t }: {
     } catch { setInfo({ failed: true, bytes: 0 }); }
     finally { setBusy(false); }
   }
-  return <section className="preferences">
+  return <section ref={section} className="preferences" tabIndex={-1} aria-busy={busy}>
     <h3>{t("画布预览缓存", "Canvas preview cache")}</h3>
     {info?.failed ? <>
       <p role="alert">{t("无法读写缓存，请检查空间和权限。上次清理失败时，请重新确认清理。",
         "Check space and permissions. If clearing failed, confirm the cleanup again.")}</p>
-      <button disabled={busy} onClick={() => void apply(true)}>{t("重试", "Retry")}</button>
+      <button ref={retry} disabled={busy} onClick={() => void apply(true)}>{t("重试", "Retry")}</button>
     </> : <p role="status">{info ? info.bytes.toLocaleString() + t(" 字节", " bytes") : "…"}
       {cleared && t(" · 已清理预览", " · Previews cleared")}</p>}
     {confirm ? <>
       <p>{t("清理当前工作台所有研究的画布预览缓存？再次查看时会重新生成。正文、原件、备份和草稿保留。",
         "Clear previews for all projects in this workspace? They will be rebuilt on demand. Pages, originals, backups and drafts stay intact.")}</p>
-      <button onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
+      <button autoFocus ref={cancel} onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
       <button onClick={() => void apply(false)}>{t("确认清理", "Confirm clearing")}</button>
-    </> : <button disabled={busy || !info} onClick={() => setConfirm(true)}>{t("清理画布预览缓存", "Clear canvas preview cache")}</button>}
+    </> : <button ref={clear} disabled={busy || !info} onClick={() => setConfirm(true)}>{t("清理画布预览缓存", "Clear canvas preview cache")}</button>}
   </section>;
 }

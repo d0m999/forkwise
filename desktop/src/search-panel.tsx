@@ -22,6 +22,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const pane = useRef<"results" | "reader" | undefined>(undefined);
   const [query, setQuery] = useState<SearchConditions>();
   const [state, setState] = useState<SearchStateView>();
   const [response, setResponse] = useState<SearchResponse>();
@@ -70,9 +71,26 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     if (query && !composing) await write({ type: "search.record", payload: { query, intent: "exit" } });
     if (live.current) close();
   };
+  const restoreFocus = () => {
+    const root = dialog.current;
+    const active = document.activeElement;
+    if (!root?.open || !active) return;
+    if (active !== document.body && (!root.contains(active) ||
+        active.getClientRects().length && !active.matches(":disabled"))) return;
+    // 容器查询决定实际可见栏。隐藏结果时交给可滚动正文，返回或收起正文时交还当前行。
+    if (pane.current) {
+      const row = list.current?.querySelector<HTMLElement>(".search-row[aria-current=true]");
+      const body = root.querySelector<HTMLElement>(".search-body");
+      if (body?.getClientRects().length && (pane.current === "reader" || !row?.getClientRects().length)) {
+        body.focus({ preventScroll: true });
+        return;
+      }
+      if (row?.getClientRects().length) { row.focus(); return; }
+    }
+    input.current?.focus();
+  };
   useLayoutEffect(() => {
-    // 清词、移除标签或关闭浮层时，原按钮可能从 DOM 消失。保留仍在对话框内的焦点。
-    if (dialog.current?.open && document.activeElement === document.body) input.current?.focus();
+    restoreFocus();
     closing.current = exit;
     return () => { closing.current = undefined; };
   });
@@ -80,7 +98,9 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     live.current = true;
     const node = dialog.current!;
     node.showModal();
-    return () => { live.current = false; node.close(); };
+    const resize = new ResizeObserver(restoreFocus);
+    resize.observe(node);
+    return () => { live.current = false; resize.disconnect(); node.close(); };
   }, []);
   useEffect(() => {
     if (query) return;
@@ -176,7 +196,9 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     }
     setPreview(show);
   };
-  const openResult = async (row = current) => {
+  const openResult = async () => {
+    // 结果行内的图片重试不改变选择。三个打开入口都接续当前预览的卡片与命中。
+    const row = current;
     if (pending || !row || !query || opening.current || composing || response?.revision !== q.scene.project.revision) return;
     opening.current = true;
     try {
@@ -194,8 +216,11 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
     const row = rows[n];
     if (!row || pending) return;
     if (n >= limit - 1) setLimit(limit + 40);
+    const origin = document.activeElement;
     choose(row, false);
-    requestAnimationFrame(() => list.current?.querySelectorAll<HTMLElement>(".search-row")[n]?.focus());
+    requestAnimationFrame(() => {
+      if (document.activeElement === origin) list.current?.querySelectorAll<HTMLElement>(".search-row")[n]?.focus();
+    });
   };
   const dismiss = () => {
     dialog.current?.querySelector<HTMLButtonElement>('[data-overlay="' + overlay + '"]')?.focus();
@@ -212,6 +237,12 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
   const units = response?.query.units;
   const choices = tags.filter(tag => tag.name.toLowerCase().includes(filter.trim().toLowerCase()));
   return <dialog ref={dialog} className="modal search-panel" aria-label={t("搜索卡片", "Search cards")}
+    onFocusCapture={event => {
+      pane.current = event.target.closest(".search-reader") ? "reader" :
+        event.target.closest(".search-results") ? "results" : undefined;
+      // 双栏中也记录实际进入的栏，缩到单栏时沿用它。输入框和浮层不切换阅读位置。
+      if (pane.current) setPreview(pane.current === "reader");
+    }}
     onCancel={event => { event.preventDefault(); if (!composing) { if (overlay) dismiss(); else void exit(); } }}
     onClick={event => {
       if (event.target !== dialog.current) return;
@@ -315,7 +346,7 @@ export function SearchPanel({ q, scene, t, close, closing, open }: {
             aria-disabled={pending} tabIndex={row === current ? 0 : -1} onClick={() => choose(row, true)}
             onKeyDown={event => {
               if (event.target !== event.currentTarget || event.nativeEvent.isComposing) return;
-              if (event.key === "Enter") { event.preventDefault(); void openResult(row); }
+              if (event.key === "Enter") { event.preventDefault(); void openResult(); }
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault(); focusRow(i + (event.key === "ArrowDown" ? 1 : -1));
               }

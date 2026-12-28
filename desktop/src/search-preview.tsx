@@ -42,7 +42,13 @@ export function SearchImage({ q, id, t }: Context & { id: string }) {
     return () => { live = false; observer.disconnect(); };
   }, [id, q, attempt]);
   return <span className="search-image" ref={box}>{src === "failed" ?
-    <button onClick={event => { event.stopPropagation(); setSrc(""); setAttempt(n => n + 1); }}>
+    <button onClick={event => {
+      event.stopPropagation();
+      // 当前预览的行可能已滚出视口。焦点留在重试图片所在位置，让它继续可见并加载。
+      event.currentTarget.closest<HTMLElement>(".search-row,.search-body")?.focus({ preventScroll: true });
+      setSrc("");
+      setAttempt(n => n + 1);
+    }}>
       {t("图片加载失败 · 重试", "Image failed · Retry")}</button> :
     src && <img src={src} alt={t("正文图片", "Body image")} onError={() => setSrc("failed")} />}</span>;
 }
@@ -101,7 +107,7 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
     }
   }}>
     <h2>{marked(row.title || t("未命名卡片", "Untitled card"), row.titleHits)}</h2>
-    {failed ? <button onClick={() => setAttempt(n => n + 1)}>{t("预览失败 · 重试", "Preview failed · Retry")}</button> :
+    {failed ? <button onClick={() => { body.current?.focus({ preventScroll: true }); setAttempt(n => n + 1); }}>{t("预览失败 · 重试", "Preview failed · Retry")}</button> :
       !blocks ? "…" : blocks.map(block => {
         if (block.type === "table" && Array.isArray(block.rows)) return <table key={block.id}><tbody>
           {block.rows.map((cells: { text: string }[], r: number) => <tr key={r}>{cells.map((cell: { text: string }, c: number) =>
