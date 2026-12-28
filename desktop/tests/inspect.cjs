@@ -122,8 +122,10 @@ async function inspect(window) {
   }
   async function panels(expected) {
     await delay(200);
-    const visible = await run("[...document.querySelectorAll('.panes > :not([hidden])')].map(e => e.className)");
+    const visible = await run("[...document.querySelectorAll('.panes > :not([hidden], [role=separator])')].map(e => e.className)");
     assert.deepEqual(visible, expected);
+    const separators = await run("[...document.querySelectorAll('.panes > [role=separator]:not([hidden])')].map(e => e.className)");
+    assert.deepEqual(separators, expected.slice(1).map(panel => panel === "paper" ? "board-resizer" : "chat-divider"));
     assert.equal(await run("document.querySelectorAll('nav [aria-pressed=true]').length"), expected.length === 1 && expected[0] === "codex" ? 0 : 1);
   }
   async function capture(name) {
