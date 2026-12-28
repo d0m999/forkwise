@@ -371,6 +371,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (state.status === "denied") { fault("DENIED", q); return; }
       if (queue.current !== q) return;
       host.current?.syncReadOnly();
+      if (state.status === "failed" || state.status === "recover" || state.status === "conflict") setNotice("");
       setSaving(state);
     }, async () => {
       if (queue.current === q) await host.current?.restoreFailedGesture();
@@ -970,7 +971,12 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const copy = copyIndex === undefined ? undefined : queue.current?.copy(copyIndex);
   const deletedText = queue.current?.deletedText;
-  const savedText = deletedText && scene?.drawings.find(row => row.id === deletedText.source)?.native;
+  const resolveText = async (choice: "copy" | "keep" | "clear") => {
+    const q = queue.current;
+    if (!q) return;
+    await q.resolveText(choice);
+    if (q === queue.current && !q.paused) { setClosed(false); setError(""); }
+  };
   const target = copy?.kind === "body" ? scene?.cards.find(card => card.id === copy.card) : undefined;
   // 副本可跨版本、跨卡查看。用目标卡当前正文核对恢复能力，不依赖正在显示的写字板。
   useEffect(() => {
@@ -1019,8 +1025,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const retryCreation = t("先查回原请求，只有未提交时才会按原名称继续创建。",
     "Check the original request. Create with the original name only if it was not committed.");
   const creationError = creationFailure && t("创建结果尚未确认。", "Creation is unconfirmed.") + " (" + creationFailure + ")";
-  const feedback = media || error || notice || denied || closed ||
-    ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted;
+  const saveIssue = saving.status === "failed" || saving.status === "recover";
+  const feedback = media || error || notice || denied || closed || saveIssue || newRequest || unopened || restricted;
   const menus = scene && showCanvas && !focus && !queue.current?.paused && host.current?.commands.items(scene, t, setNotice);
   const saveCaption = {
     saved: t("已保存到本机", "Saved locally"), saving: t("正在保存", "Saving…"),
@@ -1284,8 +1290,9 @@ function Workbench({ root }: { root: HTMLElement }) {
           <button disabled={loadingImage || readOnly?.id === media.card || queue.current?.recovering(media.card, "body")} onClick={() => importImage(media, true)}>{t("重试插入", "Retry image")}</button>
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
+        {saveIssue && !denied && <span>{saveCaption[saving.status]}</span>}
         {feedback && (denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
-          : newRequest || unopened || restricted ? null : notice || saveCaption[indicator]))}
+          : newRequest || unopened || restricted || saveIssue ? null : notice || saveCaption[indicator]))}
         {restricted && <span>{t("暂时无法访问创建请求，已隐藏相关内容。", "Creation details are hidden until access is verified.")}</span>}
         {newRequest && <>
           <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
@@ -1318,23 +1325,32 @@ function Workbench({ root }: { root: HTMLElement }) {
     {deletedText && saving.status === "failed" && <Modal t={t} title={t("独立文字保存冲突", "Text save conflict")}
       close={() => setSaving({ status: "recover", error: saving.error })}>
       <section className="text-conflict" aria-label={t("独立文字保存冲突", "Text save conflict")}>
-        <label>{t("已保存的独立文字", "Saved text")}
-          <textarea readOnly value={savedText ? JSON.stringify(savedText, null, 2) : t("原文字已删除", "Original text deleted")} />
-        </label>
-        <label>{t("我的独立文字", "My text")}
-          <textarea readOnly value={deletedText.value.text.delta.map(part => part.insert).join("")} />
-        </label>
-        <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
-          deletedText.value.fontSize, deletedText.value.fontWeight, deletedText.value.color, deletedText.value.textAlign,
-        ].join(" / ")}</p>
-        <p>{t("位置与尺寸", "Position and size")} · {deletedText.value.xywh}</p>
-        <p>{t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
-        <button className="primary" onClick={() => {
-          const q = queue.current;
-          void q?.recoverTextCopy().then(() => {
-            if (q === queue.current && !q.paused) { setClosed(false); setError(""); }
-          });
-        }}>{t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
+        {[
+          { label: t("已保存的独立文字", "Saved text"), value: deletedText.savedText, empty: t("原文字已删除", "Original text deleted") },
+          { label: t("我的独立文字", "My text"), value: deletedText.value, empty: t("已清空", "Cleared") },
+        ].map(({ label, value, empty }) => <div key={label}>
+          <label>{label}<textarea readOnly value={value ? value.text.delta.map(part => part.insert).join("") : empty} /></label>
+          {value && <>
+            <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
+              value.fontSize, value.fontWeight, value.color, value.textAlign,
+            ].join(" / ")}</p>
+            <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
+          </>}
+        </div>)}
+        {deletedText.value ? <>
+          <p>{t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
+          <button className="primary" onClick={() => void resolveText("copy")}>
+            {t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
+        </> : <>
+          <p>{deletedText.linked
+            ? t("原文字已恢复并连有线，不能直接删除。", "The restored text has connectors and cannot be deleted here.")
+            : t("原文字已恢复。确认删除时，会先将已保存的文字向右下各偏移 24，另存为副本。",
+              "The text was restored. Deleting it will keep a copy 24 units right and down.")}</p>
+          <button className="primary" onClick={() => void resolveText("keep")}>
+            {t("保留已保存的文字", "Keep saved text")}</button>
+          <button disabled={deletedText.linked} onClick={() => void resolveText("clear")}>
+            {t("保留副本并删除原文字", "Keep a copy and delete the original")}</button>
+        </>}
       </section>
     </Modal>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>

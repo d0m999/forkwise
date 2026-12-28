@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { MAX_COMMAND } from "./bridge";
 import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, tree } from "./blocks";
 import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
-import { Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
+import { connectorVersions, Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
   type Revisions, type SavedCopy } from "./recovery";
 
@@ -15,7 +15,7 @@ type TextSnapshot = Record<string, unknown> & {
   xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
 };
 
-function textCopy(scene: Research, value: TextSnapshot) {
+function textCopy(scene: Research, value: TextSnapshot, remove?: string) {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, decodeBytes(scene.canvas.state));
@@ -24,10 +24,13 @@ function textCopy(scene: Research, value: TextSnapshot) {
     const [x, y, width, height] = JSON.parse(value.xywh);
     const xywh = JSON.stringify([x + 24, y + 24, width, height]);
     const model = new Y.Map<unknown>(Object.entries({ ...value, id, index: nextIndex(doc), xywh, text }));
-    elements(tree(doc).surface).set(id, model);
+    const shapes = elements(tree(doc).surface);
+    shapes.set(id, model);
     text.applyDelta(value.text.delta);
+    if (remove) shapes.delete(remove);
     return { type: "canvas.draw" as const, previous: scene.canvas.digest,
-      update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)), drawings: [{ id, value: projectDrawing(id, model) }] };
+      update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)),
+      drawings: [{ id, value: projectDrawing(id, model) }, ...(remove ? [{ id: remove, value: null }] : [])] };
   } finally { doc.destroy(); }
 }
 
@@ -166,7 +169,10 @@ export class SaveQueue {
   get deletedText() {
     if (!this.stopped?.textReviewed) return;
     const intent = this.textIntent();
-    if (intent?.value) return { ...intent, value: intent.value };
+    if (!intent) return;
+    const saved = this.scene.drawings.find(row => row.id === intent.source);
+    if (intent.value || saved) return { ...intent, saved, savedText: saved?.native as TextSnapshot | undefined,
+      linked: !!connectorVersions(this.scene.drawings, intent.source).length };
   }
 
   private textIntent() {
@@ -174,7 +180,7 @@ export class SaveQueue {
     if (!pending?.deletedText || pending.request.type !== "canvas.draw") return;
     const item = pending.request.drawings[0]!;
     const source = pending.copyOf?.id ?? item.id;
-    let value = pending.copyOf ? { ...item.value, id: source, xywh: pending.copyOf.xywh } : item.value;
+    let value = pending.copyOf?.clear ? null : pending.copyOf ? { ...item.value, id: source, xywh: pending.copyOf.xywh } : item.value;
     const gestures: string[] = [];
     // 只接管同一目标的连续完整快照。其他手势保留自己的原始依赖。
     for (const { commandId, op } of this.gestures.values()) {
@@ -186,15 +192,19 @@ export class SaveQueue {
     return { source, value: value as TextSnapshot | null, request: pending.request, gestures };
   }
 
+  private async retireText(intent: { request: Command; gestures: string[] }) {
+    await this.journal.remove(pendingSlot(intent.request), undefined, intent.gestures);
+    for (const id of intent.gestures) this.gestures.delete(id);
+  }
+
   private async reviewDeletedText() {
     const failure = this.stopped!;
     failure.textReviewed = false;
     await this.refresh();
     const intent = this.textIntent()!;
-    if (!intent.value) {
+    if (!intent.value && !this.scene.drawings.some(row => row.id === intent.source)) {
       // 本人已清空且远端已删除，原稿和后续删除在一个事务内结清，不再产生副本。
-      await this.journal.remove(pendingSlot(intent.request), undefined, intent.gestures);
-      for (const id of intent.gestures) this.gestures.delete(id);
+      await this.retireText(intent);
       this.stopped = undefined;
       return;
     }
@@ -202,24 +212,29 @@ export class SaveQueue {
     this.report({ status: "failed", error: failure.error });
   }
 
-  async recoverTextCopy() {
+  async resolveText(choice: "copy" | "keep" | "clear") {
     const deleted = this.deletedText, failure = this.stopped;
     if (!deleted || !failure) return;
+    if (choice === "copy" ? !deleted.value : deleted.value || !deleted.saved || choice === "clear" && deleted.linked) return;
     await this.enqueue(async () => {
       try {
-        // 读取失败不能改写原槽。只有用户明确恢复后才生成新身份，原子换槽后沿用新请求回查。
-        const seen = this.scene.drawings.find(row => row.id === deleted.source)?.versionId;
+        // 重新出现的原件可能又被编辑或接上了连线。先核对用户比较过的版本及姿态。
+        const seen = deleted.saved;
         failure.textReviewed = false;
         await this.refresh();
-        if (this.scene.drawings.find(row => row.id === deleted.source)?.versionId !== seen) {
-          failure.textReviewed = true;
-          this.stopped = failure;
-          this.report({ status: "failed", error: "CONFLICT" });
-          return;
-        }
+        const current = this.scene.drawings.find(row => row.id === deleted.source);
+        if (current?.versionId !== seen?.versionId || current?.item?.versionId !== seen?.item?.versionId ||
+            choice === "clear" && connectorVersions(this.scene.drawings, deleted.source).length) throw new Error("CONFLICT");
         failure.textReviewed = true;
-        const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, deleted.value) };
-        await this.send({ request, copyOf: { id: deleted.source, xywh: deleted.value.xywh } }, false, false, deleted);
+        if (choice === "keep") await this.retireText(deleted);
+        else {
+          // 确认清空时以当前权威原件制作副本。新建和删除属于同一命令、同一撤销步。
+          const value = deleted.value ?? current!.native as TextSnapshot;
+          const remove = choice === "clear" ? deleted.source : undefined;
+          const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, value, remove) };
+          const copyOf = { id: deleted.source, xywh: value.xywh, ...(remove && { clear: true as const }) };
+          await this.send({ request, copyOf }, false, false, deleted);
+        }
       } catch (error) {
         this.stopped ??= failure;
         throw error;

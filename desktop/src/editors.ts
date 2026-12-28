@@ -588,7 +588,7 @@ export class Editors {
     }, 45);
   }
 
-  private async settleGesture(next?: Research) {
+  private async settleGesture(next?: Research, confirmed?: Command) {
     // 按住时沿用按下前的版本和原生画布，等上游写完终点。下一笔只入队，不等它在本次回执后提交。
     while (this.held && !this.abort.signal.aborted) {
       await new Promise<void>(resume => { this.resumeUpdate = resume; });
@@ -603,7 +603,9 @@ export class Editors {
       const id = editor.element.id;
       // 在编对象在回执期间被外部删除时，必须趁旧 Y.Text 仍在，按旧摘要交出完整意图。
       // 新建或仍存在的文字继续编辑，前一笔回执不能提前结束本笔。
-      if (next && (!this.scene?.drawings.some(row => row.id === id) || next.drawings.some(row => row.id === id))) return true;
+      const acknowledged = this.scene?.drawings.some(row => row.id === id) ||
+        confirmed?.type === "canvas.draw" && confirmed.drawings.some(row => row.id === id && row.value?.type === "text");
+      if (next && (!acknowledged || next.drawings.some(row => row.id === id))) return true;
       this.finishText(editor, false);
       return true;
     }
@@ -617,7 +619,9 @@ export class Editors {
   }
 
   flushGesture() {
-    if (this.held || this.quick.id) return false;
+    if (this.held) return false;
+    // 切换研究和关闭窗口要排空已完成的手势，尚未点选目标的快连只撤下预览。
+    if (this.quick.id) this.resetTool();
     clearTimeout(this.boardTimer);
     this.resumeUpdate?.();
     this.resumeUpdate = undefined;
@@ -713,7 +717,7 @@ export class Editors {
       }
     }
     // 两次按下可能相隔不足 45 ms。让上一笔只包含自己的终点，不能在下一笔中途截取它。
-    if (!this.held && !editing?.isConnected) this.flushGesture();
+    if (!this.held && !editing?.isConnected && !this.quick.id) this.flushGesture();
     if (this.restoring) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -722,6 +726,13 @@ export class Editors {
     this.pressedSelection = undefined;
     const tool = this.gfx.tool.currentToolName$.value;
     const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
+    // 上游 ClickController 按 isPrimary 合成 click，主指针右键也会进入确认分支。
+    if (this.quick.id && event.button === 2) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.blockedPointer = event.pointerId;
+      return;
+    }
     // 上游箭头和合成单击也接收右键。中键点在普通画布上时仍交给临时平移。
     if (this.scene && (arrow || (!control && event.button !== 1 && ["affine:note", "frame"].includes(tool)))) {
       event.preventDefault();
@@ -1045,7 +1056,10 @@ export class Editors {
     if (active) await this.show(card);
   }
   hideInactive(canvas: boolean, board: boolean) {
-    if (!canvas) this.editor.std.event.active = false;
+    if (!canvas) {
+      if (this.quick.id) this.resetTool();
+      this.editor.std.event.active = false;
+    }
     const page = this.paper.querySelector("page-editor");
     if (page && !board) page.std.event.active = false;
   }
@@ -1149,7 +1163,7 @@ export class Editors {
 
   async update(scene: Research, command?: Command, settled?: Draft, confirmed?: string) {
     const old = this.scene!;
-    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(scene)) return;
+    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(scene, command)) return;
     // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
     if (confirmed) this.pendingGestures.delete(confirmed);
     this.scene = scene;

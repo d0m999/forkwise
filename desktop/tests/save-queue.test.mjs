@@ -100,7 +100,7 @@ test("文字确定删除先收口续写再发布，重开仅显式恢复一份�
   await reopened.retry();
   assert.equal(writes.length, 1);
   assert.deepEqual(reopened.deletedText.value, latest);
-  await reopened.recoverTextCopy();
+  await reopened.resolveText("copy");
   assert.equal(writes.length, 2);
   const copy = writes[1], { id, value: restored } = copy.drawings[0];
   assert.notEqual(id, value.id);
@@ -165,20 +165,81 @@ for (const scenario of ["本地同时删除", "刷新失败", "启用批次改�
       assert.deepEqual(queue.deletedText.value, value);
       return;
     }
-    await queue.recoverTextCopy();
+    await queue.resolveText("copy");
     assert.equal(states.at(-1).error, "CONFLICT");
     assert.equal(queue.canRetry, false);
     assert.equal(queue.canCancelCommand, false);
     assert.equal(queue.deletedText.source, "old");
     assert.equal(queue.deletedText.value.xywh, value.xywh);
     assert.equal(journal.size, 1);
-    await queue.recoverTextCopy();
+    await queue.resolveText("copy");
     assert.equal(writes.length, 3);
     assert.notEqual(writes[1].commandId, writes[2].commandId);
     assert.notEqual(writes[1].drawings[0].id, writes[2].drawings[0].id);
     assert.equal(writes[2].drawings[0].value.xywh, "[25,26,400,55]");
     assert.equal(journal.size, 0);
     assert.equal(await queue.drain(), true);
+  });
+}
+
+for (const choice of ["keep", "clear", "linked", "pose", "conflict"]) {
+  test("本地清空后远端已撤销删除，重新比较并明确处理 · " + choice, async t => {
+    const { queue, scene, journal, states, writes } = fixture(t, request => {
+      if (request.commandId === "first") throw new Error("TEXT_DELETED");
+      if (choice === "conflict" && writes.length === 2) throw new Error("CONFLICT");
+    });
+    const restored = { id: "old", type: "text", index: "a1", xywh: "[1,2,400,55]", fontWeight: "700",
+      text: { delta: [{ insert: "已恢复的原文" }] } };
+    const initial = canvasUpdate(undefined, doc => {
+      elements(tree(doc).surface).set("old", new Y.Map(Object.entries({ ...restored, text: new Y.Text("已恢复的原文") })));
+    });
+    scene.canvas = { state: Buffer.from(initial.bytes).toString("base64"), digest: "b".repeat(64) };
+    scene.drawings = [{ id: "old", kind: "shape", native: restored, versionId: "returned", item: { versionId: "pose" } }];
+    if (choice === "linked") scene.drawings.push({ id: "line", kind: "connector", versionId: "edge",
+      native: { source: { id: "old" }, target: { position: [0, 0] } } });
+    const op = value => ({ type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=", drawings: [{ id: "old", value }] });
+    const first = queue.command(op({ ...restored, text: { delta: [{ insert: "本地改稿" }] } }), queue.scene, "first");
+    await queue.command(op(null), queue.scene, "cleared");
+    await first;
+    assert.equal(await queue.drain(), false);
+    assert.deepEqual(queue.deletedText.savedText, restored);
+    assert.equal(queue.deletedText.value, null);
+    assert.equal(queue.canRetry, false);
+    assert.equal(journal.size, 2);
+    assert.equal(writes.length, 1);
+    if (choice === "pose") scene.drawings[0].item.versionId = "moved";
+    await queue.resolveText(choice === "keep" ? "keep" : "clear");
+    if (choice === "linked" || choice === "pose") {
+      assert.equal(writes.length, 1);
+      assert.equal(journal.size, 2);
+      assert.equal(queue.deletedText.linked, choice === "linked");
+      assert.equal(queue.deletedText.saved.item.versionId, choice === "linked" ? "pose" : "moved");
+      await queue.resolveText("keep");
+    }
+    if (choice === "conflict") {
+      assert.equal(states.at(-1).status, "failed");
+      assert.equal(queue.deletedText.value, null);
+      assert.equal(queue.deletedText.source, "old");
+      assert.equal(journal.size, 1);
+      await queue.resolveText("clear");
+    }
+    assert.equal(await queue.drain(), true);
+    assert.equal(journal.size, 0);
+    if (choice !== "clear" && choice !== "conflict") return assert.equal(writes.length, 1);
+    const command = writes.at(-1);
+    assert.equal(command.previous, scene.canvas.digest);
+    assert.equal(command.drawings.length, 2);
+    const { id, value } = command.drawings[0];
+    assert.notEqual(id, "old");
+    assert.deepEqual(value, { ...restored, id, index: "a2", xywh: "[25,26,400,55]" });
+    assert.deepEqual(command.drawings[1], { id: "old", value: null });
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    Y.applyUpdate(doc, initial.bytes);
+    Y.applyUpdate(doc, Buffer.from(command.update, "base64"));
+    const shapes = elements(tree(doc).surface);
+    assert.deepEqual([...shapes.keys()], [id]);
+    assert.deepEqual(shapes.get(id).get("text").toDelta(), restored.text.delta);
   });
 }
 

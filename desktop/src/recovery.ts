@@ -38,7 +38,7 @@ export interface Pending {
   // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
   deletedText?: true;
   // 副本的命令本身保留完整文字。再次冲突时按原坐标重新比较，不能重复偏移。
-  copyOf?: { id: string; xywh: string };
+  copyOf?: { id: string; xywh: string; clear?: true };
   draft?: Draft;
   revisions?: Revisions;
 }
