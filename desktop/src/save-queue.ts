@@ -48,7 +48,8 @@ export class SaveQueue {
   private continuousFrom: number;
   private readonly protected = new Set<Promise<void>>();
   private tail = Promise.resolve();
-  private stopped: { command?: Pending; draft?: Draft; gesture?: Gesture; error: string; unsent?: boolean; legacy?: boolean } | undefined;
+  private stopped: { command?: Pending; draft?: Draft; gesture?: Gesture; error: string; unsent?: boolean; legacy?: boolean;
+    textReviewed?: boolean } | undefined;
   private settlingDeletion = false;
   private timer = 0;
   private batchStart: number | undefined;
@@ -95,7 +96,7 @@ export class SaveQueue {
       // IndexedDB 按槽名遍历，随机命令号不是输入顺序。中途失败时还要逐个查完未处理的原请求。
       this.remaining = [...entries.pending].sort((a, b) => (a.draft?.generation ?? Infinity) - (b.draft?.generation ?? Infinity));
       const rejected = this.remaining.findIndex(p => p.deletedText);
-      if (rejected >= 0) this.stopped = { command: this.remaining.splice(rejected, 1)[0]!, error: "TEXT_DELETED" };
+      if (rejected >= 0) this.stopped = { command: this.remaining.splice(rejected, 1)[0]!, error: "TEXT_DELETED", textReviewed: true };
       this.unrecovered = true;
       this.report({ status: "recover", error: "RECOVERY" });
     } else this.status();
@@ -153,28 +154,52 @@ export class SaveQueue {
   get canCancelCommand() {
     const failure = this.stopped;
     if (failure?.gesture) return true;
-    if (this.settlingDeletion || !failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
+    if (this.settlingDeletion || !failure?.command || failure.command.deletedText ||
+        failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
       failure.command.request.type === "card.move" && failure.error === "INVALID_SIZE" ||
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED",
         "TAG_SCOPE_CHANGED", "TAG_NAME_CONFLICT", "INVALID_TAGS"].includes(failure.error));
   }
-  get canRetry() { return !this.stopped?.command?.deletedText && !this.settlingDeletion &&
+  get canRetry() { return !this.deletedText && !this.settlingDeletion &&
     (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
   get deletedText() {
+    if (!this.stopped?.textReviewed) return;
+    const intent = this.textIntent();
+    if (intent?.value) return { ...intent, value: intent.value };
+  }
+
+  private textIntent() {
     const pending = this.stopped?.command;
     if (!pending?.deletedText || pending.request.type !== "canvas.draw") return;
-    const source = pending.request.drawings[0]!;
-    let value = source.value;
+    const item = pending.request.drawings[0]!;
+    const source = pending.copyOf?.id ?? item.id;
+    let value = pending.copyOf ? { ...item.value, id: source, xywh: pending.copyOf.xywh } : item.value;
     const gestures: string[] = [];
     // 只接管同一目标的连续完整快照。其他手势保留自己的原始依赖。
     for (const { commandId, op } of this.gestures.values()) {
       const item = op.type === "canvas.draw" && op.drawings.length === 1 && op.drawings[0];
-      if (!item || item.id !== source.id || item.value?.type !== "text") break;
+      if (!item || item.id !== source || item.value && item.value.type !== "text") break;
       gestures.push(commandId);
       value = item.value;
     }
-    return { source: source.id, value: value as TextSnapshot, request: pending.request, gestures };
+    return { source, value: value as TextSnapshot | null, request: pending.request, gestures };
+  }
+
+  private async reviewDeletedText() {
+    const failure = this.stopped!;
+    failure.textReviewed = false;
+    await this.refresh();
+    const intent = this.textIntent()!;
+    if (!intent.value) {
+      // 本人已清空且远端已删除，原稿和后续删除在一个事务内结清，不再产生副本。
+      await this.journal.remove(pendingSlot(intent.request), undefined, intent.gestures);
+      for (const id of intent.gestures) this.gestures.delete(id);
+      this.stopped = undefined;
+      return;
+    }
+    failure.textReviewed = true;
+    this.report({ status: "failed", error: failure.error });
   }
 
   async recoverTextCopy() {
@@ -183,9 +208,18 @@ export class SaveQueue {
     await this.enqueue(async () => {
       try {
         // 读取失败不能改写原槽。只有用户明确恢复后才生成新身份，原子换槽后沿用新请求回查。
+        const seen = this.scene.drawings.find(row => row.id === deleted.source)?.versionId;
+        failure.textReviewed = false;
         await this.refresh();
+        if (this.scene.drawings.find(row => row.id === deleted.source)?.versionId !== seen) {
+          failure.textReviewed = true;
+          this.stopped = failure;
+          this.report({ status: "failed", error: "CONFLICT" });
+          return;
+        }
+        failure.textReviewed = true;
         const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, deleted.value) };
-        await this.send({ request }, false, false, deleted);
+        await this.send({ request, copyOf: { id: deleted.source, xywh: deleted.value.xywh } }, false, false, deleted);
       } catch (error) {
         this.stopped ??= failure;
         throw error;
@@ -319,11 +353,11 @@ export class SaveQueue {
       await Promise.all(this.protected);
     }
     // 权威删除合并到本地 Y.Doc 时会清空原 Y.Text。先收口回执期间的续写，再发布删除。
-    if (state.error === "TEXT_DELETED" && this.stopped?.command?.deletedText) {
-      try { await this.refresh(); }
+    if (this.stopped?.command?.deletedText && (state.error === "TEXT_DELETED" || state.error === "CONFLICT")) {
+      try { await this.reviewDeletedText(); return; }
       catch (error) {
         const code = errorCode(error);
-        state = { status: code === "DENIED" ? "denied" : "failed", error: code };
+        state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
       }
     }
     this.report(state);
@@ -376,10 +410,14 @@ export class SaveQueue {
               }
             } catch (failure) {
               // 复核失联时保留原错误和请求。明确失权则立即撤下当前研究，不等手势结束。
-              if (errorCode(failure) === "DENIED") code = "DENIED";
+              if (["DENIED", "ACTIVATION_CHANGED"].includes(errorCode(failure))) code = errorCode(failure);
             } finally { this.settlingDeletion = false; }
           }
-          await this.reportFailure({ status: code === "DENIED" ? "denied" : "failed", error: code });
+          await this.reportFailure({ status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code });
+          if (recovering && !this.paused) {
+            operation = () => this.resumeDrafts();
+            continue;
+          }
           return;
         }
       }
@@ -678,7 +716,8 @@ export class SaveQueue {
       // 登记原号或回查期间也可能撤权。已在途的请求仍按原回执结清。
       if (!prior && this.revoked) throw new Error("DENIED");
       const receipt = prior ?? await window.forkwise.applyCommand(request).catch(async error => {
-        if (request.type === "canvas.draw" && errorCode(error) === "TEXT_DELETED") {
+        const code = errorCode(error);
+        if (request.type === "canvas.draw" && (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT")) {
           pending.deletedText = true;
           await this.journal.put(pendingSlot(request), pending);
         }
@@ -734,7 +773,11 @@ export class SaveQueue {
     this.boundary();
     const failure = this.stopped;
     return this.enqueue(async () => {
-      if (failure?.command && (!failure.unsent || failure.legacy)) {
+      if (failure?.command?.deletedText) {
+        this.stopped = failure;
+        await this.reviewDeletedText();
+        if (this.paused) return;
+      } else if (failure?.command && (!failure.unsent || failure.legacy)) {
         await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
       }
       await this.resumeDrafts();

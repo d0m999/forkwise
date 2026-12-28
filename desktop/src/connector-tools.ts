@@ -2,7 +2,8 @@ import { EdgelessCRUDIdentifier } from "@blocksuite/affine-block-surface";
 import { EditorIconButton } from "@blocksuite/affine-components/toolbar";
 import { EdgelessLineStylesPanel } from "@blocksuite/affine-components/edgeless-line-styles-panel";
 import { connectorToolbarConfig, connectorToolbarExtension, ConnectorTool } from "@blocksuite/affine-gfx-connector";
-import { ConnectorElementModel, ConnectorMode, LineWidth, resolveColor, StrokeStyle } from "@blocksuite/affine-model";
+import { shapeToolbarExtension } from "@blocksuite/affine-gfx-shape";
+import { ConnectorElementModel, ConnectorMode, LineWidth, resolveColor, ShapeElementModel, StrokeStyle } from "@blocksuite/affine-model";
 import { DocModeProvider, EditPropsStore, ToolbarModuleExtension, type ToolbarContext, type LastProps } from "@blocksuite/affine-shared/services";
 import { ConnectorSchema } from "@blocksuite/affine-shared/utils";
 import { AffineToolbarWidget, toolbarWidget } from "@blocksuite/affine-widget-toolbar";
@@ -63,7 +64,7 @@ function watchLineWidth(host: HTMLElement) {
   };
 }
 
-// 原生浮栏只接管纯连线选区，卡片和混选不显示文档、分组或剪贴板命令。
+// 单选形状只开放原生连线入口，保留纯连线选区的编辑浮栏。
 class ConnectorToolbar extends AffineToolbarWidget {
   static override styles = css`
     ${AffineToolbarWidget.styles}
@@ -84,9 +85,18 @@ class ConnectorToolbar extends AffineToolbarWidget {
   override connectedCallback() {
     super.connectedCallback();
     this.disposables.add(watchLineWidth(this.toolbar));
+    const observe = new MutationObserver(() => {
+      if (this.toolbar.querySelector('[data-testid="draw-connector"]') || this.toolbar.style.translate) {
+        this.dispatchEvent(new Event("fw-project-overlays", { bubbles: true, composed: true }));
+      }
+    });
+    observe.observe(this.toolbar, { childList: true, attributes: true, attributeFilter: ["style", "data-open"] });
+    this.disposables.add(() => observe.disconnect());
   }
   override updateWithSurface(ctx: ToolbarContext, active: boolean, ids: string[]) {
-    super.updateWithSurface(ctx, active && ids.every(id => ctx.gfx.getElementById(id) instanceof ConnectorElementModel), ids);
+    const model = ids.length === 1 && ctx.gfx.getElementById(ids[0]!);
+    const shape = model instanceof ShapeElementModel && !model.group && !model.isLocked();
+    super.updateWithSurface(ctx, active && (shape || ids.every(id => ctx.gfx.getElementById(id) instanceof ConnectorElementModel)), ids);
   }
 }
 customElements.define("fw-connector-toolbar", ConnectorToolbar);
@@ -151,7 +161,34 @@ const connector = ToolbarModuleExtension({
   },
 });
 
+const shape = ToolbarModuleExtension({
+  id: BlockFlavourIdentifier("affine:surface:shape"),
+  config: {
+    when: ctx => ctx.elementsMap$.value.has("affine:surface:shape"),
+    actions: [{
+      id: "a.draw-connector",
+      content(ctx) {
+        const [source] = ctx.getSurfaceModelsByType(ShapeElementModel);
+        if (!source) return null;
+        const start = (event: MouseEvent) => {
+          event.stopPropagation();
+          if (ctx.readonly || !ctx.gfx.selection.has(source.id)) return;
+          const point = ctx.gfx.viewport.toViewCoordFromClientCoord([event.x, event.y]);
+          const mode = ctx.std.get(EditPropsStore).lastProps$.peek().connector.mode;
+          ctx.store.captureSync();
+          ctx.gfx.tool.setTool(ConnectorTool, { mode });
+          ctx.gfx.tool.get(ConnectorTool).quickConnect(point, source);
+        };
+        const label = document.documentElement.lang === "en" ? "Draw connector" : "绘制连线";
+        return html`<editor-icon-button data-testid="draw-connector" aria-label=${label}
+          .tooltip=${label} @click=${start}>${ConnectorCIcon()}</editor-icon-button>`;
+      },
+    }],
+  },
+});
+
 export function connectorExtension(ext: ExtensionType) {
+  if (ext === shapeToolbarExtension) return shape;
   return ext === connectorToolbarExtension ? connector : ext === toolbarWidget ? widget : ext;
 }
 

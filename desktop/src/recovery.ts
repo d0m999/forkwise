@@ -37,6 +37,8 @@ export interface Pending {
   request: Command;
   // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
   deletedText?: true;
+  // 副本的命令本身保留完整文字。再次冲突时按原坐标重新比较，不能重复偏移。
+  copyOf?: { id: string; xywh: string };
   draft?: Draft;
   revisions?: Revisions;
 }
@@ -103,10 +105,11 @@ export class Recovery {
     if (current?.generation === draft.generation && current.group === draft.group) await store.delete(key);
   }
 
-  async remove(slot: string, draft?: Draft) {
+  async remove(slot: string, draft?: Draft, gestures?: string[]) {
     const tx = (await database).transaction("entries", "readwrite", { durability: "strict" });
     if (draft) await this.removeDraft(tx.store, draft);
     else await tx.store.delete(this.key(slot));
+    for (const id of gestures ?? []) await tx.store.delete(this.key(gestureSlot(id)));
     await tx.done;
   }
 }

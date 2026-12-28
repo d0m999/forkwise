@@ -200,6 +200,7 @@ export class Editors {
   private previewTimer = 0;
   private held = false;
   private draftLine: string | undefined;
+  private readonly quick: { id: string | undefined } = { id: undefined };
   private blockedPointer: number | undefined;
   private changed = false;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
@@ -302,7 +303,7 @@ export class Editors {
         },
       }),
     });
-    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked), PendingLayer, editorTheme, cardInteraction,
+    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked, this.quick), PendingLayer, editorTheme, cardInteraction,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
@@ -448,6 +449,15 @@ export class Editors {
     canvas.addEventListener("dblclick", this.doubleClick, options);
     canvas.addEventListener("keydown", this.guard, options);
     canvas.addEventListener("cut", this.guard, options);
+    window.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || canvas.hidden ||
+          document.querySelector("dialog:modal") || event.target !== document.body &&
+            (!(event.target instanceof Node) || !canvas.contains(event.target))) return;
+      if (!this.quick.id && !(event.target === document.body && tool.currentToolName$.peek() === "frame")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.resetTool();
+    }, options);
     // 工具栏先处理自身的 Tab，再阻止 document 上的画布快捷键吞掉浏览器焦点移动。
     canvas.addEventListener("keydown", event => {
       if (event.key !== "Tab" || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey ||
@@ -570,7 +580,7 @@ export class Editors {
     if (!this.changed && !this.resumeUpdate) return;
     clearTimeout(this.boardTimer);
     this.boardTimer = window.setTimeout(() => {
-      if (!this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
+      if (!this.quick.id && !this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
       else {
         this.resumeUpdate?.();
         this.resumeUpdate = undefined;
@@ -578,13 +588,25 @@ export class Editors {
     }, 45);
   }
 
-  private async settleGesture(preserveEditor = false) {
+  private async settleGesture(next?: Research) {
     // 按住时沿用按下前的版本和原生画布，等上游写完终点。下一笔只入队，不等它在本次回执后提交。
     while (this.held && !this.abort.signal.aborted) {
       await new Promise<void>(resume => { this.resumeUpdate = resume; });
     }
     if (this.abort.signal.aborted) return false;
-    if (preserveEditor && this.canvas.querySelector("edgeless-text-editor")) return true;
+    if (this.quick.id) {
+      if (next) return true;
+      this.resetTool();
+    }
+    const editor = this.canvas.querySelector("edgeless-text-editor");
+    if (editor) {
+      const id = editor.element.id;
+      // 在编对象在回执期间被外部删除时，必须趁旧 Y.Text 仍在，按旧摘要交出完整意图。
+      // 新建或仍存在的文字继续编辑，前一笔回执不能提前结束本笔。
+      if (next && (!this.scene?.drawings.some(row => row.id === id) || next.drawings.some(row => row.id === id))) return true;
+      this.finishText(editor, false);
+      return true;
+    }
     return this.flushGesture();
   }
 
@@ -595,7 +617,7 @@ export class Editors {
   }
 
   flushGesture() {
-    if (this.held) return false;
+    if (this.held || this.quick.id) return false;
     clearTimeout(this.boardTimer);
     this.resumeUpdate?.();
     this.resumeUpdate = undefined;
@@ -786,7 +808,7 @@ export class Editors {
     if (pan && pan.id !== event.pointerId) return;
     if (pan && event.type === "pointerup" && event.button === 0) this.panTo(pan, event);
     if (event.type === "pointercancel" || this.gfx.tool.dragging$.value) this.pressedSelection = undefined;
-    if (event.type === "pointercancel" && this.draftLine) this.cancelLine();
+    if (event.type === "pointercancel" && (this.draftLine || this.quick.id)) this.cancelLine();
     this.draftLine = undefined;
     this.held = false;
     this.pan = this.lastDrag = undefined;
@@ -797,12 +819,6 @@ export class Editors {
     this.placementPoint = undefined;
     const pressed = this.pressedSelection;
     this.pressedSelection = undefined;
-    if (this.scene && event.composedPath().some(e => e instanceof Element && e.matches('[data-testid="draw-connector"]'))) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      this.events.unavailableTool();
-      return;
-    }
     if (this.gfx.tool.currentToolName$.value !== "default") return;
     const placement = this.events.placement();
     const direct = event.composedPath().find(el => el instanceof Element && el.matches(".more-tags"));
@@ -1133,7 +1149,7 @@ export class Editors {
 
   async update(scene: Research, command?: Command, settled?: Draft, confirmed?: string) {
     const old = this.scene!;
-    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(true)) return;
+    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(scene)) return;
     // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
     if (confirmed) this.pendingGestures.delete(confirmed);
     this.scene = scene;
@@ -1158,6 +1174,7 @@ export class Editors {
       // 标题增高与在途拖动合并时，原生时钟决定暂时显示哪一组姿势和标签。
       // 下一笔从实际合并帧比较；已受保护的原始手势与确认版本均不改写。
       const frame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
+      if (this.quick.id) frame?.drawings.delete(this.quick.id);
       const editing = this.canvas.querySelector("edgeless-text-editor")?.element.id;
       if (frame && editing) {
         // 前一笔回执不提交正在编辑的文字，也不能把中间输入并入下一笔比较基准。

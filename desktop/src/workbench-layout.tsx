@@ -172,6 +172,10 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const rowLeft = stack ? 8 : start, rowRight = (stack ? available : right) - 6;
       const styleSlot = Math.min(styleWidth, Math.max(46, rowRight - rowLeft - 52));
       const actionSlot = rowRight - rowLeft - styleSlot - (styles ? 6 : 0);
+      // 宽栏没有滚动余量时 Chromium 也会记住上次的吸附项。展开样式收窄后保留原首项，
+      // 正在键盘操作或用户已横滚的栏位仍跟随原有焦点和偏移。
+      const atStart = actions && !actions.contains(document.activeElement) && actions.scrollLeft === 0 &&
+        actions.offsetWidth > actionSlot;
       const compact = !!menu && menu.top - bounds.top >= 54 && !nav &&
         size.height - reserve - topEdge < (feedback ? 162 : 100);
       const vars = { "tool-inset": canvasWidth - available, "tool-width": available, "dock-width": side,
@@ -185,6 +189,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
         if (root.style.getPropertyValue("--" + name) !== unit) root.style.setProperty("--" + name, unit);
       }
       if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
+      if (atStart && actions.scrollLeft) actions.scrollLeft = 0;
       const items = [];
       const conflict = arrangeMore(canvas, projectCanvas(canvas, available, dock, arrangeZoom));
       let missingWidth = Math.max(0, dockWidth - available);

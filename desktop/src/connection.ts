@@ -68,6 +68,7 @@ export class LocalService {
   }
 
   setWritable(allowed: boolean) {
+    if (allowed === !!this.grant) return;
     this.grant = allowed ? randomBytes(16).toString("hex") : "";
     if (this.current?.child.connected) this.current.child.send({ grant: this.grant });
   }

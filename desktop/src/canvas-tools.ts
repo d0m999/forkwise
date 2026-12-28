@@ -98,7 +98,7 @@ const pen = SeniorToolExtension("pen", ({ block }) => ({
   content: html`<edgeless-pen-tool-button .edgeless=${block}></edgeless-pen-tool-button>`,
 }));
 
-export function canvasTools(extensions: ExtensionType[], locked: () => boolean) {
+export function canvasTools(extensions: ExtensionType[], locked: () => boolean, quick: { id: string | undefined }) {
   // 原生工具完成创建后先清理预览并选中新对象。锁定只在这一步之后复用原来的路径或形状。
   function repeat(tool: ShapeTool | ConnectorTool) {
     if (!locked() || tool.controller.currentToolName$.peek() !== "default" || tool.gfx.selection.selectedIds.length !== 1) return;
@@ -110,6 +110,26 @@ export function canvasTools(extensions: ExtensionType[], locked: () => boolean) 
     override dragEnd() { super.dragEnd(); repeat(this); }
   }
   class DrawingConnector extends ConnectorTool {
+    override quickConnect(...args: Parameters<ConnectorTool["quickConnect"]>) {
+      super.quickConnect(...args);
+      quick.id = this["_connector"]?.id;
+    }
+    override pointerDown(event: PointerEventState) {
+      // 触控落点之前可以没有悬停事件。按真实落点重新计算绑定及源端锚点。
+      if (quick.id) this.pointerMove(event);
+      else super.pointerDown(event);
+    }
+    override click() {
+      if (quick.id && this["_connector"]?.target.id) quick.id = undefined;
+      super.click();
+    }
+    override deactivate() {
+      // 上游一旦悬停命中就会保留草稿。只有点击确认的绑定可以留下来。
+      const pending = quick.id;
+      quick.id = undefined;
+      super.deactivate();
+      if (pending && this.gfx.surface?.getElementById(pending)) this.gfx.surface.deleteElement(pending);
+    }
     override dragEnd() { super.dragEnd(); repeat(this); }
   }
   return extensions.filter(ext => ext !== EraserTool && ext !== DblClickAddEdgelessText && !EdgelessElementToolbarExtension.includes(ext))
@@ -264,6 +284,11 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
 
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
 export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
+  // 缩放弹层窄到一格时保留浏览器原生横滚，不把同一滚轮再交给 Edgeless 平移。
+  canvas.addEventListener("wheel", event => {
+    if (event.composedPath().some(node => node instanceof HTMLElement &&
+        node.matches(".edgeless-zoom-toolbar-container") && node.scrollWidth > node.clientWidth)) event.stopPropagation();
+  }, { capture: true, signal });
   const frames = gfx.std.get(EdgelessFrameManagerIdentifier);
   frames.createFrameOnViewportCenter = unavailable;
   frames.createFrameOnElements = () => { unavailable(); return undefined; };

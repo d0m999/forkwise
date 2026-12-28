@@ -59,8 +59,9 @@ function fixture(t, apply) {
     for (const id of settle?.gestures ?? []) journal.delete("gesture:" + id);
     if (settle?.draft) await queue.journal.remove("draft:" + settle.draft.kind + ":" + settle.draft.card, settle.draft);
   };
-  queue.journal.remove = async (key, draft) => {
+  queue.journal.remove = async (key, draft, gestures) => {
     const saved = journal.get(key);
+    for (const id of gestures ?? []) journal.delete("gesture:" + id);
     if (!draft || (saved?.generation === draft.generation && saved.group === draft.group)) journal.delete(key);
   };
   const title = (card, text) => { queue.type(card, "title", text, []); queue.boundary(); };
@@ -124,6 +125,62 @@ test("文字确定删除先收口续写再发布，重开仅显式恢复一份�
   assert.equal(journal.size, 0);
   assert.equal(await reopened.drain(), true);
 });
+
+for (const scenario of ["本地同时删除", "刷新失败", "启用批次改变", "副本冲突"]) {
+  test("确定删除的独立文字 · " + scenario, async t => {
+    const { queue, journal, scene, writes, states } = fixture(t, request => {
+      if (request.drawings[0].id === "old") throw new Error("TEXT_DELETED");
+      if (writes.length === 2) throw new Error("CONFLICT");
+    });
+    scene.canvas = { state: Buffer.from(canvasUpdate(undefined, () => {}).bytes).toString("base64"), digest: "b".repeat(64) };
+    const value = { id: "old", type: "text", index: "a1", xywh: "[1,2,400,55]", text: { delta: [{ insert: "原稿" }] } };
+    const op = text => ({ type: "canvas.draw", previous: queue.scene.canvas.digest,
+      update: "AAA=", drawings: [{ id: "old", value: text }] });
+    const read = window.forkwise.readResearch;
+    if (scenario === "刷新失败" || scenario === "启用批次改变") {
+      window.forkwise.readResearch = async () => { throw new Error(scenario === "刷新失败" ? "OFFLINE" : "ACTIVATION_CHANGED"); };
+    }
+    const first = queue.command(op(value), queue.scene, "first");
+    if (scenario === "本地同时删除") await queue.command(op(null), queue.scene, "remove");
+    await first;
+    if (scenario === "本地同时删除") {
+      assert.equal(await queue.drain(), true);
+      assert.equal(writes.length, 1);
+      assert.equal(journal.size, 0);
+      assert.equal(queue.deletedText, undefined);
+      return;
+    }
+    if (scenario !== "副本冲突") {
+      assert.equal(queue.deletedText, undefined);
+      assert.equal(journal.get("pending:first").deletedText, true);
+      assert.equal(writes.length, 1);
+      if (scenario === "启用批次改变") {
+        assert.deepEqual(states.at(-1), { status: "denied", error: "ACTIVATION_CHANGED" });
+        return;
+      }
+      assert.equal(states.at(-1).error, "OFFLINE");
+      window.forkwise.readResearch = read;
+      await queue.retry();
+      assert.equal(writes.length, 1);
+      assert.deepEqual(queue.deletedText.value, value);
+      return;
+    }
+    await queue.recoverTextCopy();
+    assert.equal(states.at(-1).error, "CONFLICT");
+    assert.equal(queue.canRetry, false);
+    assert.equal(queue.canCancelCommand, false);
+    assert.equal(queue.deletedText.source, "old");
+    assert.equal(queue.deletedText.value.xywh, value.xywh);
+    assert.equal(journal.size, 1);
+    await queue.recoverTextCopy();
+    assert.equal(writes.length, 3);
+    assert.notEqual(writes[1].commandId, writes[2].commandId);
+    assert.notEqual(writes[1].drawings[0].id, writes[2].drawings[0].id);
+    assert.equal(writes[2].drawings[0].value.xywh, "[25,26,400,55]");
+    assert.equal(journal.size, 0);
+    assert.equal(await queue.drain(), true);
+  });
+}
 
 test("空闲 399/400 ms、连续输入 1999/2000 ms 精确分批，输入法组合期间不提交", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

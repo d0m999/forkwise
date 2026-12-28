@@ -58,6 +58,26 @@ async function fixture(t, listening = true) {
   return { service, calls, workers };
 }
 
+test("连续可写时不轮换窗口凭据，隐藏后停止写入，重新显示才重新授权", async t => {
+  const { service, workers, calls } = await fixture(t);
+  const sent = t.mock.method(workers[0], "send");
+  service.setWritable(true);
+  assert.equal(sent.mock.callCount(), 0);
+  service.setWritable(false);
+  service.setWritable(false);
+  await assert.rejects(service.request("write", {}), /DENIED_HIDDEN/);
+  assert.equal(calls.length, 0);
+  assert.equal(sent.mock.callCount(), 1);
+  assert.equal(sent.mock.calls[0].arguments[0].grant, "");
+  service.setWritable(true);
+  service.setWritable(true);
+  assert.equal(sent.mock.callCount(), 2);
+  assert.ok(sent.mock.calls[1].arguments[0].grant);
+  const write = service.request("write", {});
+  calls[0].reply(200);
+  await write;
+});
+
 for (const order of ["先写入", "先探测", "超时回调前读完"]) {
   test("繁忙时探针超时，等同会话业务完成后重新核对 204 · " + order, async t => {
     const { service, calls, workers } = await fixture(t);

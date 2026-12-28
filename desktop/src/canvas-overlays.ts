@@ -73,6 +73,8 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   occupied.push(...fixed);
   const controls = root.querySelector<HTMLElement>(".card-tools, .title-anchor");
   const feedback = root.querySelector<HTMLElement>(".feedback");
+  const floating = canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar");
+  const connect = floating?.matches("[data-open]") && floating.querySelector('[data-testid="draw-connector"]');
   const conflicts: { items: string[]; missingWidth: number; missingHeight: number } = { items: [], missingWidth: 0, missingHeight: 0 };
   function report(item: string, gap: { missingWidth: number; missingHeight: number }) {
     conflicts.items.push(item);
@@ -82,7 +84,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   const cards: DOMRect[] = [];
   const textBoxes = new Set<DOMRect>();
   let selected: DOMRect | undefined;
-  if (controls || feedback) {
+  if (controls || feedback || connect) {
     for (const card of canvas.querySelectorAll<HTMLElement>(".reference-card")) {
       const rect = card.getBoundingClientRect();
       if (!rect.width || !rect.height || !overlaps(rect, bounds)) continue;
@@ -110,7 +112,21 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       for (const node of (handles.shadowRoot ?? handles).querySelectorAll(".line-controller:not(.line-controller-hidden), .edgeless-auto-complete-arrow")) add(node, occupied);
     }
   }
-  add(canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar"), occupied);
+  if (floating && connect) {
+    // 上游 transform 跟随选区，工作台只用独立的 translate 避开固定工具和可操作的把手。
+    const wanted = floating.getBoundingClientRect();
+    const [dx = 0, dy = 0] = floating.style.translate ? floating.style.translate.split(" ").map(parseFloat) : [];
+    wanted.x -= dx;
+    wanted.y -= dy;
+    let result = fitOverlay(bounds, [...occupied, ...cards], wanted);
+    if (!result.box) result = fitOverlay(bounds, occupied, wanted);
+    if (!result.box) report("draw-connector", result);
+    const slot = result.box;
+    const translate = slot ? `${slot.x - wanted.x}px ${slot.y - wanted.y}px` : "";
+    if (Math.abs((slot?.x ?? wanted.x) - wanted.x - dx) >= .01 ||
+        Math.abs((slot?.y ?? wanted.y) - wanted.y - dy) >= .01) floating.style.translate = translate;
+  } else if (floating?.style.translate) floating.style.removeProperty("translate");
+  add(floating, occupied);
   const zoom = arrangeZoom(canvas, frame);
   if (zoom) report(zoom.item, zoom);
   // 当标题本身大于整个可见区时，保留完整操作位和固定工具，冲突需要随平移重新计算。
