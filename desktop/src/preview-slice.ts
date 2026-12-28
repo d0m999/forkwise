@@ -25,10 +25,10 @@ const unit = "(?:" + calendar + "|" + letter + "{1,8}(?![\\p{L}\\p{M}\\p{No}⁺�
 const prose = /(?!\s+(?:[Tt]he|a|an|and|or|of|for|to|is|was|were|are|[Ww]e|[Tt]hey|[Oo]ur|with|from|by|at|will|has|have|had|saw|[Rr]evenue|[Ee]arnings|[Ss]ales|[Pp]rofits?)\b)/u.source;
 const currency = "(?:\\p{Sc}|人民币|美元|欧元|日元|港币|港元|RMB|" + Intl.supportedValuesOf("currency").join("|") + ")";
 const sign = /(?:[+＋−–－-]\s*)?/u.source;
-// 空格只连接完整的三位数组，避免把并列年份或换行后的数字并入前一项。
-const integer = /(?:\p{Nd}{1,3}(?:[ \u00a0\u202f]\p{Nd}{3})+(?!\p{Nd})|\p{Nd}+(?:[,，]\p{Nd}+)*)/u.source;
-const exponent = /(?:(?:[eE]|[ \u00a0\u202f]*×[ \u00a0\u202f]*10\^)[+＋−－-]?\p{Nd}+|(?:[ \u00a0\u202f]*×[ \u00a0\u202f]*10)?[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u.source;
-const number = integer + /(?:[.．]\p{Nd}+)?/u.source + exponent;
+// 只保护显示边界，不推断小数点或分组符的地域含义。空格和撇号只连接完整三位组。
+const numericCore = /(?:\p{Nd}{1,3}(?:[\p{Zs}'’]\p{Nd}{3})+(?!\p{Nd})|\p{Nd}+)(?:[.,，．٫٬]\p{Nd}+)*/u.source;
+const exponent = /(?:(?:[eE]|\p{Zs}*×\p{Zs}*10\^)[+＋−－-]?\p{Nd}+|(?:\p{Zs}*×\p{Zs}*10)?[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?/u.source;
+const number = numericCore + exponent;
 const compound = "(?:" + prose + "\\s*" + unit + ")?(?:\\s*" + operator + "\\s*(?:" + number + "\\s*)?" + unit + ")*";
 const value = sign + "(?:" + currency + "\\s*" + sign + ")?" + number;
 const amount = value + "(?:\\s*(?:[十百千]?[万萬]?[亿億]|[十百千]?[万萬]|[十百千](?!瓦)))?" + compound;

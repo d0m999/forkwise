@@ -1224,7 +1224,7 @@ test("只调宽按新标题和标签增高，保留手调下限，撤销重做�
   assert.deepEqual(f.body(), body);
 });
 
-for (const [rule, value, cut] of [[4, "30 m²", "30 m"], [5, "1\u202f200 万元", "1"]]) {
+for (const [rule, value, cut] of [[4, "30 m²", "30 m"], [5, "1\u202f200 万元", "1"], [6, "1\u202f234,56 €", "1\u202f234"]]) {
   test("同版正文的旧规则片段失效，按需重建后可复用 " + rule, async t => {
     const prefix = "甲".repeat(600 - cut.length);
     const f = fixture(t);
