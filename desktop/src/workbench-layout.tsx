@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
 import { arrangeMore, arrangeTooltip, arrangeZoom } from "./canvas-tools";
@@ -316,27 +316,30 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
 export function useReadingPosition(viewport: React.RefObject<HTMLElement | null>, identity: string) {
   const anchor = useRef<{ range: Range; fraction: number } | "end">(undefined);
   const restored = useRef<{ width: number; height: number; top: number }>(undefined);
+  // 查找与尺寸变化可能落在同一帧。先接管锚点，再滚动，无须等待 scroll 事件。
+  const restore = useCallback((match?: Range) => {
+    const paper = viewport.current!;
+    if (match) anchor.current = { range: match, fraction: 0.5 };
+    const width = paper.clientWidth, height = paper.clientHeight;
+    if (!width || !height) { restored.current = undefined; return; }
+    const point = anchor.current;
+    if (point === "end") paper.scrollTop = paper.scrollHeight;
+    else if (point && paper.contains(point.range.startContainer)) {
+      const rect = point.range.getBoundingClientRect();
+      if (rect.height) paper.scrollTop += rect.top + rect.height / 2 - paper.getBoundingClientRect().top - height * point.fraction;
+    }
+    restored.current = { width, height, top: paper.scrollTop };
+  }, [viewport]);
   useLayoutEffect(() => {
     const paper = viewport.current!;
     anchor.current = undefined;
     paper.scrollTop = 0;
-    const restore = () => {
-      const width = paper.clientWidth, height = paper.clientHeight;
-      if (!width || !height) { restored.current = undefined; return; }
-      const point = anchor.current;
-      if (point === "end") paper.scrollTop = paper.scrollHeight;
-      else if (point && paper.contains(point.range.startContainer)) {
-        const rect = point.range.getBoundingClientRect();
-        if (rect.height) paper.scrollTop += rect.top + rect.height / 2 - paper.getBoundingClientRect().top - height * point.fraction;
-      }
-      restored.current = { width, height, top: paper.scrollTop };
-    };
-    const observer = new ResizeObserver(restore);
+    const observer = new ResizeObserver(() => restore());
     observer.observe(paper);
     restore();
     return () => observer.disconnect();
-  }, [identity, viewport]);
-  return () => {
+  }, [identity, viewport, restore]);
+  const rememberReading = () => {
     // 浏览器可能在尺寸通知前先夹回越界的 scrollTop。只记录同一版布局上新滚到的位置。
     const paper = viewport.current!, prior = restored.current;
     if (!prior || prior.width !== paper.clientWidth || prior.height !== paper.clientHeight || prior.top === paper.scrollTop) return;
@@ -349,6 +352,7 @@ export function useReadingPosition(viewport: React.RefObject<HTMLElement | null>
     anchor.current = range && rect?.height && paper.contains(range.startContainer)
       ? { range, fraction: (rect.top + rect.height / 2 - top) / prior.height } : undefined;
   };
+  return { rememberReading, locateMatch: restore };
 }
 
 export function Divider({ kind, label, left, width, maximum, preview, commit }: {

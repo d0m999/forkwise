@@ -549,7 +549,14 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   canvas.addEventListener("click", event => {
     if (canvas.hidden || menuFrame !== undefined) return;
     const basket = toolBasket();
-    if (basket && event.composedPath().includes(basket)) menuFrame = requestAnimationFrame(placeMenu);
+    if (!basket || !event.composedPath().includes(basket)) return;
+    const active = document.activeElement;
+    menuFrame = requestAnimationFrame(() => {
+      // 工具篮的拖动入口会阻止按下时转焦。实际展开后把 Esc 交回原生菜单。
+      if (basket.popper && active instanceof HTMLButtonElement && !canvas.contains(active) &&
+          active === document.activeElement && !canvas.hidden) gfx.std.host.focus({ preventScroll: true });
+      placeMenu();
+    });
   }, { capture: true, signal });
   signal.addEventListener("abort", () => { resize.unsubscribe(); stopMenu(); });
 

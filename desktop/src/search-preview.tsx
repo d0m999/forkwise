@@ -128,9 +128,9 @@ export function SearchPreview({ q, t, row, index, scroll }: Context & {
 }
 
 // 原生编辑区通过 CSS Highlight 标记 DOM Range，不改写富文本、选区或 Yjs 文档。
-export function WritingMatches({ row, index, paper, t, move, close }: {
+export function WritingMatches({ row, index, paper, t, locate, move, close }: {
   row: Match; index: number; paper: React.RefObject<HTMLDivElement | null>; t: Translate;
-  move(index: number): void; close(): void;
+  locate(range: Range): void; move(index: number): void; close(): void;
 }) {
   useLayoutEffect(() => {
     const viewport = paper.current!;
@@ -179,8 +179,7 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
         if (range) (i === index ? current : other).add(range);
         if (!positioned && i === index && target) {
           if (range && range.getClientRects().length) {
-            const box = range.getBoundingClientRect();
-            viewport.scrollTop += box.top - viewport.getBoundingClientRect().top - viewport.clientHeight / 2;
+            locate(range);
             positioned = true;
           } else target.scrollIntoView({ block: "center" });
         }
@@ -202,7 +201,7 @@ export function WritingMatches({ row, index, paper, t, move, close }: {
       CSS.highlights.delete("forkwise-hits");
       CSS.highlights.delete("forkwise-current");
     };
-  }, [paper, index, row]);
+  }, [paper, index, row, locate]);
   return <div className="writing-find">
     <button disabled={!index} onClick={() => move(index - 1)}>{t("上一处", "Previous")}</button>
     {index + 1} / {row.bodyHits.length}

@@ -348,6 +348,17 @@ main:has(.canvas[hidden] + .paper:not([hidden])) {
     & .paper > :is(.affine-page-viewport, .original-body) { margin-top: 4px; }
   }
 }
+/* 288px 高时重连和重试各占一行。收紧间隔，保留上区和正文各 44px。 */
+@media (max-height: 309px) and (max-width: 560px) {
+  main:has(.canvas[hidden] + .paper:not([hidden])):has(> .feedback):has(> .service button) {
+    & .topbar { top: 4px; }
+    & .topbar nav { top: 50px; }
+    & .paper { padding-top: 102px; }
+    & .paper > header { max-height: max(44px, 100% - 44px); }
+    & .paper > :is(.affine-page-viewport, .original-body) { margin-top: 0; }
+    & > .service { padding-block: 0; bottom: 0; }
+  }
+}
 /* 全屏对话的草稿靠底排列，反馈和连接状态各占一行，矮窗滚动草稿。 */
 main:has(.canvas[hidden] + .paper[hidden]) .draft-body { overflow-y: auto; }
 main:has(.canvas[hidden] + .paper[hidden] + .codex:not([hidden])):has(> .feedback) {

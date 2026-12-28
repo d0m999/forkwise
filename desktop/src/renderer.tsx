@@ -776,7 +776,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (target.editor === host.current && canvas.current && !canvas.current.hidden) target.editor.locate(target.card);
     });
   }, [lookup, showCanvas]);
-  const rememberReading = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard);
+  const { rememberReading, locateMatch } = useReadingPosition(paper, scope + ":" + writing + ":" + openFromCard);
   function rememberBoard(value?: number) {
     if (!layout.saveBoard(value)) setNotice(t("写字板宽度未能保存，当前宽度仍保留。", "Could not save the board width. The current width is retained."));
   }
@@ -1176,7 +1176,7 @@ function Workbench({ root }: { root: HTMLElement }) {
             })}
           </div>}
           {showPage && find && find.row.cardId === written?.id && find.row.bodyVersion === written.body.versionId && !readOnly &&
-            <WritingMatches row={find.row} index={find.index} paper={paper} t={t}
+            <WritingMatches row={find.row} index={find.index} paper={paper} t={t} locate={locateMatch}
               move={index => setFind({ ...find, index })} close={() => setFind(undefined)}/>}
         </header>
         {deleted && <div className="deletion">
