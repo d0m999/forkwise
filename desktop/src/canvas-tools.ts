@@ -33,6 +33,10 @@ EdgelessToolbarWidget.styles = css`
   }
   .edgeless-toolbar-toggle-control { min-width: 0; max-width: 100%; }
   .quick-tool-more, .senior-nav-button-wrapper { transition: none; }
+  .fw-inactive-tool {
+    position: absolute; inset: 0 auto auto 0; width: 0; height: 0;
+    contain: strict; overflow: clip; visibility: hidden; pointer-events: none;
+  }
   .edgeless-toolbar-container { touch-action: pan-x; }
   :host([data-compact-dock]) .edgeless-toolbar-container {
     overflow-x: auto;

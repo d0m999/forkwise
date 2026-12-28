@@ -281,18 +281,14 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .welcome h1 { font-size: 22px; margin: 0 0 14px; letter-spacing: .01em; }
 .welcome button { pointer-events: auto; padding-inline: 20px; }
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
-/* 主栏、缩放、固定导航和空态共用本帧画布的内区，分隔条只扣一次。 */
-main:has(.canvas:not([hidden])) {
+/* 反馈和固定导航共用主区域，分隔条只扣一次。 */
+main:has(.canvas:not([hidden]), > .feedback) {
   --nav-slot: 0px;
-  --feedback-bottom: var(--tool-reserve, 142px);
-  --affine-edgeless-zoom-toolbar-bottom: var(--zoom-bottom);
   &:has(#project-navigation[data-pinned=true]:not([aria-modal=true])) {
     --nav-slot: clamp(156px, calc((var(--tool-width) - 18px) / 2), 360px);
     & #project-navigation {
-      top: var(--tool-top);
       left: 8px;
       max-width: var(--nav-slot);
-      max-height: calc(100% - var(--tool-top) - var(--tool-reserve));
       padding: 4px;
       gap: 0;
       & > header { padding-left: 3px; gap: 0; }
@@ -306,6 +302,34 @@ main:has(.canvas:not([hidden])) {
       & section button[aria-checked=true] { background: var(--selected); }
     }
   }
+  & > .feedback {
+    position: absolute;
+    left: calc((var(--tool-width) + var(--nav-slot)) / 2);
+    max-width: calc(var(--tool-width) - var(--nav-slot) - 24px);
+  }
+}
+main:has(.canvas[hidden]) > .feedback {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: calc(100vh - 216px);
+  & button { white-space: normal; max-width: 100%; }
+}
+/* 全屏对话的草稿靠底排列，反馈和连接状态各占一行，矮窗滚动草稿。 */
+main:has(.canvas[hidden] + .paper[hidden] + .codex:not([hidden])):has(> .feedback) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  & .codex { padding-bottom: 6px; }
+  & .draft-body { overflow-y: auto; }
+  & > .feedback { grid-row: 2; position: relative; bottom: auto; max-height: 25vh; }
+  & > .service { grid-row: 3; position: static; justify-self: end; margin: 4px 8px; }
+}
+main:has(.canvas:not([hidden])) {
+  --feedback-bottom: var(--tool-reserve, 142px);
+  --affine-edgeless-zoom-toolbar-bottom: var(--zoom-bottom);
+  & #project-navigation[data-pinned=true]:not([aria-modal=true]) {
+    top: var(--tool-top);
+    max-height: calc(100% - var(--tool-top) - var(--tool-reserve));
+  }
   & > :is(.welcome, .placement) {
     position: absolute;
     left: calc((var(--tool-width) + var(--nav-slot)) / 2);
@@ -318,11 +342,6 @@ main:has(.canvas:not([hidden])) {
   &:has(> .feedback) > :is(.welcome, .placement) {
     top: var(--tool-top);
     transform: translateX(-50%);
-  }
-  & > .feedback {
-    position: absolute;
-    left: calc((var(--tool-width) + var(--nav-slot)) / 2);
-    max-width: calc(var(--tool-width) - var(--nav-slot) - 24px);
   }
   &[data-compact-message] {
     & > :is(.welcome,.placement) {

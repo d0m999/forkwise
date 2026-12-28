@@ -49,9 +49,15 @@ export function Navigation(props: NavigationProps) {
   const focused = projects.find(p => p.id === focusedId);
   const hasLongName = projects.some(p => p.name.length > 24);
   const projectFocus = useRef<HTMLButtonElement | null>(null);
-  const rememberProjectFocus = (button: HTMLButtonElement) => {
-    projectFocus.current = button;
-    if (button.dataset.projectId) setFocusedId(button.dataset.projectId);
+  const projectFocusHandlers = {
+    onFocus({ currentTarget: button }: React.FocusEvent<HTMLButtonElement>) {
+      projectFocus.current = button;
+      if (button.dataset.projectId) setFocusedId(button.dataset.projectId);
+    },
+    onBlur(event: React.FocusEvent<HTMLButtonElement>) {
+      // 已转到别处时放弃回退权，但保留长名占位，避免按下到抬起之间按钮移位。
+      if (event.relatedTarget) projectFocus.current = null;
+    },
   };
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
@@ -110,15 +116,18 @@ export function Navigation(props: NavigationProps) {
   useLayoutEffect(() => {
     // 页签和更多按钮可能随窗口宽度隐藏或卸载。仅在原焦点失效时回退，保留已转入的编辑器或弹窗焦点。
     const button = projectFocus.current;
-    if (!button || button.getClientRects().length) return;
+    if (!button) return;
+    const lost = !button.getClientRects().length;
+    if (!lost && document.activeElement === button) return;
     projectFocus.current = null;
+    if (!lost || props.hidden || (button.hasAttribute("aria-current") && visible !== "navigation")) return;
     if (document.activeElement !== document.body && document.activeElement !== button) return;
     if (panel) focusPanel();
     else {
       const tab = document.querySelector<HTMLButtonElement>('.tabs [aria-selected="true"]');
       (tab?.getClientRects().length ? tab : brand.current)?.focus();
     }
-  }, [projects, width, active?.id, props.compact]);
+  }, [projects, width, active?.id, props.compact, props.hidden, visible]);
   useLayoutEffect(() => {
     // 局部失权可能移除查回按钮、关闭弹窗或禁用新建。保留仍可用的焦点。
     if (!props.creationBlocked || (document.activeElement !== document.body && !document.activeElement?.matches(":disabled"))) return;
@@ -189,7 +198,7 @@ export function Navigation(props: NavigationProps) {
           <span>{t("见岔", "Forkwise")}</span><ChevronDown /></button>
         {active && <div className="tabs" role="tablist" aria-label={t("研究项目", "Research projects")}>
           {tabs.map(p => <button key={p.id} role="tab" title={description(p)} data-project-id={p.id} aria-selected={active.id === p.id}
-            onFocus={event => rememberProjectFocus(event.currentTarget)}
+            {...projectFocusHandlers}
             onKeyDown={e => {
               if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
               const items = [...e.currentTarget.parentElement!.querySelectorAll("button")];
@@ -198,7 +207,7 @@ export function Navigation(props: NavigationProps) {
             <span className="project-name">{description(p)}</span></button>)}
         </div>}
         {projects.length > tabs.length && <button className="overflow" aria-label={t("更多项目 ", "More projects ") + (projects.length - tabs.length)}
-          onFocus={event => rememberProjectFocus(event.currentTarget)} onClick={openNavigation}><Ellipsis /></button>}
+          {...projectFocusHandlers} onClick={openNavigation}><Ellipsis /></button>}
         <button className="new-project" title={create} aria-label={create} disabled={props.creationBlocked}
           onClick={() => setModal("new")}><Plus /></button>
         {active && <nav aria-label={t("工作区", "Workspace")}>
@@ -237,7 +246,7 @@ export function Navigation(props: NavigationProps) {
         event.preventDefault();
       }}>
         {projects.map(p => <button key={p.id} data-project-id={p.id} aria-current={active?.id === p.id} title={description(p)}
-          onFocus={event => rememberProjectFocus(event.currentTarget)} onClick={() => void choose(p.id)}>
+          {...projectFocusHandlers} onClick={() => void choose(p.id)}>
           <span className="project-name">{p.name}</span>
           {duplicates(p) && <small>{shortId(p.id, projects)}</small>}{p.id === active?.id && <Check />}</button>)}
         {!projects.length && <p>{t("还没有研究项目", "No research projects yet")}</p>}

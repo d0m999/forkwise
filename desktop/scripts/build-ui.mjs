@@ -1,10 +1,47 @@
 import { build } from "esbuild";
 import { vanillaExtractPlugin } from "@vanilla-extract/esbuild-plugin";
 import { resolve, dirname, relative, join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import notices from "./licenses/editor.json" with { type: "json" };
 
 const orca = resolve(".upstream/orca/src");
+// 只适配当前锁定的上游源码。临时组件自己释放监听，原手势结束不注销组件监听。
+const affine = resolve(".upstream/affine/blocksuite/affine");
+const hotkey = [
+  ["this.edgeless.bindHotKey(", "whileConnected(this, () => this.edgeless.std.event.bindHotkey("],
+  ["},\n      { global: true }\n    );", "}\n    ));"],
+];
+const lifecycle = new Map([
+  ["gfx/connector/src/components/connector-handle.ts", [
+    ["viewport.viewportUpdated.subscribe(() => {", "whileConnected(this, () => { const sub = viewport.viewportUpdated.subscribe(() => {"],
+    ["});\n\n    this._bindEvent();", "}); return () => sub.unsubscribe(); });\n\n    this._bindEvent();"],
+  ]],
+  ["widgets/edgeless-selected-rect/src/edgeless-auto-complete.ts", [
+    [`this.edgeless.handleEvent('dragStart', () => {
+      this._isMoving = true;
+    });
+    this.edgeless.handleEvent('dragEnd', () => {
+      this._isMoving = false;
+    });`, `for (const name of ['dragStart', 'dragEnd']) {
+      whileConnected(this, () => edgeless.std.event.add(name, () => {
+        this._isMoving = name === 'dragStart';
+      }, { blockId: edgeless.blockId }));
+    }`],
+  ]],
+  ["gfx/shape/src/draggable/shape-draggable.ts", hotkey],
+  ["gfx/mindmap/src/toolbar/mindmap-tool-button.ts", hotkey],
+  ["gfx/mindmap/src/toolbar/mindmap-menu.ts", hotkey],
+  ["widgets/edgeless-toolbar/src/edgeless-toolbar.ts", [
+    [`this._seniorTools
+          .slice(
+            this.scrollSeniorToolIndex,
+            this.scrollSeniorToolIndex + this.scrollSeniorToolSize
+          )
+          .map(
+            tool => html\`<div class="senior-tool-item">\${tool.content}</div>\`
+          )`, "seniorPage(this, this._seniorTools)"],
+  ]],
+]);
 const result = await build({
   entryPoints: ["src/renderer.tsx"], nodePaths: [resolve("node_modules")], bundle: true, metafile: true, minify: true,
   banner: { js: notices.banner },
@@ -18,6 +55,28 @@ const result = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env.DEV": "false", "import.meta.hot": "false" },
   loader: { ".svg": "dataurl", ".woff2": "dataurl", ".png": "dataurl", ".wasm": "binary" },
   plugins: [{
+    name: "affine-component-lifetime",
+    setup(api) {
+      const pending = new Set(lifecycle.keys());
+      api.onLoad({ filter: /\/affine\/(gfx|widgets)\/.*\.ts$/ }, ({ path }) => {
+        const file = relative(affine, path);
+        const edits = lifecycle.get(file);
+        if (!edits) return;
+        let contents = readFileSync(path, "utf8");
+        for (const [source, replacement] of edits) {
+          if (!contents.includes(source) || contents.indexOf(source) !== contents.lastIndexOf(source))
+            throw new Error("上游组件适配位置已变更 " + file);
+          contents = contents.replace(source, replacement);
+        }
+        pending.delete(file);
+        const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
+        return { contents: `import { whileConnected, seniorPage } from ${helper};\n` + contents, loader: "ts" };
+      });
+      api.onEnd(result => {
+        if (!result.errors.length && pending.size) throw new Error("未加载上游组件 " + [...pending].join(", "));
+      });
+    },
+  }, {
     name: "orca-local-draft",
     setup(api) {
       api.onResolve({ filter: /.*/ }, args => {

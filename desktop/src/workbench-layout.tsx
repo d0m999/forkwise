@@ -127,7 +127,16 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       delete root.dataset.toolConflict;
       const tip = root.querySelector<HTMLElement>(".feedback");
       if (tip) clearFeedback(tip);
-      return;
+      // 写字板侧的反馈不能占用分隔条（含触控热区）或右侧草稿。
+      const divider = root.querySelector(".chat-divider");
+      const measure = () => {
+        const available = divider ? divider.getBoundingClientRect().left - root.getBoundingClientRect().left : width;
+        root.style.setProperty("--tool-width", available + "px");
+      };
+      const observer = new ResizeObserver(measure);
+      if (divider) observer.observe(divider);
+      measure();
+      return () => observer.disconnect();
     }
     const canvas = root.querySelector<HTMLElement>(".canvas")!;
     const divider = root.querySelector(split ? ".board-resizer" : ".chat-divider");
