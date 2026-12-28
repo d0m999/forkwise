@@ -27,7 +27,8 @@ export interface Gesture {
   base: {
     revision: number; digest: string; pose: string | undefined;
     originalPoses?: Map<string, CardIndex["item"]["pose"]>;
-    labels?: Map<string, number[]>; // 旧手势日志只保留预先计算的中间框。
+    // 绘图保存前一帧可见的标签框。旧移卡日志用同字段保存预先计算的中间框。
+    labels?: Map<string, number[]>;
   };
   predecessor: string | undefined;
   confirmed?: Revisions;

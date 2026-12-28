@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { MAX_COMMAND } from "./bridge";
 import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, projectBody, tree } from "./blocks";
 import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
-import { followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
+import { Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
   type Revisions, type SavedCopy } from "./recovery";
 
@@ -406,26 +406,36 @@ export class SaveQueue {
       const item = op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item : undefined;
       const changed = new Set(op.type === "canvas.draw" ? op.drawings.filter(d => d.value?.labelXYWH).map(d => d.id) : []);
       const endpoints = new Set<string>();
-      for (const row of base.drawings) {
-        if (row.kind !== "connector") continue;
-        const { source, target } = row.native;
-        if (!changed.has(row.id) && !(item && (source.id === item.id || target.id === item.id))) continue;
+      // 改绑也可能在途。用画面上已结束的前笔找端点，当前手势的增量不参与取样。
+      const links = prior ? [...prior.drawings].flatMap(([id, value]) => value.type === "connector"
+        ? [{ id, source: Endpoint.parse(value.source), target: Endpoint.parse(value.target) }] : [])
+        : base.drawings.flatMap(row => row.kind === "connector"
+          ? [{ id: row.id, source: row.native.source, target: row.native.target }] : []);
+      for (const { id, source, target } of links) {
+        if (!changed.has(id) && !(item && (source.id === item.id || target.id === item.id))) continue;
         if (source.id) endpoints.add(source.id);
         if (target.id) endpoints.add(target.id);
       }
       if (endpoints.size) {
         // 前笔手动移过的卡片或批注已经显示在本地画布上，自动随动却要等服务确认。两者以按下前的帧为准。
         const poses: NonNullable<Gesture["base"]["originalPoses"]> = new Map();
-        for (const c of base.cards) if (endpoints.has(c.item.id)) poses.set(c.item.id, c.item.pose);
-        for (const d of base.drawings) if (d.item && endpoints.has(d.id)) poses.set(d.id, d.item.pose);
-        if (prior) for (const [id] of poses) {
-          const card = base.cards.find(c => c.item.id === id);
-          const xywh = card ? prior.cards.get(card.id) : prior.drawings.get(id)?.xywh;
-          if (typeof xywh !== "string") continue;
+        function remember(id: string, pose: Research["cards"][number]["item"]["pose"], xywh: unknown) {
+          if (!endpoints.has(id)) return;
+          if (typeof xywh !== "string") return poses.set(id, pose);
           const [x, y, width, height] = JSON.parse(xywh);
           poses.set(id, { x, y, width, height });
         }
+        for (const c of base.cards) remember(c.item.id, c.item.pose, prior?.cards.get(c.id));
+        for (const d of base.drawings) if (d.item) remember(d.id, d.item.pose, prior?.drawings.get(d.id)?.xywh);
         gesture.base.originalPoses = poses;
+        if (op.type === "canvas.draw") {
+          const labels = new Map<string, number[]>();
+          for (const id of changed) {
+            const old = prior ? prior.drawings.get(id) : base.drawings.find(d => d.id === id)?.native;
+            if (Array.isArray(old?.labelXYWH)) labels.set(id, old.labelXYWH);
+          }
+          if (labels.size) gesture.base.labels = labels;
+        }
       }
     }
     this.gestures.set(commandId, gesture);
@@ -450,7 +460,7 @@ export class SaveQueue {
       // 只剔除前序本地命令已确认的 Yjs 时钟。外部修订仍沿用原摘要，由服务检查冲突。
       const vector = Y.encodeStateVectorFromUpdate(decodeBytes(this.scene.canvas.state));
       op = { ...op, previous: this.scene.canvas.digest, update: encodeBytes(Y.diffUpdate(decodeBytes(op.update), vector)) };
-      if (base.originalPoses) op = rebaseDrawingLabels(this.scene, op, base.originalPoses, vector);
+      if (base.originalPoses) op = rebaseDrawingLabels(this.scene, op, base.originalPoses, vector, base.labels);
     }
     if (continuous && op.type === "card.move" && op.native && op.native.previous === base.digest) {
       const id = op.id;

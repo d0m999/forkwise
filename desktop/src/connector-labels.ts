@@ -74,9 +74,9 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
 }
 
 // 前笔确认时，服务可能额外移动了批注或增高了卡。后笔只改样式时沿用已确认框；
-// 若后笔拖了标签，保留用户的新偏移，按最终路径投影。其余申报字段仍由服务与原生增量逐项核对。
+// 若后笔拖了标签或切路径，保留用户的新偏移和模式，按最终路径投影。其余字段仍由服务逐项核对。
 export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { type: "canvas.draw" }>,
-  poses: ReadonlyMap<string, Card["item"]["pose"]>, vector: Uint8Array) {
+  poses: ReadonlyMap<string, Card["item"]["pose"]>, vector: Uint8Array, previous?: ReadonlyMap<string, number[]>) {
   const rows = new Map(scene.drawings.map(d => [d.id, d]));
   const moved = new Set<string>();
   for (const [id, before] of poses) {
@@ -87,7 +87,7 @@ export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { ty
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, decodeBytes(scene.canvas.state));
-    const intermediate = movedLabels(doc, scene.cards, rows, moved, poses);
+    const intermediate = previous ?? movedLabels(doc, scene.cards, rows, moved, poses);
     Y.applyUpdate(doc, decodeBytes(op.update));
     const shapes = elements(tree(doc).surface);
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -97,16 +97,17 @@ export function rebaseDrawingLabels(scene: Research, op: Extract<Operation, { ty
       if (!value || !line || row?.kind !== "connector") return change;
       const { source, target, mode, labelXYWH, labelOffset } = row.native;
       if (!(source.id && moved.has(source.id) || target.id && moved.has(target.id)) ||
-          !same(value.source, source) || !same(value.target, target) || value.mode !== mode ||
+          !same(value.source, source) || !same(value.target, target) || line.get("mode") !== value.mode ||
           !Array.isArray(labelXYWH) || !Array.isArray(value.labelXYWH) ||
           !same(value.labelXYWH.slice(2), labelXYWH.slice(2)) || !same(line.get("labelOffset"), value.labelOffset)) return change;
       let box = labelXYWH;
       const actual = line.get("labelXYWH");
-      if (same(value.labelOffset, labelOffset)) {
+      if (value.mode === mode && same(value.labelOffset, labelOffset)) {
+        // 上游拖标用最近点，按偏移反算会丢末位。只比较前一帧原值和已确认框，不放宽相等判定。
         if (!same(value.labelXYWH, intermediate.get(id)) || !same(actual, labelXYWH)) return change;
       } else {
         if (!same(actual, value.labelXYWH) && !same(actual, labelXYWH)) return change;
-        rows.set(id, { ...row, native: { ...row.native, labelOffset: value.labelOffset } });
+        rows.set(id, { ...row, native: { ...row.native, mode: value.mode, labelOffset: value.labelOffset } });
         box = movedLabels(doc, scene.cards, rows, moved).get(id) ?? labelXYWH;
         if (!same(actual, box)) line.set("labelXYWH", box);
       }
