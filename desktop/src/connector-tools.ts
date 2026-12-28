@@ -94,6 +94,9 @@ const connector = ToolbarModuleExtension({
   id: BlockFlavourIdentifier("affine:surface:connector"),
   config: {
     ...connectorToolbarConfig,
+    // 上游读取选区用 peek，且同一批次内关闭再开启 Surface 不改变最终标志。
+    // 订阅每次更新的模型集合，改线宽或从一条线换到另一条时也刷新原生浮栏。
+    when: ctx => ctx.elementsMap$.value.has("affine:surface:connector") && connectorToolbarConfig.when(ctx),
     actions: [
       ...connectorToolbarConfig.actions.map(group => group.id === "c.endpoint-style" && "actions" in group ? {
         ...group,

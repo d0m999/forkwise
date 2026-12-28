@@ -15,7 +15,7 @@ import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockCom
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
-import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
+import { ConnectorElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
 import { BehaviorSubject } from "rxjs";
@@ -138,7 +138,7 @@ type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
-  select(id: string | null): void;
+  select(id: string | null, line?: boolean): void;
   open(id: string): void;
   title(id: string): void;
   create(x: number, y: number): void;
@@ -331,7 +331,8 @@ export class Editors {
       this.pressedSelection = undefined;
       const selected = this.gfx.selection.selectedIds;
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
-      this.events.select(current ? current.id : null);
+      this.events.select(current ? current.id : null,
+        selected.length === 1 && this.gfx.getElementById(selected[0]!) instanceof ConnectorElementModel);
     });
     if (this.scene) {
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
@@ -403,7 +404,7 @@ export class Editors {
           event.altKey || this.gfx.selection.editing) return;
       if (event.target === this.editor.host) {
         if (isSingleMindMapNode(this.gfx.selection.selectedElements)) return;
-      } else if (!(event.target instanceof Element && event.target.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) return;
+      } else if (!(event.target instanceof Element && event.target.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar"))) return;
       event.stopPropagation();
     }, { signal: this.abort.signal });
     // 上游在 document 处理键盘和剪贴板。悬停激活的编辑器不能接管外部控件的输入。

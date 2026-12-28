@@ -128,7 +128,10 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const dockWidth = dock?.scrollWidth ?? 0;
       const dockBottom = (dock?.offsetHeight ?? 64) + 16;
       const zoomEnd = zoom ? zoom.getBoundingClientRect().right - bounds.left + 4 : 0;
-      const liftZoom = (available - dockWidth) / 2 < zoomEnd;
+      // 居中时左侧放不下缩放，优先借用右侧空白。同排确实放不下时才再占一行。
+      const spare = available - dockWidth;
+      const liftZoom = spare < zoomEnd + 4;
+      const dockInset = liftZoom ? 0 : Math.max(0, 2 * zoomEnd - spare);
       const start = liftZoom ? zoomEnd : 8;
       const right = Math.min(available, (status?.getBoundingClientRect().left ?? Infinity) - bounds.left);
       const styleWidth = styles ? 2 + styles.querySelector("button")!.offsetWidth +
@@ -136,8 +139,11 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const statusTop = status ? bounds.bottom - status.getBoundingClientRect().top : 0;
       const row = Math.max(actions?.offsetHeight ?? 0, styles?.offsetHeight ?? 0,
         liftZoom && zoom ? zoom.getBoundingClientRect().height : 0, statusTop - dockBottom - 8);
+      // 固定导航只有项目列表可压到一行，标题、完整名称和底部按钮必须一起留在视野中。
+      const list = nav?.querySelector<HTMLElement>(".project-list");
+      const navHeight = nav && list ? nav.offsetHeight + nav.scrollHeight - nav.clientHeight - list.offsetHeight + 44 : 0;
       const stack = !!actions && start + actions.scrollWidth + styleWidth + 16 > right &&
-        size.height >= topEdge + dockBottom + row + 56 + 120;
+        size.height >= topEdge + dockBottom + row + 56 + 16 + Math.max(104, navHeight);
       const bottom = dockBottom + 8 + (stack ? 56 : 0);
       const reserve = bottom + row + 8;
       const rowLeft = stack ? 8 : start, rowRight = (stack ? available : right) - 6;
@@ -149,7 +155,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
         "tool-start": rowLeft, "tool-bottom": bottom, "tool-top": topEdge, "tool-reserve": reserve,
         "tool-actions": actionSlot, "style-start": rowRight - styleSlot, "style-width": styleSlot,
         "message-start": compact ? menu.right - bounds.left + 4 : 0, "message-top": compact ? menu.top - bounds.top : topEdge,
-        "zoom-bottom": liftZoom ? dockBottom + 8 : 20 };
+        "dock-inset": dockInset, "zoom-bottom": liftZoom ? dockBottom + 8 : 20 };
       for (const [name, value] of Object.entries(vars)) {
         const unit = value + "px";
         if (root.style.getPropertyValue("--" + name) !== unit) root.style.setProperty("--" + name, unit);

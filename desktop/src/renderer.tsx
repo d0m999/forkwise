@@ -138,8 +138,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const createLabel = t("新建卡片", "New card");
   const lost = t("授权已失效，请从本机启动入口重新打开；未确认草稿已保留", "Access expired. Reopen the app. Unconfirmed drafts are retained.");
   const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
-  const latest = useRef({ placement, writing, selected, showPage, together });
-  latest.current = { placement, writing, selected, showPage, together };
+  const latest = useRef({ placement, writing, selected, showPage, together, chatVisible });
+  latest.current = { placement, writing, selected, showPage, together, chatVisible };
 
   // 轮询和异步打开都捕获同一个阶段对象，撤权或阶段切换后的旧结果不能重新显示项目。
   function track(next?: CreationState) {
@@ -290,8 +290,10 @@ function Workbench({ root }: { root: HTMLElement }) {
     };
     return new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
-      select(id) {
+      select(id, line) {
         setSelected(id);
+        // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
+        if (line && latest.current.chatVisible) setStylesOpen(false);
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false, true);
       },
       open: id => void reveal(id, true),

@@ -16,6 +16,7 @@ EdgelessToolbarWidget.styles = css`
   ${EdgelessToolbarWidget.styles}
   .edgeless-toolbar-wrapper {
     box-sizing: border-box;
+    padding-left: var(--dock-inset, 0px);
     padding-right: var(--tool-inset, 0px);
   }
   .edgeless-toolbar-toggle-control { min-width: 0; max-width: 100%; }

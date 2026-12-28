@@ -243,8 +243,9 @@ main .project-list button { justify-content: flex-start; white-space: normal; ov
   .panes[data-split=true] > .paper { padding-left: 42px; }
   .panes:has(.chat-divider) > .codex { padding-left: 34px; }
 }
-.panes[data-focus=true] :is(edgeless-toolbar-widget, affine-edgeless-zoom-toolbar-widget) { display: none; }
-.focus-exit { position: absolute; left: 16px; top: 14px; z-index: 10; }
+.panes[data-focus=true] :is(edgeless-toolbar-widget, affine-edgeless-zoom-toolbar-widget, fw-connector-toolbar) { display: none; }
+.focus-exit { position: absolute; left: 16px; top: 14px; z-index: 10; border-radius: 6px; }
+main .focus-exit button { border-radius: 5px; }
 page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
 .canvas affine-edgeless-root .edgeless-background {
   --affine-background-primary-color: var(--canvas);
@@ -326,19 +327,23 @@ main:has(.canvas:not([hidden])) {
       overflow-y: auto;
     }
   }
-  & .connector-style-panel {
-    display: flex;
+  & :is(.connector-style-panel,.actions-bar) {
     position: absolute;
     bottom: var(--tool-bottom);
-    left: var(--style-start);
-    max-width: var(--style-width);
+    border-radius: 6px;
     overflow-x: auto;
     scrollbar-width: none;
     scroll-snap-type: x mandatory;
     overscroll-behavior: contain;
     touch-action: pan-x;
+    & button { flex: none; border-radius: 5px; scroll-snap-align: start; }
+  }
+  & .connector-style-panel {
+    display: flex;
+    left: var(--style-start);
+    max-width: var(--style-width);
     & > div { display: flex; align-items: center; }
-    & button, & editor-menu-button, & edgeless-color-picker-button { scroll-snap-align: start; }
+    & editor-menu-button, & edgeless-color-picker-button { scroll-snap-align: start; }
     & button[aria-expanded=true] { background: var(--selected); }
     @media (any-pointer: coarse) {
       --connector-hit: 44px;
@@ -348,19 +353,10 @@ main:has(.canvas:not([hidden])) {
     }
   }
   & .actions-bar {
-    position: absolute;
     left: var(--tool-start);
-    bottom: var(--tool-bottom);
     width: max-content;
     max-width: var(--tool-actions);
-    border-radius: 6px;
-    overflow-x: auto;
-    overscroll-behavior: contain;
-    touch-action: pan-x;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
   }
-  & .actions-bar button { flex: none; border-radius: 5px; scroll-snap-align: start; }
   & .welcome button { border-radius: 5px; }
   & .canvas-tool-hint {
     position: fixed;
