@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { guardPress } from "./press";
 import { createRoot } from "react-dom/client";
-import { Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Ellipsis, Layers, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
@@ -17,6 +18,7 @@ import { Modal, usePreferences } from "./preferences";
 import { Draft, type DraftActions } from "./draft";
 import { showConnectorStyles, showConnectorSummary } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
+import type { CanvasClipboard } from "./canvas-commands";
 import "@toeverything/theme/style.css";
 import "./renderer.css";
 
@@ -47,6 +49,7 @@ async function pendingAccess(dir: Directory, request: Creation): Promise<Pending
   }
 }
 const blank: SaveState = { status: "saved", error: "" };
+type ReadingPoint = { id: string; top: number };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,[role=menu]");
 
 function Workbench({ root }: { root: HTMLElement }) {
@@ -58,6 +61,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const file = useRef<HTMLInputElement>(null);
   const feedbackFocus = useRef<HTMLButtonElement | null>(null);
   const host = useRef<Editors | undefined>(undefined);
+  const clipboard = useRef<CanvasClipboard>({});
   const queue = useRef<SaveQueue | undefined>(undefined);
   // 空闲状态也换一个标识，避免一次完整切换前发出的旧目录在切换失败后重新显示失权研究。
   const switching = useRef<{ load?: ProjectLoad }>({});
@@ -82,9 +86,15 @@ function Workbench({ root }: { root: HTMLElement }) {
   const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
+  const pendingSpot = useRef<object | undefined>(undefined);
+  function cancelPlacement() {
+    pendingSpot.current = undefined;
+    setPlacement(false);
+  }
   const [drawing, setDrawing] = useState<string>();
   const [selected, setSelected] = useState<string | null>(null);
   const [writing, setWriting] = useState<string>();
+  const [reading, setReading] = useState<{ back: ReadingPoint[]; forward: ReadingPoint[] }>({ back: [], forward: [] });
   const [original, setOriginal] = useState<OriginalBody>();
   const [openFromCard, setOpenFromCard] = useState(0);
   const [title, setTitle] = useState<{ id: string; group: string }>();
@@ -149,8 +159,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const createLabel = t("新建卡片", "New card");
   const lost = t("授权已失效，请从本机启动入口重新打开；未确认草稿已保留", "Access expired. Reopen the app. Unconfirmed drafts are retained.");
   const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
-  const latest = useRef({ placement, writing, selected, showPage, together, toolLocked });
-  latest.current = { placement, writing, selected, showPage, together, toolLocked };
+  const latest = useRef({ placement, writing, selected, showPage, together, toolLocked, t });
+  latest.current = { placement, writing, selected, showPage, together, toolLocked, t };
 
   // 轮询和异步打开都捕获同一个阶段对象，撤权或阶段切换后的旧结果不能重新显示项目。
   function track(next?: CreationState) {
@@ -160,13 +170,16 @@ function Workbench({ root }: { root: HTMLElement }) {
   }
 
   function reset() {
+    setReading({ back: [], forward: [] });
+    delete clipboard.current.value;
+    clipboard.current = {};
     setFind(undefined);
     setSelected(null);
     setDrawing(undefined);
     setTitle(undefined);
     setWriting(undefined);
     setOriginal(undefined);
-    setPlacement(false);
+    cancelPlacement();
     setPrimary("canvas");
     setTogether(false);
     setChatActive(false);
@@ -251,7 +264,9 @@ function Workbench({ root }: { root: HTMLElement }) {
       expected: q.scene.project.revision, action: currentAction.id });
     if (q.paused) return;
     if (currentAction.type === "card.title" || currentAction.target !== latest.current.writing && currentAction.type === "body.edit") {
-      setNotice((direction === "undo" ? t("已撤销 · ", "Undid · ") : t("已重做 · ", "Redid · ")) + (currentAction.title || name));
+      const { t } = latest.current;
+      setNotice((direction === "undo" ? t("已撤销 · ", "Undid · ") : t("已重做 · ", "Redid · ")) +
+        (currentAction.title || t("未命名卡片", "Untitled card")));
     }
     if (currentAction.type === "card.delete" && direction === "undo" && latest.current.writing === currentAction.target) {
       await reveal(currentAction.target);
@@ -278,15 +293,22 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   async function create(x: number, y: number) {
     const q = queue.current;
-    if (!q || !await drain() || q !== queue.current) return;
-    if (!latest.current.toolLocked) setPlacement(false);
-    const id = crypto.randomUUID(), group = crypto.randomUUID();
-    await q.command({ type: "card.create", id, group, x, y });
-    if (q.paused || q !== queue.current) return;
-    host.current?.resetTool();
-    host.current?.choose(id);
-    setSelected(id);
-    setTitle({ id, group });
+    if (!q || pendingSpot.current || !latest.current.placement || switching.current.load) return;
+    const spot = pendingSpot.current = {};
+    try {
+      // 等待期间只保留按下时的世界坐标。切换研究和显式取消同步撤回未发出的落点。
+      if (!await drain() || pendingSpot.current !== spot || q !== queue.current) return;
+      if (!latest.current.toolLocked) setPlacement(false);
+      const id = crypto.randomUUID(), group = crypto.randomUUID();
+      await q.command({ type: "card.create", id, group, x, y });
+      if (q.paused || pendingSpot.current !== spot || q !== queue.current) return;
+      host.current?.resetTool();
+      host.current?.choose(id);
+      setSelected(id);
+      setTitle({ id, group });
+    } finally {
+      if (pendingSpot.current === spot) pendingSpot.current = undefined;
+    }
   }
 
   function makeEditor(q?: SaveQueue): Editors {
@@ -317,12 +339,12 @@ function Workbench({ root }: { root: HTMLElement }) {
       create: (x, y) => void create(x, y), remove: id => void remove(id),
       travel: direction => void travel(direction), placement: () => latest.current.placement,
       toolLocked: () => latest.current.toolLocked, fault,
-      restoreCanvas, cancelPlacement: () => setPlacement(false),
-      unavailableTool: () => { setPlacement(false); setToolBlocked(true); },
+      restoreCanvas, cancelPlacement,
+      unavailableTool: () => { cancelPlacement(); setToolBlocked(true); },
       command(cmd, base, commandId, prior) {
         if (q && q === queue.current) void q.command(cmd, base, commandId, prior);
       },
-    }, q);
+    }, clipboard.current, q);
     setRegularStyles(false);
     setInlineStyles(false);
     setTools(q ? editor.connectorTools : undefined);
@@ -453,6 +475,7 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   async function load(projectId?: string, opening?: CreationState) {
     if (switching.current.load) return false;
+    cancelPlacement();
     const loading: ProjectLoad = { projectId, activation: opening?.request.activation ?? directory?.activation,
       switchFailure: projectId && !opening ? switchFailed : undefined };
     switching.current = { load: loading };
@@ -694,8 +717,6 @@ function Workbench({ root }: { root: HTMLElement }) {
     // 上游的「更多」挂到宿主外。锚点离开原栏位前先关闭，避免宽度通知用已清除的锚点重开。
     const toolbar = canvas.current?.querySelector("edgeless-toolbar-widget");
     toolbar?.["_moreQuickToolsMenu"]?.close();
-    // 上游合并 300ms 内的连续宽度通知。按本帧列宽先收纳，后续原生通知仍负责工具菜单和翻页。
-    if (toolbar && canvasWidth && toolbar.containerWidth !== canvasWidth) toolbar.containerWidth = canvasWidth;
   }, [canvasWidth, focus, scope]);
   // 面板在收窄、专注或对话展开时只暂停交互，不能留下仍可操作的所属弹窗。
   useLayoutEffect(() => {
@@ -721,6 +742,7 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    guardPress(controller.signal);
     const route = (direction: Travel, event?: KeyboardEvent | InputEvent) => {
       // 切换确认界面时，焦点可能短暂回到 body。模态期间只有当前可编辑控件能做本地撤销。
       const active = document.activeElement;
@@ -738,7 +760,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       }
       event?.preventDefault();
       event?.stopImmediatePropagation();
-      if (!modal) void travel(direction);
+      if (!modal && !host.current?.textHistory(direction)) void travel(direction);
     };
     const menu = window.forkwise.onHistory(route);
     const close = window.forkwise.onClosing(async () => {
@@ -755,8 +777,29 @@ function Workbench({ root }: { root: HTMLElement }) {
       } while (tail !== chat.writes.current);
       return revoked.current || !chat.unsaved();
     });
+    // 画布对象的菜单与快捷键共享同一批命令。输入区的复制粘贴继续由原编辑器处理。
+    const drawingCommand = (event: KeyboardEvent | ClipboardEvent, key: string) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !canvas.current || canvas.current.hidden ||
+          !(canvas.current.contains(target) || target === document.body || target.closest(".actions-bar")) ||
+          target.closest("input,textarea,[contenteditable=true],[role=textbox]") ||
+          document.querySelector("dialog:modal,[role=menu],#project-navigation[aria-modal=true]")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const q = queue.current;
+      if (!q || q.paused || canvas.current.closest("[data-focus=true]")) return;
+      const action = host.current?.commands.items(q.scene, latest.current.t, setNotice).copy.find(action => action.key === key);
+      if (action && !action.disabled) action.run();
+    };
+    for (const [type, key] of [["copy", "c"], ["cut", "x"], ["paste", "v"]] as const) {
+      window.addEventListener(type, event => drawingCommand(event, key), { capture: true, signal: controller.signal });
+    }
     window.addEventListener("keydown", event => {
       if (event.isComposing || event.keyCode === 229) return;
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && /^[cxvd]$/i.test(event.key)) {
+        drawingCommand(event, event.key.toLowerCase());
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && /^[zy]$/i.test(event.key)) {
         route(event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo", event);
         return;
@@ -785,7 +828,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         setLookup("search");
         return;
       }
-      if (event.key === "Escape") setPlacement(false);
+      if (event.key === "Escape") cancelPlacement();
     }, { capture: true, signal: controller.signal });
     window.addEventListener("beforeinput", event => {
       if (!["historyUndo", "historyRedo"].includes(event.inputType)) return;
@@ -811,15 +854,33 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const begin = () => {
     mainInput("canvas");
-    host.current?.resetTool();
+    host.current?.placeCard();
     setPlacement(true);
     setToolBlocked(false);
     setSelected(null);
     setNotice("");
   };
+  const readingPoint = (id: string) => ({ id, top: paper.current?.scrollTop ?? 0 });
+  const availableReading = (point: ReadingPoint) => point.id !== writing && scene?.cards.some(card => card.id === point.id);
+  const back = reading.back.findIndex(availableReading), forward = reading.forward.findIndex(availableReading);
+  const readAgain = async (direction: "back" | "forward") => {
+    const index = direction === "back" ? back : forward;
+    const point = reading[direction][index];
+    if (!point || !writing) return;
+    const other = direction === "back" ? "forward" : "back";
+    setReading({ ...reading, [direction]: reading[direction].slice(index + 1), [other]: [readingPoint(writing), ...reading[other]] });
+    const editor = host.current;
+    await reveal(point.id);
+    requestAnimationFrame(() => {
+      if (host.current === editor && latest.current.writing === point.id && paper.current) paper.current.scrollTop = point.top;
+    });
+  };
   const go = (id: string) => {
     if (!scene?.cards.some(c => c.id === id)) return;
-    void reveal(id);
+    if (writing !== id || !showPage) {
+      if (writing && writing !== id) setReading({ back: [readingPoint(writing), ...reading.back], forward: [] });
+      void reveal(id);
+    }
     setLookup(undefined);
     setText("");
   };
@@ -1010,7 +1071,10 @@ function Workbench({ root }: { root: HTMLElement }) {
         onPointerDownCapture={() => { mainInput("canvas"); setToolBlocked(false); }}/>
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage} inert={!showPage}
         style={{ width: boardWidth }} onPointerDownCapture={() => mainInput("page")}>
-        <header>
+        <header data-narrow={boardWidth < 430}>
+          <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
+          <button disabled={!written || back < 0} aria-label={t("后退", "Back")} onClick={() => void readAgain("back")}><ChevronLeft /></button>
+          <button disabled={!written || forward < 0} aria-label={t("前进", "Forward")} onClick={() => void readAgain("forward")}><ChevronRight /></button>
           <h1>{written ? <>
             <span>{readOnly ? t("只读原件", "Read-only original") :
               bodyLocked ? t("待恢复 · 只读", "Recovery pending · Read only") : t("正在编辑", "Editing")}</span>
@@ -1036,7 +1100,6 @@ function Workbench({ root }: { root: HTMLElement }) {
               event.currentTarget.closest("details")!.open = false;
             }}>{t("恢复默认宽度", "Reset width")}</button>
           </details>}
-          <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
           <button disabled={!written || bodyLocked} aria-label={t("添加图片", "Insert image")} onClick={() => file.current?.click()}><FileImage /></button>
           <input type="file" ref={file} hidden disabled={!written || bodyLocked} accept="image/png,image/jpeg,image/gif,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ""; }} />
@@ -1120,6 +1183,7 @@ function Workbench({ root }: { root: HTMLElement }) {
           else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
         }}>
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}
+          onMouseDown={event => { if (canvas.current?.querySelector("edgeless-text-editor")) event.preventDefault(); }}
           aria-description={toolLocked ? t("工具锁定开启，按 Q 关闭", "Tool lock on. Press Q to turn off.") : undefined}>
           <Plus />
         </button>

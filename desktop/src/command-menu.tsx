@@ -17,6 +17,14 @@ export function useMenu(active: boolean, trigger: RefObject<HTMLButtonElement | 
     const outside = (event: Event) => { if (!inside(event) && !document.querySelector("dialog:modal")) close.current(); };
     const resize = new ResizeObserver(() => { if (!valid()) close.current(); });
     resize.observe(anchor);
+    const returnToTrigger = () => {
+      if (valid()) {
+        anchor.focus({ preventScroll: true });
+        if (anchor.closest(".actions-bar")) anchor.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      close.current();
+    };
+    popup.addEventListener("fw-menu-unavailable", returnToTrigger, options);
     document.addEventListener("pointerdown", outside, options);
     document.addEventListener("focusin", outside, options);
     document.addEventListener("keydown", event => {
@@ -24,8 +32,7 @@ export function useMenu(active: boolean, trigger: RefObject<HTMLButtonElement | 
       if (event.key === "Escape" || event.key === "Tab") {
         if (event.key === "Escape") event.preventDefault();
         event.stopImmediatePropagation();
-        if (valid()) anchor.focus({ preventScroll: true });
-        close.current();
+        returnToTrigger();
         return;
       }
       if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -48,10 +55,10 @@ export function CanvasMenu({ label, name, icon, items }: {
 }) {
   const [open, setOpen] = useState(false);
   const id = useId(), trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
+  useMenu(open, trigger, menu, () => setOpen(false));
   useLayoutEffect(() => {
     if (open) trigger.current?.closest("main")?.querySelector(".canvas")?.dispatchEvent(new Event("fw-project-overlays"));
   }, [open]);
-  useMenu(open, trigger, menu, () => setOpen(false));
   return <>
     <button ref={trigger} aria-label={label} title={label} aria-expanded={open} aria-haspopup="menu"
       aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>{icon}</button>

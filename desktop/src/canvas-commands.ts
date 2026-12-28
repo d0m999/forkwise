@@ -8,29 +8,29 @@ import type { Translate } from "./preferences";
 import { projections } from "./canvas-overlays";
 
 interface Clip {
-  id: string;
   fields: Record<string, unknown>;
   text?: ReturnType<Y.Text["toDelta"]>;
   center: [number, number];
-  cut: boolean;
-  last?: { x: number; y: number; zoom: number; cx: number; cy: number; count: number };
+  last?: { id: string; x: number; y: number; zoom: number; cx: number; cy: number; count: number };
 }
 
-// 只在本次打开的研究内保留原生绘图。离开研究、失权或重建编辑器时随宿主一起释放。
+// 在同一研究内重建编辑器时延续剪贴板。切换研究、失权时由工作台清空。
+export interface CanvasClipboard { value?: Clip }
+
 export class CanvasCommands {
-  private clip?: Clip;
   private pointer?: [number, number];
-  constructor(private gfx: GfxController, private canvas: HTMLElement, signal: AbortSignal) {
+  constructor(private gfx: GfxController, private canvas: HTMLElement, signal: AbortSignal,
+    private clipboard: CanvasClipboard) {
     window.addEventListener("pointermove", e => {
       this.pointer = [e.clientX, e.clientY];
     }, { signal });
   }
 
-  private snapshot(id: string, cut: boolean): Clip {
+  private snapshot(id: string): Clip {
     const model = this.gfx.surface!.getElementById(id)!;
     const fields = structuredClone(model.yMap.toJSON());
     const { x, y, w, h } = model.elementBound;
-    const clip: Clip = { id, fields, center: [x + w / 2, y + h / 2], cut };
+    const clip: Clip = { fields, center: [x + w / 2, y + h / 2] };
     const text = model.yMap.get("text");
     if (text instanceof Y.Text) clip.text = text.toDelta();
     if (model instanceof ConnectorElementModel) {
@@ -44,7 +44,8 @@ export class CanvasCommands {
   private insert(clip: Clip, duplicate: boolean) {
     const { viewport, doc } = this.gfx;
     const values = elements(tree(doc.spaceDoc).surface);
-    const id = clip.cut && !values.has(clip.id) ? clip.id : crypto.randomUUID();
+    // 剪切已作为删除保存，旧身份仅供撤销使用。粘贴恢复绘图内容并分配新的存储身份。
+    const id = crypto.randomUUID();
     const fields = structuredClone(clip.fields);
     let dx = 24, dy = 24;
     if (!duplicate) {
@@ -54,9 +55,9 @@ export class CanvasCommands {
         ? p : [box.left + box.width / 2, box.top + box.height / 2];
       const [x, y] = viewport.toModelCoordFromClientCoord(point);
       const { zoom, centerX: cx, centerY: cy } = viewport, last = clip.last;
-      const count = last && last.x === x && last.y === y && last.zoom === zoom && last.cx === cx && last.cy === cy
+      const count = last && values.has(last.id) && last.x === x && last.y === y && last.zoom === zoom && last.cx === cx && last.cy === cy
         ? last.count + 1 : 0;
-      clip.last = { x, y, zoom, cx, cy, count };
+      clip.last = { id, x, y, zoom, cx, cy, count };
       dx = x - clip.center[0] + count * 24;
       dy = y - clip.center[1] + count * 24;
     }
@@ -91,15 +92,15 @@ export class CanvasCommands {
       const id = source.id;
       const connected = shape && scene.drawings.some(row => row.kind === "connector" &&
         (row.native.source.id === id || row.native.target.id === id));
-      copy.push({ label: t("剪切到剪贴板", "Cut to clipboard"), disabled: connected, run: () => {
-        this.clip = this.snapshot(id, true);
+      copy.push({ key: "x", label: t("剪切到剪贴板", "Cut to clipboard"), disabled: connected, run: () => {
+        this.clipboard.value = this.snapshot(id);
         this.gfx.selection.clear();
         this.gfx.surface!.deleteElement(id);
-      } }, { label: t("复制到剪贴板", "Copy to clipboard"), run: () => { this.clip = this.snapshot(id, false); } },
-      { label: t("复制副本", "Duplicate"), run: () => this.insert(this.snapshot(id, false), true) });
+      } }, { key: "c", label: t("复制到剪贴板", "Copy to clipboard"), run: () => { this.clipboard.value = this.snapshot(id); } },
+      { key: "d", label: t("复制副本", "Duplicate"), run: () => this.insert(this.snapshot(id), true) });
     }
-    copy.push({ label: t("粘贴", "Paste"), run: () => {
-      if (this.clip) this.insert(this.clip, false);
+    copy.push({ key: "v", label: t("粘贴", "Paste"), run: () => {
+      if (this.clipboard.value) this.insert(this.clipboard.value, false);
       else notice(t("当前研究没有可粘贴的内容。", "Nothing to paste in this project."));
     } });
     const layer = [];

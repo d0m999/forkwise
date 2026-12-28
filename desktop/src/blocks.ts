@@ -319,7 +319,8 @@ export function cardExcerpt(blocks: Block[]) {
 export function projectDrawing(id: string, shape: NativeBlock) {
   const data = plain(shape) as Record<string, unknown>;
   requireNative(shape instanceof Y.Map && data.id === id &&
-    (data.type === "shape" || data.type === "brush" || data.type === "highlighter" || data.type === "connector"));
+    (data.type === "shape" || data.type === "brush" || data.type === "highlighter" || data.type === "connector" || data.type === "text"));
+  if (data.type === "text") requireNative(shape.get("text") instanceof Y.Text);
   if (data.type === "connector") {
     for (const key of ["text", "labelXYWH", "rough", "labelConstraints", "labelDisplay", "labelOffset"]) {
       if (data[key] === undefined) delete data[key];

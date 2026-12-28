@@ -127,10 +127,20 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const message = root.querySelector<HTMLElement>(".welcome,.placement");
       const feedback = root.querySelector<HTMLElement>(".feedback");
       const nav = root.querySelector<HTMLElement>("#project-navigation[data-pinned=true]:not([aria-modal=true])");
-      const dock = canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector<HTMLElement>(".edgeless-toolbar-container");
+      const toolbar = canvas.querySelector("edgeless-toolbar-widget");
+      const dock = toolbar?.shadowRoot?.querySelector<HTMLElement>(".edgeless-toolbar-container");
       const zoom = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
       const bounds = root.getBoundingClientRect();
       const available = divider ? divider.getBoundingClientRect().left - bounds.left : canvasWidth;
+      // 宽矮画布将主栏收纳在右侧三分之一，中间留出上下贯通的区域。
+      // 仅由工作区尺寸决定，搜索、选择和临时浮层不改变工具位置。
+      const side = Math.floor(available / 3);
+      const sideDock = available > 2 * bounds.height && side >= (coarse.matches ? 304 : 264);
+      if (toolbar) {
+        toolbar.toggleAttribute("data-side-dock", sideDock);
+        const width = sideDock ? side : canvasWidth;
+        if (toolbar.containerWidth !== width) toolbar.containerWidth = width;
+      }
       const menu = top?.getBoundingClientRect();
       const topEdge = Math.max(70, (menu?.bottom ?? 0) - bounds.top + 8);
       // 按钮区域先读完整宽度。正常窗口分两行；矮窗保留一行，由各自的滚动区保证操作位完整。
@@ -140,7 +150,11 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       // 居中时左侧放不下缩放，优先借用右侧空白。同排确实放不下时才再占一行。
       const spare = available - dockWidth;
       const liftZoom = spare < zoomEnd + 4;
-      const dockInset = liftZoom ? 0 : Math.max(0, 2 * zoomEnd - spare);
+      // 两排也放不下时，底栏左侧固定保留入口和一个整格弹出位，工具在剩余区域横滚。
+      const compactDock = liftZoom && bounds.height < topEdge + dockBottom + 8 + 44;
+      const dockInset = compactDock ? zoomEnd + (available >= zoomEnd + 94 ? 48 : 0)
+        : liftZoom ? 0 : Math.max(0, 2 * zoomEnd - spare);
+      toolbar?.toggleAttribute("data-compact-dock", compactDock);
       const start = liftZoom ? zoomEnd : 8;
       const right = Math.min(available, (status?.getBoundingClientRect().left ?? Infinity) - bounds.left);
       const styleWidth = styles ? 2 + styles.querySelector("button")!.offsetWidth +
@@ -160,11 +174,12 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const actionSlot = rowRight - rowLeft - styleSlot - (styles ? 6 : 0);
       const compact = !!menu && menu.top - bounds.top >= 54 && !nav &&
         size.height - reserve - topEdge < (feedback ? 162 : 100);
-      const vars = { "tool-inset": canvasWidth - available, "tool-width": available,
+      const vars = { "tool-inset": canvasWidth - available, "tool-width": available, "dock-width": side,
         "tool-start": rowLeft, "tool-bottom": bottom, "tool-top": topEdge, "tool-reserve": reserve,
         "tool-actions": actionSlot, "style-start": rowRight - styleSlot, "style-width": styleSlot,
         "message-start": compact ? menu.right - bounds.left + 4 : 0, "message-top": compact ? menu.top - bounds.top : topEdge,
-        "dock-inset": dockInset, "zoom-bottom": liftZoom ? dockBottom + 8 : 20 };
+        "dock-inset": dockInset, "zoom-bottom": compactDock ? Math.max(0, Math.min(20, bounds.height - topEdge - 44))
+          : liftZoom ? dockBottom + 8 : 20 };
       for (const [name, value] of Object.entries(vars)) {
         const unit = value + "px";
         if (root.style.getPropertyValue("--" + name) !== unit) root.style.setProperty("--" + name, unit);

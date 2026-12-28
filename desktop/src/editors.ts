@@ -4,7 +4,7 @@ import { ref } from "lit/directives/ref.js";
 import { connectTools } from "./connector-tools";
 import { canvasTools, guardToolPlacement } from "./canvas-tools";
 import { fitOverlay, projections } from "./canvas-overlays";
-import { CanvasCommands } from "./canvas-commands";
+import { CanvasCommands, type CanvasClipboard } from "./canvas-commands";
 import { ViewExtensionManager } from "@blocksuite/affine/ext-loader";
 import { getInternalViewExtensions } from "@blocksuite/affine/extensions/view";
 import { EmbedDocViewExtension } from "@blocksuite/affine-block-embed-doc/view";
@@ -26,6 +26,7 @@ import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/b
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
 import { isSingleMindMapNode } from "@blocksuite/affine-gfx-mindmap";
 import { PanTool } from "@blocksuite/affine-gfx-pointer";
+import { TextTool } from "@blocksuite/affine-gfx-text";
 import { FeatureFlagService, ThemeExtensionIdentifier, ThemeProvider } from "@blocksuite/affine-shared/services";
 import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
@@ -213,8 +214,10 @@ export class Editors {
   private pan: Pan | undefined;
   private lastDrag: { x: number; y: number } | undefined;
   private discardClick = false;
+  private placementPoint: { x: number; y: number } | undefined;
 
-  constructor(private canvas: HTMLElement, private paper: HTMLElement, private events: EditHost, private queue?: SaveQueue) {
+  constructor(private canvas: HTMLElement, private paper: HTMLElement, private events: EditHost,
+    clipboard: CanvasClipboard, private queue?: SaveQueue) {
     this.scene = queue?.scene;
     const unavailable = () => { throw new Error("请使用见岔的研究命令"); };
     this.workspace = new WorkspaceImpl({
@@ -244,6 +247,8 @@ export class Editors {
     this.board = this.workspace.getDoc("canvas")!.getStore({ id: "canvas" });
     // 单击导入会直接调起系统文件选择器，绕过投放检查。只关闭当前画布的导入入口。
     this.board.get(FeatureFlagService).setFlag("enable_mind_map_import", false);
+    // 独立文字是 Surface 上的 Y.Text，不能把它创建成含有段落的正文块。
+    this.board.get(FeatureFlagService).setFlag("enable_edgeless_text", false);
     if (this.scene) {
       this.directory(this.scene);
       Y.applyUpdate(this.board.spaceDoc, decodeBytes(this.scene.canvas.state), remote);
@@ -302,7 +307,7 @@ export class Editors {
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
     this.connectorTools = connectTools(this.gfx);
-    this.commands = new CanvasCommands(this.gfx, canvas, this.abort.signal);
+    this.commands = new CanvasCommands(this.gfx, canvas, this.abort.signal, clipboard);
     if (queue) {
       const renderer = new StaticPreview(this.board, this.editor.std.get(ThemeProvider));
       this.previews = new CanvasPreviews(queue, renderer, () => this.redraw(), data => this.previewBody(data));
@@ -395,6 +400,16 @@ export class Editors {
     }
     const options = { capture: true, signal: this.abort.signal };
     canvas.addEventListener("pointerdown", this.pointerDown, options);
+    canvas.addEventListener("blur", event => {
+      const editor = event.target instanceof Element && event.target.closest("edgeless-text-editor");
+      if (!editor) return;
+      // 原生 blur 会同步移除编辑节点和零长度文字。工具栏保留编辑时不提前结束。
+      queueMicrotask(() => {
+        if (this.abort.signal.aborted || editor.isConnected) return;
+        this.removeBlankText(editor.element);
+        this.finishGesture();
+      });
+    }, options);
     // 外部按钮上的按键会停用上游事件。鼠标还在画布里时，下一次移动或直接移出都没有 pointerenter。
     const resumePreview = (event: PointerEvent) => {
       const host = this.editor.host;
@@ -538,7 +553,9 @@ export class Editors {
     // pointerup 捕获之后，上游才会把末尾的点和尺寸写回。无变化的点击也要唤醒在等的回执。
     if (!this.changed && !this.resumeUpdate) return;
     clearTimeout(this.boardTimer);
-    this.boardTimer = window.setTimeout(() => this.flushGesture(), 45);
+    this.boardTimer = window.setTimeout(() => {
+      if (!this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
+    }, 45);
   }
 
   private async settleGesture() {
@@ -635,8 +652,24 @@ export class Editors {
   }
 
   private pointerDown = (event: PointerEvent) => {
+    this.placementPoint = undefined;
+    const editing = this.canvas.querySelector("edgeless-text-editor");
+    const control = toolHit(event);
+    if (editing && event.button === 0 && !control) {
+      const point = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
+      const blank = !this.gfx.getElementByPoint(...point);
+      const finishOnly = blank && !this.events.placement();
+      this.finishText(editing, finishOnly && this.events.toolLocked());
+      if (finishOnly) {
+        this.blockedPointer = event.pointerId;
+        this.discardClick = true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+    }
     // 两次按下可能相隔不足 45 ms。让上一笔只包含自己的终点，不能在下一笔中途截取它。
-    if (!this.held) this.flushGesture();
+    if (!this.held && !editing?.isConnected) this.flushGesture();
     if (this.restoring) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -645,9 +678,8 @@ export class Editors {
     this.pressedSelection = undefined;
     const tool = this.gfx.tool.currentToolName$.value;
     const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
-    const control = toolHit(event);
     // 上游箭头和合成单击也接收右键。中键点在普通画布上时仍交给临时平移。
-    if (this.scene && (arrow || (!control && event.button !== 1 && ["affine:note", "frame", "text"].includes(tool)))) {
+    if (this.scene && (arrow || (!control && event.button !== 1 && ["affine:note", "frame"].includes(tool)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       this.blockedPointer = event.pointerId;
@@ -678,7 +710,7 @@ export class Editors {
         this.discardClick = true;
         title.blur();
         this.gfx.selection.clear();
-      }
+      } else this.placementPoint = { x, y };
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -717,6 +749,11 @@ export class Editors {
     event.stopImmediatePropagation();
   };
   private pointerUp = (event: PointerEvent) => {
+    if (event.type === "pointercancel" || this.lastDrag &&
+        Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
+      this.discardClick = true;
+      this.placementPoint = undefined;
+    }
     if (this.blockedPointer === event.pointerId) {
       // 上游在 pointerup 合成 click，不能把这次抬手配到上一次按下。
       this.blockedPointer = undefined;
@@ -734,6 +771,8 @@ export class Editors {
     this.finishGesture();
   };
   private click = (event: MouseEvent) => {
+    const point = this.placementPoint;
+    this.placementPoint = undefined;
     const pressed = this.pressedSelection;
     this.pressedSelection = undefined;
     if (this.scene && event.composedPath().some(e => e instanceof Element && e.matches('[data-testid="draw-connector"]'))) {
@@ -746,10 +785,17 @@ export class Editors {
     const placement = this.events.placement();
     const direct = event.composedPath().find(el => el instanceof Element && el.matches(".more-tags"));
     if (!direct && (this.discardClick || toolHit(event))) return;
+    if (placement) {
+      if (!point || !event.detail) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.events.create(point.x, point.y);
+      return;
+    }
     const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
     const model = this.gfx.getElementByPoint(x, y);
     const view = model && this.gfx.view.get(model);
-    if (!placement && !event.shiftKey && event.detail <= 1) {
+    if (!event.shiftKey && event.detail <= 1) {
       // 上游选框可能覆盖按钮，鼠标按实际按钮范围命中，键盘按所在卡片命中。
       const more = direct instanceof Element ? direct : view instanceof ReferenceCard &&
         contains(view.querySelector(".more-tags"), event) ? view.querySelector(".more-tags") : null;
@@ -761,17 +807,10 @@ export class Editors {
         return;
       }
     }
-    if (!placement && (!pressed || event.detail !== 1 || event.shiftKey)) return;
-    if (!placement) {
-      // 写字板换卡保留画布选区。再次单击原单选卡时，上游不会再发选区变化。
-      const card = model?.id === pressed && this.scene?.cards.find(c => c.item.id === pressed);
-      if (card) this.events.select(card.id);
-      return;
-    }
-    if (model) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    this.events.create(x, y);
+    if (!pressed || event.detail !== 1 || event.shiftKey) return;
+    // 写字板换卡保留画布选区。再次单击原单选卡时，上游不会再发选区变化。
+    const card = model?.id === pressed && this.scene?.cards.find(c => c.item.id === pressed);
+    if (card) this.events.select(card.id);
   };
   private doubleClick = (event: MouseEvent) => {
     if (this.scene && !this.discardClick && !this.events.placement() && !toolHit(event) &&
@@ -801,6 +840,15 @@ export class Editors {
   }
 
   private guard = (event: KeyboardEvent | ClipboardEvent) => {
+    if (event instanceof KeyboardEvent && event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+      const editor = this.canvas.querySelector("edgeless-text-editor");
+      if (editor) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        this.finishText(editor, this.events.toolLocked());
+        return;
+      }
+    }
     if (this.gfx.selection.editing) return;
     if (event instanceof KeyboardEvent && event.key === "Escape" && !event.isComposing &&
         this.held && this.gfx.tool.currentToolName$.peek() === "connector") {
@@ -829,6 +877,35 @@ export class Editors {
     if (card) this.gfx.selection.set({ elements: [card.item.id], editing: false });
   }
   resetTool() { this.gfx.tool.setTool(DefaultTool); }
+  textHistory(direction: Travel) {
+    const editor = this.canvas.querySelector("edgeless-text-editor");
+    if (!editor?.contains(document.activeElement)) return false;
+    editor.richText.undoManager[direction]();
+    return true;
+  }
+  private removeBlankText(model: HTMLElementTagNameMap["edgeless-text-editor"]["element"]) {
+    if (this.gfx.surface?.getElementById(model.id) && !model.text.toString().trim()) {
+      this.gfx.surface.deleteElement(model.id);
+    }
+  }
+  private finishText(editor: HTMLElementTagNameMap["edgeless-text-editor"], repeat: boolean) {
+    // blur 已经会同步卸载原生编辑器。直接 remove 聚焦节点会在 blur 中重复移除。
+    editor.inlineEditorContainer?.blur();
+    if (editor.isConnected) editor.remove();
+    this.removeBlankText(editor.element);
+    this.flushGesture();
+    if (repeat) this.gfx.tool.setTool(TextTool);
+  }
+  placeCard() {
+    const editor = this.canvas.querySelector("edgeless-text-editor");
+    if (editor) {
+      // 先让文字保存入队，等画布按下再交出输入焦点。清空已有文字必须先提交删除。
+      if (editor.element.text.toString().trim()) this.flushGesture();
+      else this.finishText(editor, false);
+      return;
+    }
+    this.resetTool();
+  }
   locate(card: CardIndex) {
     const p = card.item.pose;
     // 从写字板搜索时，定位可能先于画布恢复尺寸，旧视野不再适用。

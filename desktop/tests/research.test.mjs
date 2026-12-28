@@ -535,6 +535,11 @@ function drawingUpdate(state, value, unset = []) {
     import { readFileSync } from "node:fs";
     const { state, value, unset } = JSON.parse(readFileSync(0, "utf8"));
     for (const key of unset) value[key] = undefined;
+    if (value.type === "text" && value.text?.delta) {
+      const text = new Y.Text();
+      text.applyDelta(value.text.delta);
+      value.text = text;
+    }
     const doc = new Y.Doc();
     Y.applyUpdate(doc, Buffer.from(state, "base64"));
     const vector = Y.encodeStateVector(doc);
@@ -564,6 +569,26 @@ test("图形仅省略原生未设的三个文字属性，已设的值必须与�
   assert.deepEqual(f.read().drawings[0].native, value);
   f.reopen();
   assert.deepEqual(f.read().drawings[0].native, value);
+});
+
+test("独立文字必须来自原生 Y.Text，撤销重做和重开保留分段与格式", async t => {
+  const f = fixture(t);
+  await f.create();
+  const { canvas } = f.read();
+  const field = { id: "caption", type: "text", index: "a1", xywh: "[1,2,80,55]" };
+  const draw = text => {
+    const value = { ...field, text };
+    return f.command("canvas.draw", { previous: canvas.digest,
+      update: drawingUpdate(canvas.state, value), drawings: [{ id: value.id, value }] });
+  };
+  await assert.rejects(f.run(draw("甲乙")), /NATIVE_MISMATCH/);
+  const text = { delta: [{ insert: "甲", attributes: { bold: true } }, { insert: "乙" }] };
+  await f.run(draw(text));
+  await f.history("undo");
+  assert.deepEqual(f.read().drawings, []);
+  await f.history("redo");
+  f.reopen();
+  assert.deepEqual(f.read().drawings[0].native, { ...field, text });
 });
 
 test("随卡移动只允许带字连线的原框或原生新框，补写、版本和撤销覆盖三种路径", async t => {

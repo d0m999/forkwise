@@ -7,6 +7,7 @@ import { ConnectorLIcon } from "@blocksuite/icons/lit";
 import { fitOverlay, projections, type Projection } from "./canvas-overlays";
 import { ConnectorTool } from "@blocksuite/affine-gfx-connector";
 import { ShapeTool } from "@blocksuite/affine-gfx-shape";
+import { TextTool } from "@blocksuite/affine-gfx-text";
 import type { PointerEventState } from "@blocksuite/std";
 import type { GfxController } from "@blocksuite/std/gfx";
 import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
@@ -23,6 +24,8 @@ import { connectorExtension } from "./connector-tools";
 // 窄栏按钮启用时就需要完整的点击区域，避免展开动画裁掉翻页按钮或让「更多」叠在相邻工具上。
 EdgelessToolbarWidget.styles = css`
   ${EdgelessToolbarWidget.styles}
+  :host([data-side-dock]) { left: auto; right: var(--tool-inset); width: var(--dock-width); transform: none; }
+  :host([data-side-dock]) .edgeless-toolbar-wrapper { padding-inline: 0; }
   .edgeless-toolbar-wrapper {
     box-sizing: border-box;
     padding-left: var(--dock-inset, 0px);
@@ -31,6 +34,11 @@ EdgelessToolbarWidget.styles = css`
   .edgeless-toolbar-toggle-control { min-width: 0; max-width: 100%; }
   .quick-tool-more, .senior-nav-button-wrapper { transition: none; }
   .edgeless-toolbar-container { touch-action: pan-x; }
+  :host([data-compact-dock]) .edgeless-toolbar-container {
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
   @container viewport (width < 410px) {
     .edgeless-toolbar-container { padding-inline: 5px; }
     .full-divider { margin-inline: 2px; width: 2px; }
@@ -169,18 +177,22 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
     occupied.push(slot);
     // 保留上游子菜单及其 autoUpdate。只替换默认的视窗定位规则，不能让它跨到对话或底栏。
     if (child) child.data.middleware = [{ name: "workspace", fn({ rects, elements }) {
-      const { width, height } = rects.floating;
+      const body = elements.floating.querySelector(".affine-menu-body");
+      if (!body?.querySelector(".affine-menu-button")) return {};
+      const width = rects.floating.width, height = Math.ceil(body.getBoundingClientRect().height) + 2;
       const target = new DOMRect(slot.right, slot.top, width, height);
       const place = fitOverlay(bounds, occupied, target);
       if (!place.box) {
         target.height = Math.max(46, place.room);
-        elements.floating.style.maxHeight = target.height + "px";
       }
       const box = place.box ?? fitOverlay(bounds, occupied, target).box;
       if (!box) {
         more.menu.closeSubMenu();
         return {};
       }
+      elements.floating.style.maxHeight = box.height + "px";
+      elements.floating.style.height = box.height + "px";
+      elements.floating.style.visibility = "visible";
       return { x: box.left, y: box.top };
     } }];
   }
@@ -195,9 +207,15 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
   const popup = scope?.querySelector<HTMLElement>(".blocksuite-portal");
   const button = scope?.querySelector("edgeless-tool-icon-button");
   if (button) button.showTooltip = !popup && !matchMedia("(any-pointer: coarse)").matches;
-  const toolbar = popup?.querySelector("edgeless-zoom-toolbar");
-  if (!popup || !zoom || !toolbar) return;
+  const toolbar = popup?.shadowRoot?.querySelector("edgeless-zoom-toolbar");
+  if (!zoom) return;
   const anchor = zoom.getBoundingClientRect();
+  if (!popup || !toolbar) {
+    if (!anchor.width || !toggle?.offsetWidth) return;
+    const cell = fitOverlay(bounds, occupied, new DOMRect(anchor.left, anchor.top - 50, 46, 46));
+    if (!cell.box) return { item: "zoom", ...cell };
+    return;
+  }
   toolbar.removeAttribute("data-split");
   popup.style.removeProperty("--zoom-overflow");
   popup.style.removeProperty("--zoom-clip");
@@ -321,6 +339,15 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   }, hoverOptions);
 
   const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
+  // 工具篮原本会把文字变成跟随鼠标的拖放预览。由实际 click 激活同一个原生文字工具。
+  const textTool = (event: Event) => {
+    if (!event.composedPath().some(node => node instanceof Element && node.matches(".text-item > button:not(.next)"))) return;
+    event.stopImmediatePropagation();
+    if (event.type !== "click") return;
+    toolBasket()?.tryDisposePopper();
+    gfx.tool.setTool(TextTool);
+  };
+  for (const type of ["mousedown", "touchstart", "click"]) canvas.addEventListener(type, textTool, hoverOptions);
   // 菜单挂在工具篮的 ShadowRoot 中。只在展开期间避让工作台两侧的按钮和随时出现的反馈。
   let menuFrame: number | undefined;
   const placeMenu = () => {

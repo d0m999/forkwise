@@ -208,7 +208,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       menu.style.top = slot.top + "px";
       menu.style.maxHeight = slot.height + "px";
       occupied.push(slot);
-    }
+    } else menu.dispatchEvent(new Event("fw-menu-unavailable"));
   }
   if (conflicts.items.length) canvas.dataset.overlayConflict = JSON.stringify(conflicts);
   else delete canvas.dataset.overlayConflict;
