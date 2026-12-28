@@ -394,14 +394,14 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     requestAnimationFrame(() => { if (!model.closed) update(); });
   }, { capture: true, signal });
 
-  // 横移时 pointerover 可能只在同一 ShadowRoot 内派发。沿首次进入的路径逐层监听。
+  // 横移时 pointerover 路径可能止于工具栏内部的 ShadowRoot，逐层沿用首次进入时的宿主判断。
   const hoverOptions = { capture: true, signal };
-  const prepareTooltip = (event: Event) => {
+  const prepareTooltip = (project: boolean) => function onHover(event: Event) {
     const path = event.composedPath();
     for (let i = path.indexOf(event.currentTarget!) - 1; i >= 0; i--) {
       const node = path[i];
       if (node instanceof ShadowRoot) {
-        node.addEventListener("pointerover", prepareTooltip, hoverOptions);
+        node.addEventListener("pointerover", onHover, hoverOptions);
         return;
       }
       if (!(node instanceof HTMLElement)) continue;
@@ -412,7 +412,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
         :host, .affine-tooltip, .arrow { pointer-events: none !important; }
         :host([data-tooltip-conflict]) { visibility: hidden !important; }
       `;
-      if (path.some(t => t instanceof Element && t.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget"))) {
+      if (project) {
         const edge = projections.get(canvas)?.toolsTop ?? Infinity;
         tip.placement = "top";
         tip.autoFlip = false;
@@ -429,9 +429,15 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       }
     }
   };
+  const toolbarHover = prepareTooltip(true);
+  const connectorHover = prepareTooltip(false);
   canvas.addEventListener("pointerover", event => {
-    if (event.target instanceof HTMLElement && event.target.matches('edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar')) {
-      event.target.shadowRoot?.addEventListener("pointerover", prepareTooltip, hoverOptions);
+    const host = event.target;
+    if (!(host instanceof HTMLElement)) return;
+    if (host.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget")) {
+      host.shadowRoot?.addEventListener("pointerover", toolbarHover, hoverOptions);
+    } else if (host.matches("fw-connector-toolbar")) {
+      host.shadowRoot?.addEventListener("pointerover", connectorHover, hoverOptions);
     }
   }, hoverOptions);
 
