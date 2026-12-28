@@ -295,22 +295,33 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
   if (header) obstacles.push(header);
   const anchor = tip.parentElement.getBoundingClientRect();
   const arrow = tip.arrow ? portal.shadowRoot?.querySelector<HTMLElement>(".arrow") : null;
-  const wanted = portal.getBoundingClientRect();
+  const origin = portal.getBoundingClientRect();
   const [dx = 0, dy = 0] = portal.style.translate.split(" ").filter(Boolean).map(parseFloat);
-  wanted.x -= dx;
-  wanted.y -= dy;
-  wanted.height += arrow?.offsetHeight ?? 0;
-  // 优先在按钮正上方找位置，允许提示文字横移，但箭头仍需对准原按钮。
+  origin.x -= dx;
+  origin.y -= dy;
+  // 从按钮所在工具栏的上缘向上找空位，箭头不能隔着另一排控件指向按钮。
   const center = anchor.left + anchor.width / 2;
   const inset = (arrow?.offsetWidth ?? 0) / 2;
+  let bottom = Math.min(anchor.top, bounds.bottom);
+  for (const box of obstacles) {
+    if (box.left <= anchor.left && box.right >= anchor.right && box.top <= anchor.top && box.bottom >= anchor.bottom)
+      bottom = Math.min(bottom, box.top);
+  }
+  let top = bounds.top;
+  for (const box of obstacles) {
+    if (box.top < bottom && box.left < center + inset && box.right > center - inset) top = Math.max(top, box.bottom);
+  }
+  const height = origin.height + (arrow?.offsetHeight ?? 0);
+  const wanted = new DOMRect(center - origin.width / 2, bottom - height - 4, origin.width, height);
   const left = Math.max(bounds.left, center - wanted.width + inset);
   const right = Math.min(bounds.right, center + wanted.width - inset);
-  const column = new DOMRect(left, bounds.top, right - left, Math.min(anchor.top, bounds.bottom) - bounds.top);
+  const column = new DOMRect(left, top, right - left, Math.max(0, bottom - top));
   let slot = fitOverlay(column, obstacles, wanted).box;
   const aligned = !!slot;
   // 同列放不下时仍保留完整提示，不让偏离目标的箭头指向另一项工具。
   if (!slot) {
-    wanted.height -= arrow?.offsetHeight ?? 0;
+    wanted.height = origin.height;
+    wanted.y = bottom - wanted.height - 4;
     const result = fitOverlay(bounds, obstacles, wanted);
     if (!result.box) {
       portal.dataset.tooltipConflict = JSON.stringify({ missingWidth: result.missingWidth, missingHeight: result.missingHeight });
@@ -320,10 +331,12 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
   }
   delete portal.dataset.tooltipConflict;
   if (arrow) {
+    // 上游会在三角边框生效后重算 left。固定本地起点，避免重复扣除半个箭头宽度。
+    arrow.toggleAttribute("data-aligned", aligned);
     arrow.style.visibility = aligned ? "" : "hidden";
-    arrow.style.translate = aligned ? (center - slot.left - inset - arrow.offsetLeft) + "px" : "";
+    arrow.style.translate = aligned ? (center - slot.left - inset) + "px" : "";
   }
-  portal.style.translate = `${slot.left - wanted.left}px ${slot.top - wanted.top}px`;
+  portal.style.translate = `${slot.left - origin.left}px ${slot.top - origin.top}px`;
 }
 
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
@@ -411,6 +424,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`
         :host, .affine-tooltip, .arrow { pointer-events: none !important; }
         :host([data-tooltip-conflict]) { visibility: hidden !important; }
+        .arrow[data-aligned] { left: 0 !important; }
       `;
       if (project) {
         const edge = projections.get(canvas)?.toolsTop ?? Infinity;
