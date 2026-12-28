@@ -566,6 +566,79 @@ test("图形仅省略原生未设的三个文字属性，已设的值必须与�
   assert.deepEqual(f.read().drawings[0].native, value);
 });
 
+test("随卡移动只允许带字连线的原框或原生新框，补写、版本和撤销覆盖三种路径", async t => {
+  const f = fixture(t);
+  await f.run(f.command("project.create", { name: "随动标签" }));
+  for (const [id, x] of [["one", -450], ["two", 140]]) {
+    await f.run(f.command("card.create", { id, x, y: 16, group: id }));
+  }
+  const { canvas, cards: [a, b] } = f.read();
+  const lines = [0, 1, 2].map(mode => ({
+    id: "line" + mode, index: "a" + mode, type: "connector", mode, strokeWidth: 4,
+    source: { id: a.item.id, position: [1, 0.5] }, target: { id: b.item.id, position: [0, 0.5] },
+    text: { delta: [{ insert: "Follow-05" }] }, labelXYWH: [-53.5, 30.5, 77, 23],
+    labelOffset: { distance: mode ? 0.25 : 0.5, anchor: "center" },
+  }));
+  lines.push({ ...lines[0], id: "other", index: "a3", target: { position: [140, 42] } });
+  const update = (state, changes) => execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import * as Y from "yjs";
+    import { readFileSync } from "node:fs";
+    const { state, lines, changes, item } = JSON.parse(readFileSync(0, "utf8"));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(state, "base64"));
+    const vector = Y.encodeStateVector(doc), blocks = doc.getMap("blocks");
+    const surface = [...blocks.values()].find(b => b.get("sys:flavour") === "affine:surface");
+    const shapes = surface.get("prop:elements").get("value");
+    if (!changes) {
+      for (const line of lines) {
+        const text = new Y.Text(line.text.delta[0].insert);
+        shapes.set(line.id, new Y.Map(Object.entries({ ...line, text })));
+      }
+    } else {
+      blocks.get(item).set("prop:xywh", "[-610,-118,280,52]");
+      for (const [id, fields] of Object.entries(changes)) {
+        for (const [key, value] of Object.entries(fields)) shapes.get(id).set(key, key === "text" ? new Y.Text(value) : value);
+      }
+    }
+    process.stdout.write(Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64"));
+  `], { input: JSON.stringify({ state, lines, changes, item: b.item.id }), encoding: "utf8" });
+  await f.run(f.command("canvas.draw", { previous: canvas.digest, update: update(canvas.state),
+    drawings: lines.map(value => ({ id: value.id, value })) }));
+  const before = f.read();
+  const boxes = [[-428.5, -36.5, 77, 23], [-265, -36.5, 77, 23], [-236, 9.5625, 77, 23]];
+  const move = changes => f.command("card.move", { id: b.id, expected: b.item.versionId, followers: [], x: -610, y: -118,
+    native: { update: update(before.canvas.state, changes), previous: before.canvas.digest } });
+  for (const changes of [{ line0: { labelXYWH: [-428, -36.5, 77, 23] } }, { line0: { labelXYWH: [-428.5, -36.5, 78, 23] } },
+    { line0: { labelXYWH: boxes[0], strokeWidth: 6 } }, { line0: { text: "改字" } },
+    { line0: { labelOffset: { distance: 0.3, anchor: "center" } } }, { other: { labelXYWH: boxes[0] } }]) {
+    const rejected = move(changes);
+    await assert.rejects(f.run(rejected), /NATIVE_MISMATCH/);
+    assert.equal(f.store.readReceipt("first", rejected.commandId), undefined);
+    assert.deepEqual(f.read(), before);
+  }
+  // 第一条线原生监听已完成，其余两条仍保留原框，由写入端统一补齐。
+  await f.run(move({ line0: { labelXYWH: boxes[0] } }));
+  const after = f.read();
+  for (const row of before.drawings) {
+    const moved = after.drawings.find(d => d.id === row.id);
+    if (row.id === "other") { assert.deepEqual(moved, row); continue; }
+    assert.notEqual(moved.versionId, row.versionId);
+    assert.deepEqual(moved.native, { ...row.native, labelXYWH: boxes[row.native.mode] });
+    assert.deepEqual(f.store.readVersion("first", "connector", row.id, row.versionId), row);
+  }
+  const labels = scene => scene.drawings.map(row => row.native);
+  f.reopen();
+  assert.deepEqual(f.read(), after);
+  await f.history("undo");
+  assert.deepEqual(labels(f.read()), labels(before));
+  f.reopen();
+  await f.history("redo");
+  assert.deepEqual(labels(f.read()), labels(after));
+  await f.run(f.command("card.move", { id: b.id, expected: f.read().cards[1].item.versionId,
+    followers: [], x: 140, y: 16 }));
+  assert.deepEqual(f.read().drawings.find(d => d.id === "line0").native, lines[0]);
+});
+
 test("普通连线按端点保存，删卡仅连带关联线，重开后一次撤销或重做恢复同一身份", async t => {
   const f = fixture(t);
   await f.create();

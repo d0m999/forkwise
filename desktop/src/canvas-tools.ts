@@ -1,6 +1,9 @@
 import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
 import type { Tooltip } from "@blocksuite/affine-components/tooltip";
+import { ConnectorTool } from "@blocksuite/affine-gfx-connector";
+import { ShapeTool } from "@blocksuite/affine-gfx-shape";
+import type { PointerEventState } from "@blocksuite/std";
 import type { GfxController } from "@blocksuite/std/gfx";
 import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
@@ -59,9 +62,23 @@ const pen = SeniorToolExtension("pen", ({ block }) => ({
   content: html`<edgeless-pen-tool-button .edgeless=${block}></edgeless-pen-tool-button>`,
 }));
 
-export function canvasTools(extensions: ExtensionType[]) {
+export function canvasTools(extensions: ExtensionType[], locked: () => boolean) {
+  // 原生工具完成创建后先清理预览并选中新对象。锁定只在这一步之后复用原来的路径或形状。
+  function repeat(tool: ShapeTool | ConnectorTool) {
+    if (!locked() || tool.controller.currentToolName$.peek() !== "default" || tool.gfx.selection.selectedIds.length !== 1) return;
+    if (tool instanceof ShapeTool) tool.controller.setTool(ShapeTool, tool.activatedOption);
+    else tool.controller.setTool(ConnectorTool, tool.activatedOption);
+  }
+  class DrawingShape extends ShapeTool {
+    override click(event: PointerEventState) { super.click(event); repeat(this); }
+    override dragEnd() { super.dragEnd(); repeat(this); }
+  }
+  class DrawingConnector extends ConnectorTool {
+    override dragEnd() { super.dragEnd(); repeat(this); }
+  }
   return extensions.filter(ext => ext !== EraserTool && ext !== DblClickAddEdgelessText && !EdgelessElementToolbarExtension.includes(ext))
-    .map(ext => ext === penSeniorTool ? pen : connectorExtension(ext));
+    .map(ext => ext === penSeniorTool ? pen : ext === ShapeTool ? DrawingShape :
+      ext === ConnectorTool ? DrawingConnector : connectorExtension(ext));
 }
 
 // 先保留原宽及对齐位置。向上也放不下时，找同一高度的横向空位，让上游菜单自己翻页。

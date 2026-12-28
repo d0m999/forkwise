@@ -356,6 +356,8 @@ main:has(.canvas:not([hidden])) {
     left: var(--tool-start);
     width: max-content;
     max-width: var(--tool-actions);
+    & .create-card { position: relative; }
+    & [data-tool-lock] { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; stroke-width: 2.5; pointer-events: none; }
   }
   & .welcome button { border-radius: 5px; }
   & .canvas-tool-hint {

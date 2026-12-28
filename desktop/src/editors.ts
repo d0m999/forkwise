@@ -135,6 +135,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 customElements.define("fw-reference-card", ReferenceCard);
 
 type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
+type CapturedGesture = { op: Gesture; drawings: Extract<Gesture, { type: "canvas.draw" }>["drawings"] };
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
@@ -150,6 +151,7 @@ type EditHost = {
   cancelPlacement(): void;
   restoreCanvas(): void;
   placement(): boolean;
+  toolLocked(): boolean;
 };
 const inventory = (scene: Research | undefined, omit = "") => ({
   ready: true, cacheToken: scene?.project.revision ?? 0, clocks: {},
@@ -198,7 +200,7 @@ export class Editors {
   private blockedPointer: number | undefined;
   private changed = false;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
-  private readonly pendingGestures = new Map<string, Gesture>();
+  private readonly pendingGestures = new Map<string, CapturedGesture>();
   private resumeUpdate: (() => void) | undefined;
   private restoring = false;
   private recentHit = "";
@@ -292,7 +294,7 @@ export class Editors {
         },
       }),
     });
-    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer, editorTheme, cardInteraction,
+    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked), PendingLayer, editorTheme, cardInteraction,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
@@ -548,7 +550,7 @@ export class Editors {
       if (!gesture) return true;
       const commandId = crypto.randomUUID();
       this.pendingGestures.set(commandId, gesture);
-      this.events.command(gesture, this.scene, commandId);
+      this.events.command(gesture.op, this.scene, commandId);
       return true;
     } catch {
       this.events.restoreCanvas();
@@ -557,7 +559,7 @@ export class Editors {
     }
   }
 
-  private captureBoard(scene: Research): Gesture | undefined {
+  private captureBoard(scene: Research): CapturedGesture | undefined {
     const doc = this.board.spaceDoc;
     const resize = this.resize;
     delete this.resize;
@@ -566,7 +568,18 @@ export class Editors {
     const update = encodeBytes(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(decodeBytes(scene.canvas.state))));
     // 已经交给队列的手势还显示在画布上。只声明这次手势在它们之上新增的变化。
     const moves = new Map<string, Extract<Gesture, { type: "card.move" }>>();
-    for (const pending of this.pendingGestures.values()) if (pending.type === "card.move") moves.set(pending.id, pending);
+    const drawn = projectDrawings(doc);
+    const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
+    // 带文字的连线随卡移动时，原生标签框也会改变。回执到达前，下一笔不可再次申报它。
+    for (const { op, drawings } of this.pendingGestures.values()) {
+      if (op.type === "card.move") moves.set(op.id, op);
+      for (const { id, value } of drawings) {
+        if (value) saved.set(id, value);
+        else saved.delete(id);
+      }
+    }
+    const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
+      JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
     const moved = scene.cards.filter(c => {
       const p = c.item.pose;
       const move = moves.get(c.id);
@@ -582,21 +595,11 @@ export class Editors {
       const prior = moves.get(card.id)?.size ?? card.item.pose;
       const resized = width !== prior.width || height !== prior.height;
       const layout = resize?.item === card.item.id && resize.width === width ? resize.layout : undefined;
-      return { type: "card.move", id: card.id, x, y, expected: card.item.versionId, ...(resized && { size: { width, height, layout } }),
-        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } };
+      return { drawings, op: { type: "card.move", id: card.id, x, y, expected: card.item.versionId,
+        ...(resized && { size: { width, height, layout } }), followers: followerVersions(scene.drawings, card.item.id),
+        native: { update, previous } } };
     }
-    const drawn = projectDrawings(doc);
-    const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
-    for (const pending of this.pendingGestures.values()) {
-      if (pending.type !== "canvas.draw") continue;
-      for (const { id, value } of pending.drawings) {
-        if (value) saved.set(id, value);
-        else saved.delete(id);
-      }
-    }
-    const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
-      JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
-    if (drawings.length && !moved.length) return { type: "canvas.draw", drawings, previous, update };
+    if (drawings.length && !moved.length) return { drawings, op: { type: "canvas.draw", drawings, previous, update } };
     if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
   }
 
@@ -650,6 +653,13 @@ export class Editors {
       this.pressedSelection = model.id;
     }
     if (tool === "default" && this.events.placement() && blank) {
+      // D540 锁定时，结束标题编辑的这一击不同时放置下一张卡。Enter 已结束编辑则直接放置。
+      const title = document.activeElement;
+      if (this.events.toolLocked() && title instanceof HTMLTextAreaElement && title.matches(".card-title-editor")) {
+        this.discardClick = true;
+        title.blur();
+        this.gfx.selection.clear();
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       return;

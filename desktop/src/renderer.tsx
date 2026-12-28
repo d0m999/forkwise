@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SlidersHorizontal, Maximize2, Minimize2, Magnet, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { SlidersHorizontal, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
@@ -50,7 +50,7 @@ const shortcutText = (target: Element | null) => target?.closest("input,textarea
 
 function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
-  const { t } = prefs;
+  const { t, toolLocked, setToolLocked } = prefs;
   const canvas = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -138,8 +138,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const createLabel = t("新建卡片", "New card");
   const lost = t("授权已失效，请从本机启动入口重新打开；未确认草稿已保留", "Access expired. Reopen the app. Unconfirmed drafts are retained.");
   const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
-  const latest = useRef({ placement, writing, selected, showPage, together, chatVisible });
-  latest.current = { placement, writing, selected, showPage, together, chatVisible };
+  const latest = useRef({ placement, writing, selected, showPage, together, chatVisible, toolLocked });
+  latest.current = { placement, writing, selected, showPage, together, chatVisible, toolLocked };
 
   // 轮询和异步打开都捕获同一个阶段对象，撤权或阶段切换后的旧结果不能重新显示项目。
   function track(next?: CreationState) {
@@ -266,7 +266,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   async function create(x: number, y: number) {
     const q = queue.current;
     if (!q || !await drain() || q !== queue.current) return;
-    setPlacement(false);
+    if (!latest.current.toolLocked) setPlacement(false);
     const id = crypto.randomUUID(), group = crypto.randomUUID();
     await q.command({ type: "card.create", id, group, x, y });
     if (q.paused || q !== queue.current) return;
@@ -282,6 +282,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       // 不能用 Y.applyUpdate 将未提交的本地手势“倒退”。从已提交画布重建，
       // 原卡草稿由队列独立保管，恢复时仍使用它自己的正文版本。
       const { writing, selected } = latest.current;
+      setStylesOpen(false);
       host.current?.dispose();
       const editor = makeEditor(q);
       host.current = editor;
@@ -299,7 +300,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       open: id => void reveal(id, true),
       title: id => { if (!q?.recovering(id, "title")) setTitle({ id, group: crypto.randomUUID() }); },
       create: (x, y) => void create(x, y), remove: id => void remove(id),
-      travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
+      travel: direction => void travel(direction), placement: () => latest.current.placement,
+      toolLocked: () => latest.current.toolLocked, fault,
       restoreCanvas, cancelPlacement: () => setPlacement(false),
       unavailableTool: () => { setPlacement(false); setToolBlocked(true); },
       command(cmd, base, commandId) {
@@ -750,6 +752,15 @@ function Workbench({ root }: { root: HTMLElement }) {
         return;
       }
       if (shortcutText(event.target as Element)) return;
+      if (event.key.toLowerCase() === "q" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+          queue.current && !queue.current.paused && !canvas.current?.hidden && !document.querySelector("dialog:modal") &&
+          !event.composedPath().some(node => node instanceof HTMLElement &&
+            (node.isContentEditable || node.matches("input,textarea,select,.paper,[role=textbox]")))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) setToolLocked(value => !value);
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && queue.current &&
           !(event.target as Element).closest(".paper,[contenteditable=true]") && !document.querySelector("dialog:modal")) {
         event.preventDefault();
@@ -1086,7 +1097,10 @@ function Workbench({ root }: { root: HTMLElement }) {
           if (left < bar.scrollLeft) bar.scrollLeft = left;
           else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
         }}>
-        <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}><Plus /></button>
+        <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}
+          aria-description={toolLocked ? t("工具锁定开启，按 Q 关闭", "Tool lock on. Press Q to turn off.") : undefined}>
+          <Plus />{toolLocked && <LockKeyhole data-tool-lock aria-hidden="true" />}
+        </button>
         <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
           onClick={() => void travel("undo")}><Undo2 /></button>
         <button aria-label={t("重做", "Redo")} disabled={!scene.history.redo.length}

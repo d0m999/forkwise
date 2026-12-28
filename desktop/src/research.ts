@@ -25,6 +25,7 @@ import { cardExcerpt, editorPage, elements, projectDrawings, requireNative, tree
 import { hash } from "./history-codec";
 import { readNative, type NativeInput } from "./native-chain";
 import { checkDrawings, drawingRows, getAsset, readDrawings } from "./objects";
+import { movedLabels } from "./connector-labels";
 import { changeAt, type records } from "./records";
 
 // 会话短期有效。主体、原请求及启用批次持久独立，跨端口重连不改变命令归属。
@@ -524,8 +525,10 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     const from = pose ? { item: pose.before, body: pose.body, id: pose.id } : before;
     const to = pose ? { item: pose.after, body: pose.body, id: pose.id } : after;
     const changes = from ? [{ before: from, after: to }] : tagCards;
+    const movedItems = new Set<string>();
     if (!travel.length) for (const { before, after } of changes) {
       const a = before.item.pose, b = after?.item.pose ?? a;
+      if (!isDeepStrictEqual(a, b)) movedItems.add(before.item.id);
       const motions = attachmentMotions(beforeDrawings.flatMap(d => d.attachment ?? []), [{
         itemId: before.item.id, dx: b.x - a.x + (b.width - a.width) / 2, dy: b.y - a.y + (b.height - a.height) / 2,
       }]);
@@ -539,6 +542,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
         const copy = structuredClone(row);
         if (!after) delete copy.attachment;
         else if (motion.dx || motion.dy) {
+          movedItems.add(row.item.id);
           copy.item.pose.x += motion.dx;
           copy.item.pose.y += motion.dy;
           copy.item.versionId = randomUUID();
@@ -579,12 +583,21 @@ export function research(db: Database.Database, store: ReturnType<typeof records
             else next.set(key, drawing(key, value, revision, old));
           }
         } else if (from || to || tagCards.length) {
-          if (cmd.type === "card.move" && cmd.native) applyDrawing(doc, cmd.native.update, to!);
+          const labels = movedLabels(doc, allCards.values(), next, movedItems);
+          if (cmd.type === "card.move" && cmd.native) applyDrawing(doc, cmd.native.update, { item: to!.item, labels });
           else if (from || to) changeRef(doc, from, to);
           else for (const pair of tagCards) if (pair.before.item.pose.height !== pair.after.item.pose.height) {
             changeRef(doc, pair.before, pair.after);
           }
           const shapes = elements(tree(doc).surface);
+          for (const [id, labelXYWH] of labels) {
+            const line = structuredClone(next.get(id)!);
+            const model = shapes.get(id)!;
+            if (!isDeepStrictEqual(model.get("labelXYWH"), labelXYWH)) model.set("labelXYWH", labelXYWH);
+            line.versionId = randomUUID();
+            line.native.labelXYWH = labelXYWH;
+            next.set(id, line);
+          }
           for (const row of beforeDrawings) {
             const moved = next.get(row.id);
             if (!moved) shapes.delete(row.id);

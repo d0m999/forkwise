@@ -14,6 +14,7 @@ export function usePreferences() {
   const [theme, setTheme] = useState(() => localStorage.getItem("theme") ?? "apricot");
   const [mode, setMode] = useState(() => localStorage.getItem("mode") ?? "light");
   const [dots, setDots] = useState(() => localStorage.getItem("dots") !== "false");
+  const [toolLocked, setToolLocked] = useState(() => localStorage.getItem("toolLocked") === "true");
   const [dark, setDark] = useState(() => matchMedia("(prefers-color-scheme:dark)").matches);
   useEffect(() => {
     const query = matchMedia("(prefers-color-scheme:dark)");
@@ -25,6 +26,7 @@ export function usePreferences() {
     document.documentElement.lang = language;
     localStorage.setItem("language", language);
   }, [language]);
+  useLayoutEffect(() => localStorage.setItem("toolLocked", String(toolLocked)), [toolLocked]);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = theme;
@@ -35,7 +37,7 @@ export function usePreferences() {
     for (const [key, value] of Object.entries({ theme, mode, dots })) localStorage.setItem(key, String(value));
   }, [theme, mode, dark, dots]);
   const t: Translate = (zh, en) => language === "en" ? en : zh;
-  return { t, language, setLanguage, mode, setMode, dots, setDots, theme, setTheme };
+  return { t, language, setLanguage, mode, setMode, dots, setDots, theme, setTheme, toolLocked, setToolLocked };
 }
 export type Preferences = ReturnType<typeof usePreferences>;
 
@@ -57,6 +59,10 @@ export function PreferenceControls({ value: p }: { value: Preferences }) {
         aria-pressed={p.language === lang} onClick={() => p.setLanguage(lang)}>{lang === "en" ? "English" : "简体中文"}</button>)}
     </fieldset>
     <button role="switch" aria-checked={p.dots} onClick={() => p.setDots(!p.dots)}>{p.dots && <Check />}{t("点阵背景", "Dot grid")}</button>
+    <button role="switch" aria-checked={p.toolLocked} onClick={() => p.setToolLocked(!p.toolLocked)}
+      aria-describedby="tool-lock-detail">{p.toolLocked && <Check />}{t("工具锁定", "Tool lock")}</button>
+    <p id="tool-lock-detail">{t("开启后可连续创建卡片、形状和连线。在画布上按 Q 切换。",
+      "Keep creating cards, shapes and connectors. Press Q on the canvas to toggle.")}</p>
   </div>;
 }
 

@@ -200,7 +200,7 @@ export function changeRef(doc: Y.Doc, before: CanvasRef | null, after: CanvasRef
 }
 
 // 原生工具产生的候选只允许改变声明的几何或绘图，其余字段逐一核对。
-export function applyDrawing(doc: Y.Doc, update: string, move?: Pick<Card, "item">) {
+export function applyDrawing(doc: Y.Doc, update: string, move?: Pick<Card, "item"> & { labels: ReadonlyMap<string, number[]> }) {
   const shell = () => {
     const { blocks, surface } = tree(doc);
     const snapshot = blocks.toJSON();
@@ -212,7 +212,14 @@ export function applyDrawing(doc: Y.Doc, update: string, move?: Pick<Card, "item
   const original = projectDrawings(doc);
   Y.applyUpdate(doc, fromBase64(update));
   requireNative(isDeepStrictEqual(before, shell()));
-  if (move) requireNative(isDeepStrictEqual(original, projectDrawings(doc)));
+  if (move) {
+    const actual = projectDrawings(doc);
+    // 原生监听可能已更新标签，也可能尚未执行。只接受原框或由原绑定独立重算出的新框。
+    for (const [id, expected] of move.labels) {
+      if (isDeepStrictEqual(actual.get(id)?.labelXYWH, expected)) original.get(id)!.labelXYWH = expected;
+    }
+    requireNative(isDeepStrictEqual(original, actual));
+  }
 }
 
 export function canvasUpdate(base: Tip | undefined, edit: (doc: Y.Doc) => void, work?: Y.Doc): NativeInput {
