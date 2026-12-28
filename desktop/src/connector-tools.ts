@@ -85,8 +85,8 @@ class ConnectorToolbar extends AffineToolbarWidget {
   override connectedCallback() {
     super.connectedCallback();
     this.disposables.add(watchLineWidth(this.toolbar));
-    const observe = new MutationObserver(() => {
-      if (this.toolbar.querySelector('[data-testid="draw-connector"]') || this.toolbar.style.translate) {
+    const observe = new MutationObserver(records => {
+      if (this.toolbar.hasAttribute("data-open") || records.some(record => record.attributeName === "data-open")) {
         this.dispatchEvent(new Event("fw-project-overlays", { bubbles: true, composed: true }));
       }
     });
