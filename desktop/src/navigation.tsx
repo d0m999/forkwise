@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Columns2, Ellipsis, Grid2X2, LayoutGrid, NotebookPen, PanelRight, Pin, Plus, Search, Settings2, X } from "lucide-react";
+import { Check, ChevronDown, Columns2, Ellipsis, Grid2X2, HardDrive, LayoutGrid, NotebookPen, PanelRight, Pin, Plus, Search, Settings2, X } from "lucide-react";
 import type { Project } from "../../backend/src/mapping/contracts";
 import logo from "../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg";
 import { Modal, PreferenceControls, SpaceControls, type Preferences } from "./preferences";
@@ -245,10 +245,12 @@ export function Navigation(props: NavigationProps) {
       {error && <p role="alert">{error}</p>}
       <button className="new-project" disabled={props.creationBlocked} onClick={() => setModal("new")}><Plus />{create}</button>
       <section aria-label={t("工作台", "Workbench")}>
-        <button disabled={!props.activation} onClick={() => setModal("space")}>{t("管理空间", "Manage storage")}</button>
-        <button onClick={() => setModal("preferences")}><Settings2 />{t("偏好设置", "Preferences")}</button>
-        <button role="switch" aria-checked={prefs.dots} onClick={() => prefs.setDots(!prefs.dots)}>
-          <Grid2X2 />{t("点阵背景", "Dot grid")}{prefs.dots && <Check />}</button>
+        <button disabled={!props.activation} onClick={() => setModal("space")} title={t("管理空间", "Manage storage")}>
+          <HardDrive /><span>{t("管理空间", "Manage storage")}</span></button>
+        <button onClick={() => setModal("preferences")} title={t("偏好设置", "Preferences")}>
+          <Settings2 /><span>{t("偏好设置", "Preferences")}</span></button>
+        <button role="switch" title={t("点阵背景", "Dot grid")} aria-checked={prefs.dots} onClick={() => prefs.setDots(!prefs.dots)}>
+          <Grid2X2 /><span>{t("点阵背景", "Dot grid")}</span>{prefs.dots && <Check />}</button>
       </section>
     </div>}
     {visible === "project" && <div className="island" id="project-menu" role="menu" aria-label={t("项目菜单", "Project menu")}>

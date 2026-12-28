@@ -137,8 +137,7 @@ main > :not(.panes), .paper > header, .deletion, .codex {
 }
 .topbar .floating-center:not(:disabled):hover { background: var(--surface); border-color: var(--focus); }
 .topbar[data-compact-navigation=true] .tabs { display: none; }
-.topbar[data-compact-topbar=true] nav button span { display: none; }
-.topbar[data-compact-topbar=true] nav button:not(:last-child) svg { display: block; }
+.topbar[data-compact-topbar=true] nav button { padding-inline: 7px; }
 .topbar .workspace-brand { font-size: 14px; padding-left: 5px; font-weight: 650; }
 .workspace-brand img { width: 31px; height: 31px; }
 .topbar .workspace-brand svg, .topbar .project-menu-trigger svg { width: 14px; }
@@ -287,7 +286,74 @@ main:has(> .welcome, > .placement):has(> .feedback) {
   }
 }
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
-.actions-bar { position: fixed; left: 16px; bottom: 18px; }
+/* 主栏、缩放、固定导航和空态共用本帧画布的内区，分隔条只扣一次。 */
+main:has(.canvas:not([hidden])) {
+  --nav-slot: 0px;
+  --feedback-bottom: var(--tool-reserve, 142px);
+  --affine-edgeless-zoom-toolbar-bottom: var(--zoom-bottom);
+  &:has(#project-navigation[data-pinned=true]:not([aria-modal=true])) {
+    --nav-slot: clamp(156px, calc((var(--tool-width) - 18px) / 2), 360px);
+    & #project-navigation {
+      top: var(--tool-top);
+      left: 8px;
+      max-width: var(--nav-slot);
+      max-height: calc(100% - var(--tool-top) - var(--tool-reserve));
+      padding: 4px;
+      gap: 0;
+      & > header { padding-left: 3px; gap: 0; }
+      & h2 { font-size: 13px; }
+      & .project-detail { flex-basis: 26px; }
+      & .project-list { scroll-snap-type: y mandatory; }
+      & .project-list button { scroll-snap-align: start; }
+      & section { display: flex; padding: 0; }
+      & section button { flex: 1; justify-content: center; padding: 0; }
+      & section button span, & section button svg:last-child:not(:only-child) { display: none; }
+      & section button[aria-checked=true] { background: var(--selected); }
+    }
+  }
+  &:not(:has(> .feedback)) > :is(.welcome, .placement) {
+    left: calc((var(--tool-width) + var(--nav-slot)) / 2);
+    top: calc((100% + var(--tool-top) - var(--tool-reserve)) / 2);
+    max-width: calc(var(--tool-width) - var(--nav-slot) - 32px);
+    transform: translate(-50%, -50%);
+    & h1 { font-size: clamp(16px, calc((var(--tool-width) - var(--nav-slot)) / 12), 22px); }
+    & button { padding-inline: 12px; }
+  }
+  & .actions-bar {
+    position: absolute;
+    left: var(--tool-start);
+    bottom: var(--tool-bottom);
+    width: max-content;
+    max-width: calc(var(--tool-width) - var(--tool-start) - 6px);
+    border-radius: 6px;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-x;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+  & .actions-bar button { flex: none; border-radius: 5px; scroll-snap-align: start; }
+  & .welcome button { border-radius: 5px; }
+  & .canvas-tool-hint {
+    position: fixed;
+    bottom: var(--tool-reserve);
+    left: calc(var(--nav-slot) + 16px);
+    width: min(220px, var(--tool-width) - var(--nav-slot) - 24px);
+    display: none;
+    color: var(--ink);
+    font-size: 12px;
+    line-height: 16px;
+    padding: 4px;
+    background: var(--surface);
+    border-radius: 6px;
+    white-space: normal;
+    pointer-events: none;
+  }
+  & [data-snap-tool]:is(:hover,:focus-visible) .canvas-tool-hint { display: block; }
+  @media (any-pointer: coarse) {
+    & affine-edgeless-zoom-toolbar-widget { --tool-hit: 44px; }
+  }
+}
 .card-tools, .title-anchor { position: fixed; z-index: 8; }
 .card-tools[hidden] { display: none; }
 .title-anchor .card-title-editor, .reference-card > strong {
@@ -384,12 +450,8 @@ main:has(> .welcome, > .placement):has(> .feedback) {
 .service p[data-state=ready]::before { background: #238067; }
 .service p[data-state=offline]::before, .service:not([data-save=saved]) p::before { background: #c4713f; }
 .service button { color: var(--focus); }
-/* 分栏会缩窄画布。给画布底部居中的工具栏留出 64px 高度和上下间距。 */
-main:has(.canvas:not([hidden]) ~ :not([hidden])) .actions-bar { bottom: 88px; }
-main:has(.canvas:not([hidden]) ~ :not([hidden])):has(.actions-bar) { --feedback-bottom: 142px; }
 @media (max-width: 1199px) {
   main:has(.canvas:not([hidden])[data-empty=false] + .paper[hidden] + .codex[hidden]) {
-    --feedback-bottom: 142px;
     & .service { bottom: 88px; }
   }
 }
@@ -421,8 +483,9 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
 }
 @container (max-width: 1360px) {
   .topbar .tabs button { max-width: 75px; }
-  .topbar:lang(en) nav button span { display: none; }
-  .topbar:lang(en) nav button:not(:last-child) svg { display: block; }
+  .topbar:lang(en) nav button { padding-inline: 6px; }
+  .topbar:lang(en) .workspace-brand span { display: none; }
+  .topbar:lang(en) .workspace-brand { padding-right: 5px; gap: 0; }
 }
 @container (max-width: 1100px) {
   .topbar .workspace-brand span, .topbar .tabs button:nth-child(n+2) { display: none; }
@@ -444,8 +507,6 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   .topbar nav::before { display: none; }
   #project-navigation:not([aria-modal=true]) { top: 122px; max-height: min(75%, 100% - 130px); }
   .paper, .codex:not([hidden]) { padding-top: 126px; }
-  .actions-bar { bottom: 88px; }
-  main:has(.actions-bar) { --feedback-bottom: 142px; }
   .feedback {
     bottom: var(--feedback-bottom, 80px);
     max-height: calc(100vh - var(--feedback-bottom, 80px) - 126px);
@@ -459,7 +520,6 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   .topbar { inset: 8px 8px auto; }
   .topbar .tabs, .topbar .overflow { display: none; }
   .topbar .workspace-brand { padding-inline: 6px; }
-  .actions-bar { left: 8px; }
   .service { right: 8px; gap: 2px; padding-inline: 3px; }
   main:has(.actions-bar) .service { max-width: min(300px, 100cqw - 200px); }
   main > .service button { padding-inline: 4px; white-space: normal; }

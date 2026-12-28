@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Maximize2, Minimize2, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { Maximize2, Minimize2, Magnet, FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { followerVersions, type Command, type Directory, type Research } from "./commands";
@@ -72,6 +72,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const [saving, setSaving] = useState<SaveState>(blank);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [writing, setWriting] = useState<string>();
@@ -658,6 +659,8 @@ function Workbench({ root }: { root: HTMLElement }) {
     if (toolbar?.shadowRoot?.querySelector(".quick-tool-more-button.active")) {
       document.querySelector("affine-menu")?.menu.close();
     }
+    // 上游合并 300ms 内的连续宽度通知。按本帧列宽先收纳，后续原生通知仍负责工具菜单和翻页。
+    if (toolbar && canvasWidth && toolbar.containerWidth !== canvasWidth) toolbar.containerWidth = canvasWidth;
   }, [canvasWidth, focus, scope]);
   // 面板在收窄、专注或对话展开时只暂停交互，不能留下仍可操作的所属弹窗。
   useLayoutEffect(() => {
@@ -958,7 +961,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if ((event.target as Element).closest(".paper")) for (const file of event.clipboardData.files) upload(file);
     }}>
       <div className="canvas" ref={canvas} id="project-canvas" aria-label={t("画布", "Canvas")} hidden={!showCanvas} inert={!showCanvas}
-        style={{ width: canvasWidth }} data-placement={placement} data-empty={!scene}
+        style={{ width: canvasWidth }} data-snap={snap} data-placement={placement} data-empty={!scene}
         onPointerDownCapture={() => { mainInput("canvas"); setToolBlocked(false); }}/>
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage} inert={!showPage}
         style={{ width: boardWidth }} onPointerDownCapture={() => mainInput("page")}>
@@ -1060,6 +1063,13 @@ function Workbench({ root }: { root: HTMLElement }) {
         <button aria-label={t("重做", "Redo")} disabled={!scene.history.redo.length}
           onClick={() => void travel("redo")}><Redo2 /></button>
         <button className="focus-mode" aria-label={t("专注模式", "Focus mode")} onClick={() => setFocus(true)}><Maximize2 /></button>
+        <button data-snap-tool aria-label={t("对齐吸附", "Alignment snapping")} aria-pressed={snap}
+          onClick={() => {
+            localStorage.setItem("alignmentSnap", String(!snap));
+            setSnap(!snap);
+          }}><Magnet /><span className="canvas-tool-hint" role="tooltip">
+            {snap ? t("对齐吸附开启，拖动时按 Alt 暂停", "Snapping on · Hold Alt to pause") : t("对齐吸附已关闭", "Snapping off")}
+          </span></button>
       </div>}
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
       {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}

@@ -331,6 +331,31 @@ export class Editors {
     });
     if (this.scene) {
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
+      // 同时覆盖正常拖动和只收到末帧的卡片移动。按住 Alt 只暂停这一次拖动的吸附。
+      const snap = this.editor.std.getOptional(OverlayIdentifier("snap-manager")) as SnapOverlay | undefined;
+      if (snap) {
+        const align = snap.align.bind(snap);
+        const render = snap.render.bind(snap);
+        let paused = false, guides = false;
+        const update = (event: KeyboardEvent | PointerEvent) => {
+          paused = event.altKey;
+          if (paused && guides) {
+            guides = false;
+            snap.refresh();
+          }
+        };
+        const options = { capture: true, signal: this.abort.signal };
+        window.addEventListener("pointermove", update, options);
+        window.addEventListener("pointerdown", update, options);
+        window.addEventListener("keydown", update, options);
+        window.addEventListener("keyup", update, options);
+        // 暂停期间不画旧辅助线，也不 clear 上游排除集合。下次 align 重算后才恢复。
+        snap.align = bound => {
+          guides = canvas.dataset.snap !== "false" && !paused;
+          return guides ? align(bound) : { dx: 0, dy: 0 };
+        };
+        snap.render = context => { if (guides || !this.held || this.resize) render(context); };
+      }
       // 显式换工具取消待放置的卡片。空格和中键只是临时平移，松开后仍可放置。
       const stop = effect(() => {
         const { toolType, options } = tool.currentToolOption$.value;

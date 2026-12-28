@@ -6,6 +6,7 @@ import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/g
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
+import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
 import { ToolbarModuleExtension } from "@blocksuite/affine-shared/services";
 import { BlockFlavourIdentifier } from "@blocksuite/std";
 import { css, html } from "lit";
@@ -15,9 +16,40 @@ import { builtinMiscToolbarConfig } from "../.upstream/affine/blocksuite/affine/
 // 窄栏按钮启用时就需要完整的点击区域，避免展开动画裁掉翻页按钮或让「更多」叠在相邻工具上。
 EdgelessToolbarWidget.styles = css`
   ${EdgelessToolbarWidget.styles}
-  [data-dense-senior="true"] .senior-nav-button-wrapper,
-  [data-dense-quick="true"] .quick-tool-more {
-    transition: none;
+  .edgeless-toolbar-wrapper {
+    box-sizing: border-box;
+    padding-right: var(--tool-inset, 0px);
+  }
+  .edgeless-toolbar-toggle-control { min-width: 0; max-width: 100%; }
+  .quick-tool-more, .senior-nav-button-wrapper { transition: none; }
+  .edgeless-toolbar-container { touch-action: pan-x; }
+  @container viewport (width < 410px) {
+    .edgeless-toolbar-container { padding-inline: 5px; }
+    .full-divider { margin-inline: 2px; width: 2px; }
+    [data-dense-senior="true"] .senior-nav-button-wrapper:is(.prev,.next),
+    [data-dense-quick="true"] .quick-tool-more { margin-inline: 0; }
+  }
+  @media (any-pointer: coarse) {
+    .quick-tools { gap: 2px; --tool-hit: 44px; }
+    .quick-tool-item, .quick-tool-more-button, .senior-nav-button,
+    [data-dense-senior="true"] .senior-nav-button-wrapper,
+    [data-dense-quick="true"] .quick-tool-more { width: 44px; height: 44px; }
+    @container viewport (width < 304px) {
+      .edgeless-toolbar-container { display: grid; grid-template-columns: 44px 96px 44px; height: 108px; }
+      .quick-tools { grid-column: 1 / 3; justify-content: flex-end; }
+      .quick-tool-more { grid-column: 3; }
+      .full-divider { display: none; }
+    }
+  }
+`;
+
+// 放大实际接收点击的按钮。工具篮和弹出的菜单仍沿用各自的工具尺寸。
+EdgelessToolIconButton.styles = css`
+  ${EdgelessToolIconButton.styles}
+  .icon-container {
+    min-width: var(--tool-hit, 0px);
+    min-height: var(--tool-hit, 0px);
+    justify-content: var(--justify, center);
   }
 `;
 
