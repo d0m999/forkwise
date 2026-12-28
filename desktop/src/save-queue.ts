@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import { MAX_COMMAND } from "./bridge";
-import { bodyDetails, children, decodeBytes, editableTables, editorPage, encodeBytes, projectBody, tree } from "./blocks";
+import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, projectBody, tree } from "./blocks";
+import { movedLabels } from "./connector-labels";
 import { followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
   type Revisions, type SavedCopy } from "./recovery";
@@ -399,6 +400,22 @@ export class SaveQueue {
       base: { revision: base.project.revision, digest: base.canvas.digest,
         pose: op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item.versionId : undefined },
     };
+    // 拖动时只移动了卡片，批注随动或前一笔增高可能尚未回到画布。
+    // 从按下时的确认版独立计算这一帧，不能把待验原生增量里的标签框当成依据。
+    if (op.type === "card.move" && op.native && (op.followers.length || this.outstanding || this.paused)) {
+      const item = base.cards.find(c => c.id === op.id)?.item;
+      if (item && base.drawings.some(d => d.kind === "connector" && d.native.labelXYWH &&
+          (d.native.source.id === item.id || d.native.target.id === item.id))) {
+        const doc = new Y.Doc();
+        try {
+          Y.applyUpdate(doc, decodeBytes(base.canvas.state));
+          const pose = { x: op.x, y: op.y, width: op.size?.width ?? item.pose.width, height: op.size?.height ?? item.pose.height };
+          const cards = base.cards.map(c => c.item === item ? { item: { ...item, pose } } : c);
+          const labels = movedLabels(doc, cards, new Map(base.drawings.map(d => [d.id, d])), new Set([item.id]));
+          if (labels.size) gesture.base.labels = labels;
+        } finally { doc.destroy(); }
+      }
+    }
     this.gestures.set(commandId, gesture);
     // 队首会直接登记 pending。其余手势必须在等前一笔时就落盘，不能等 tail 放行。
     if (this.outstanding || this.paused) this.protect(gesture);
@@ -426,7 +443,7 @@ export class SaveQueue {
       const id = op.id;
       const card = this.scene.cards.find(c => c.id === id);
       if (card && base.pose === op.expected &&
-          (card.item.versionId !== op.expected || op.native.previous !== this.scene.canvas.digest)) {
+          (card.item.versionId !== op.expected || op.native.previous !== this.scene.canvas.digest || base.labels?.size)) {
         // 把原拖动和已确认的高度合到同一原生更新中，保留编辑器已经使用的 Yjs 时钟。
         const doc = new Y.Doc();
         try {
@@ -434,7 +451,16 @@ export class SaveQueue {
           const vector = Y.encodeStateVector(doc);
           Y.applyUpdate(doc, decodeBytes(op.native.update));
           const pose = op.size ?? card.item.pose;
-          tree(doc).blocks.get(card.item.id)!.set("prop:xywh", JSON.stringify([op.x, op.y, pose.width, pose.height]));
+          const { blocks, surface } = tree(doc);
+          blocks.get(card.item.id)!.set("prop:xywh", JSON.stringify([op.x, op.y, pose.width, pose.height]));
+          // 仅还原经独立计算确认的中间框。其余差异原样交给服务按整图校验，最终框与随动一起写入。
+          for (const [id, expected] of base.labels ?? []) {
+            const line = elements(surface).get(id);
+            const actual = line?.get("labelXYWH");
+            const confirmed = this.scene.drawings.find(d => d.id === id)?.native.labelXYWH;
+            if (line && confirmed && Array.isArray(actual) && actual.length === expected.length &&
+                expected.every((n, i) => Object.is(n, actual[i]))) line.set("labelXYWH", confirmed);
+          }
           op = { ...op, expected: card.item.versionId, followers: followerVersions(this.scene.drawings, card.item.id),
             native: { previous: this.scene.canvas.digest, update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)) } };
         } finally { doc.destroy(); }

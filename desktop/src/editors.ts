@@ -135,7 +135,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 customElements.define("fw-reference-card", ReferenceCard);
 
 type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
-type CapturedGesture = { op: Gesture; drawings: Extract<Gesture, { type: "canvas.draw" }>["drawings"] };
+type BoardFrame = { cards: Map<string, string>; drawings: ReturnType<typeof projectDrawings> };
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
@@ -200,7 +200,8 @@ export class Editors {
   private blockedPointer: number | undefined;
   private changed = false;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
-  private readonly pendingGestures = new Map<string, CapturedGesture>();
+  private readonly pendingGestures = new Set<string>();
+  private pendingFrame: BoardFrame | undefined;
   private resumeUpdate: (() => void) | undefined;
   private restoring = false;
   private recentHit = "";
@@ -546,11 +547,13 @@ export class Editors {
     if (!this.changed || !this.scene) return true;
     this.changed = false;
     try {
-      const gesture = this.captureBoard(this.scene);
+      const frame = this.boardFrame(this.scene);
+      const gesture = this.captureBoard(this.scene, frame);
       if (!gesture) return true;
       const commandId = crypto.randomUUID();
-      this.pendingGestures.set(commandId, gesture);
-      this.events.command(gesture.op, this.scene, commandId);
+      this.pendingGestures.add(commandId);
+      this.pendingFrame = frame;
+      this.events.command(gesture, this.scene, commandId);
       return true;
     } catch {
       this.events.restoreCanvas();
@@ -559,7 +562,16 @@ export class Editors {
     }
   }
 
-  private captureBoard(scene: Research): CapturedGesture | undefined {
+  private boardFrame(scene: Research): BoardFrame {
+    const doc = this.board.spaceDoc;
+    const { blocks } = tree(doc);
+    return {
+      cards: new Map(scene.cards.map(c => [c.id, String(blocks.get(c.item.id)?.get("prop:xywh"))])),
+      drawings: projectDrawings(doc),
+    };
+  }
+
+  private captureBoard(scene: Research, frame: BoardFrame): Gesture | undefined {
     const doc = this.board.spaceDoc;
     const resize = this.resize;
     delete this.resize;
@@ -567,39 +579,29 @@ export class Editors {
     const previous = scene.canvas.digest;
     const update = encodeBytes(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(decodeBytes(scene.canvas.state))));
     // 已经交给队列的手势还显示在画布上。只声明这次手势在它们之上新增的变化。
-    const moves = new Map<string, Extract<Gesture, { type: "card.move" }>>();
-    const drawn = projectDrawings(doc);
-    const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
-    // 带文字的连线随卡移动时，原生标签框也会改变。回执到达前，下一笔不可再次申报它。
-    for (const { op, drawings } of this.pendingGestures.values()) {
-      if (op.type === "card.move") moves.set(op.id, op);
-      for (const { id, value } of drawings) {
-        if (value) saved.set(id, value);
-        else saved.delete(id);
-      }
-    }
-    const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
-      JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
+    const prior = this.pendingFrame;
     const moved = scene.cards.filter(c => {
       const p = c.item.pose;
-      const move = moves.get(c.id);
-      const { x, y } = move ?? p;
-      const { width, height } = move?.size ?? p;
-      return blocks.get(c.item.id)?.get("prop:xywh") !== JSON.stringify([x, y, width, height]);
+      return frame.cards.get(c.id) !== (prior?.cards.get(c.id) ?? JSON.stringify([p.x, p.y, p.width, p.height]));
     });
     if (moved.length === 1) {
       const card = moved[0]!;
       const block = blocks.get(card.item.id);
       if (!block) throw new Error("NATIVE_MISMATCH");
       const [x, y, width, height] = JSON.parse(String(block.get("prop:xywh")));
-      const prior = moves.get(card.id)?.size ?? card.item.pose;
-      const resized = width !== prior.width || height !== prior.height;
+      const previousPose = prior?.cards.get(card.id);
+      const [oldWidth, oldHeight] = previousPose ? JSON.parse(previousPose).slice(2) : [card.item.pose.width, card.item.pose.height];
+      const resized = width !== oldWidth || height !== oldHeight;
       const layout = resize?.item === card.item.id && resize.width === width ? resize.layout : undefined;
-      return { drawings, op: { type: "card.move", id: card.id, x, y, expected: card.item.versionId,
+      return { type: "card.move", id: card.id, x, y, expected: card.item.versionId,
         ...(resized && { size: { width, height, layout } }), followers: followerVersions(scene.drawings, card.item.id),
-        native: { update, previous } } };
+        native: { update, previous } };
     }
-    if (drawings.length && !moved.length) return { drawings, op: { type: "canvas.draw", drawings, previous, update } };
+    const drawn = frame.drawings;
+    const saved = prior?.drawings ?? new Map(scene.drawings.map(row => [row.id, row.native]));
+    const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
+      JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
+    if (drawings.length && !moved.length) return { type: "canvas.draw", drawings, previous, update };
     if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
   }
 
@@ -1004,7 +1006,12 @@ export class Editors {
     if (this.previewTimer && command?.type === "body.edit" && this.page?.id === "body:" + command.id &&
         settled && this.queue?.protectedBody(command.id) === settled) this.flushPreview();
     this.directory(scene, settled, command?.type === "body.edit" ? command.id : undefined);
-    if (scene.canvas.digest !== old.canvas.digest) Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
+    if (scene.canvas.digest !== old.canvas.digest) {
+      Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
+      // 标题增高与在途拖动合并时，原生时钟决定暂时显示哪一组姿势和标签。
+      // 下一笔从实际合并帧比较；已受保护的原始手势与确认版本均不改写。
+      this.pendingFrame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
+    } else if (!this.pendingGestures.size) this.pendingFrame = undefined;
     if (command?.type === "body.edit") {
       for (const upload of command.uploads) this.uploads.delete(upload.id);
     }

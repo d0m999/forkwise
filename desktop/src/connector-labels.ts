@@ -1,7 +1,6 @@
 import { ConnectorElementModel, ConnectorMode, ShapeElementModel, ShapeType } from "@blocksuite/affine-model";
 import { Bound, getBoundFromPoints, PointLocation, rotatePoints } from "@blocksuite/global/gfx";
 import { SurfaceBlockModel } from "@blocksuite/std/gfx";
-import { isDeepStrictEqual } from "node:util";
 import * as Y from "yjs";
 import type { Card } from "../../backend/src/mapping/contracts";
 import { ConnectorPathGenerator, PathGenerator } from "../.upstream/affine/blocksuite/affine/gfx/connector/src/connector-manager";
@@ -44,7 +43,9 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
     const text = shapes.get(row.id)?.get("text");
     if (!(text instanceof Y.Text && text.length) || labelDisplay === false || !labelXYWH) continue;
     const distance = labelOffset && typeof labelOffset === "object" && "distance" in labelOffset ? labelOffset.distance : 0.5;
-    requireNative(typeof distance === "number" && distance >= 0 && distance <= 1 &&
+    // 旧折线可能把拐点数量也计入路径长度。沿用原生 pointAt 对越过终点的处理，不改旧偏移。
+    requireNative(typeof distance === "number" && Number.isFinite(distance) && distance >= 0 &&
+      (distance <= 1 || mode === ConnectorMode.Orthogonal) &&
       Array.isArray(labelXYWH) && labelXYWH.length === 4 && labelXYWH.every(Number.isFinite) &&
       (mode === ConnectorMode.Straight || mode === ConnectorMode.Orthogonal || mode === ConnectorMode.Curve));
     const line = new ConnectorElementModel(options(row.id));
@@ -68,7 +69,7 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
     const [, , width, height] = labelXYWH;
     const next = [cx - width / 2, cy - height / 2, width, height];
     requireNative(next.every(Number.isFinite));
-    if (!isDeepStrictEqual(next, labelXYWH)) labels.set(row.id, next);
+    if (!next.every((n, i) => Object.is(n, labelXYWH[i]))) labels.set(row.id, next);
   }
   return labels;
 }

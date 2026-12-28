@@ -24,7 +24,7 @@ export interface Gesture {
   commandId: string;
   generation: number;
   op: Extract<Operation, { type: "card.move" | "canvas.draw" }>;
-  base: { revision: number; digest: string; pose: string | undefined };
+  base: { revision: number; digest: string; pose: string | undefined; labels?: Map<string, number[]> };
   predecessor: string | undefined;
   confirmed?: Revisions;
 }

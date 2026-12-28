@@ -17,8 +17,8 @@ await build({
     export { SearchSession } from "./src/search-session";
     export { SaveQueue } from "./src/save-queue";
     export { MAX_COMMAND } from "./src/bridge";
-    export { pageUpdate } from "./src/documents";
-    export { editorPage, projectBody } from "./src/blocks";
+    export { pageUpdate, canvasUpdate, changeRef } from "./src/documents";
+    export { editorPage, projectBody, elements, tree } from "./src/blocks";
     export * as Y from "yjs";
   `, resolveDir: process.cwd() },
   outfile: entry, nodePaths: [join(process.cwd(), "node_modules")], platform: "node", format: "cjs", bundle: true,
@@ -29,7 +29,8 @@ await build({
     context.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export function openDB() {}" }));
   } }],
 });
-const { CanvasPreviews, limitPreview, quantity, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody, Y } = createRequire(import.meta.url)(entry);
+const { CanvasPreviews, limitPreview, quantity, SearchSession, SaveQueue, MAX_COMMAND, pageUpdate, editorPage, projectBody,
+  canvasUpdate, changeRef, elements, tree, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
   const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
@@ -478,6 +479,64 @@ for (const external of [false, true]) {
       assert.equal(journal.size, 0);
       assert.equal(states.at(-1).status, "saved");
     }
+  });
+}
+
+for (const scenario of ["标题时钟优先", "拖动时钟优先", "旧日志无标签字段", "拖动夹带错误框"]) {
+  test("已确认标题增高后恢复移卡，" + scenario, async t => {
+    const { queue, scene, journal } = fixture(t);
+    const block = "pose-a";
+    const card = { id: "a", body: { id: "body:a" }, item: { id: block, versionId: "before",
+      pose: { x: 0, y: 0, width: 280, height: 52 } } };
+    const original = [460, 16, 40, 20], confirmed = [460, 46, 40, 20], intermediate = [560, 66, 40, 20];
+    const line = { id: "line", type: "connector", mode: 0, source: { id: block, position: [1, 0.5] },
+      target: { position: [680, 26] }, labelXYWH: original, labelOffset: { distance: 0.5 } };
+    const initial = canvasUpdate(undefined, doc => {
+      changeRef(doc, null, card);
+      elements(tree(doc).surface).set("line", new Y.Map(Object.entries({ ...line, text: new Y.Text("标签") })));
+    });
+    const title = new Y.Doc(), drag = new Y.Doc();
+    t.after(() => { title.destroy(); drag.destroy(); });
+    title.clientID = 20;
+    drag.clientID = scenario === "标题时钟优先" ? 10 : 30;
+    for (const doc of [title, drag]) Y.applyUpdate(doc, initial.bytes);
+    const nativeLine = doc => elements(tree(doc).surface).get("line");
+    const vector = Y.encodeStateVector(drag);
+    tree(drag).blocks.get(block).set("prop:xywh", "[200,100,280,52]");
+    const wrong = [561, 66, 40, 20];
+    const legacy = scenario === "旧日志无标签字段", forged = scenario === "拖动夹带错误框";
+    if (!legacy) nativeLine(drag).set("labelXYWH", forged ? wrong : intermediate);
+    tree(title).blocks.get(block).set("prop:xywh", "[0,0,280,172]");
+    nativeLine(title).set("labelXYWH", confirmed);
+    const bytes = update => Buffer.from(update).toString("base64");
+    scene.canvas = { digest: "b".repeat(64), state: bytes(Y.encodeStateAsUpdate(title)) };
+    scene.project.revision = 2;
+    scene.cards = [{ ...card, item: { ...card.item, versionId: "after", pose: { ...card.item.pose, height: 172 } } }];
+    scene.drawings = [{ id: "line", kind: "connector", native: { ...line, labelXYWH: confirmed } }];
+    queue.scene = structuredClone(scene);
+    const gesture = { commandId: "move", generation: 1, predecessor: "title", confirmed: { from: 1, through: 2 },
+      base: { revision: 1, digest: "a".repeat(64), pose: "before", ...(!legacy && { labels: new Map([["line", intermediate]]) }) },
+      op: { type: "card.move", id: card.id, expected: "before", x: 200, y: 100, followers: [],
+        native: { previous: "a".repeat(64), update: bytes(Y.encodeStateAsUpdate(drag, vector)) } } };
+    journal.set("gesture:move", gesture);
+    const requests = [];
+    window.forkwise.applyCommand = async request => {
+      requests.push(request);
+      return { projectId: "p", commandId: request.commandId, revision: ++scene.project.revision };
+    };
+    queue.initialize({ pending: [], drafts: [], copies: [], images: [], gestures: [structuredClone(gesture)] });
+    await queue.retry();
+    assert.ok(await queue.drain());
+    assert.equal(journal.size, 0);
+    assert.equal(requests.length, 1);
+    const [request] = requests;
+    assert.equal(request.expected, "after");
+    assert.equal(request.native.previous, scene.canvas.digest);
+    Y.applyUpdate(title, Buffer.from(request.native.update, "base64"));
+    assert.equal(tree(title).blocks.get(block).get("prop:xywh"), "[200,100,280,172]");
+    // 夹带的框必须送达原有整图校验，不能被重基当成原生中间帧抹去。
+    assert.deepEqual(nativeLine(title).get("labelXYWH"), forged ? wrong : confirmed);
+    assert.equal(Y.decodeStateVector(Y.encodeStateVector(title)).get(drag.clientID), legacy ? 1 : 2);
   });
 }
 

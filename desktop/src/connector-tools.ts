@@ -17,6 +17,8 @@ import { renderMenu } from "@blocksuite/affine-widget-edgeless-toolbar";
 import type { PickColorEvent } from "@blocksuite/affine-components/color-picker";
 import type { LineDetailType } from "@blocksuite/affine-components/edgeless-line-styles-panel";
 import { effect } from "@preact/signals-core";
+import { styleMap } from "lit/directives/style-map.js";
+import { TinyColor } from "@ctrl/tinycolor";
 import { editorScheme, type Translate } from "./preferences";
 
 // 只在 Edgeless 连线浮栏启用触控尺寸，Page 和其他滑块保留各自的尺寸。
@@ -186,6 +188,18 @@ export function connectTools(gfx: GfxController) {
       }
     },
   };
+}
+
+// 摘要和展开后的控件订阅同一编辑器的新建偏好。编辑选线不会修改这份偏好。
+export function showConnectorSummary(host: HTMLElement, tools: ReturnType<typeof connectTools>) {
+  return effect(() => {
+    const { stroke, strokeWidth } = tools.style.value.connector;
+    const color = resolveColor(stroke, editorScheme.value);
+    const opacity = Math.round(new TinyColor(color).getAlpha() * 100);
+    render(html`<i style=${styleMap({ backgroundColor: color, height: strokeWidth + "px" })}></i>
+      <span>${strokeWidth}</span><span>${opacity}%</span>`, host);
+    host.parentElement!.setAttribute("aria-description", `${color}, ${opacity}%, ${strokeWidth}px`);
+  });
 }
 
 // 和原生「连线」工具共享一份新建偏好。当前选线的菜单仍由 Edgeless 挂在选区旁。

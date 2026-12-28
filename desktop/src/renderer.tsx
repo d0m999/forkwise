@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SlidersHorizontal, Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
+import { Maximize2, Minimize2, Magnet, FileImage, LockKeyhole, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { connectorVersions, followerVersions, type Command, type Directory, type Research } from "./commands";
@@ -14,7 +14,7 @@ import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "
 import { Navigation } from "./navigation";
 import { Modal, usePreferences } from "./preferences";
 import { Draft } from "./draft";
-import { showConnectorStyles } from "./connector-tools";
+import { showConnectorStyles, showConnectorSummary } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
 import "@toeverything/theme/style.css";
 import "./renderer.css";
@@ -73,7 +73,10 @@ function Workbench({ root }: { root: HTMLElement }) {
   const [saving, setSaving] = useState<SaveState>(blank);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [stylesOpen, setStylesOpen] = useState(false);
+  const [regularStyles, setRegularStyles] = useState(false);
+  const [inlineStyles, setInlineStyles] = useState(false);
+  const [tools, setTools] = useState<Editors["connectorTools"]>();
+  const summaryHost = useRef<HTMLSpanElement>(null);
   const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
@@ -108,15 +111,18 @@ function Workbench({ root }: { root: HTMLElement }) {
   const layout = useWorkbenchLayout(root, scope, scene ? { ...chat.value, mode } : undefined, primary, together && !!writing, chatActive, focus);
   const { width, split, canvasWidth, boardWidth, chatWidth } = layout;
   const showCanvas = canvasWidth > 0, showPage = boardWidth > 0, chatVisible = chatWidth > 0;
+  const stylesOpen = layout.sidebar ? inlineStyles : regularStyles;
+  useLayoutEffect(() => { if (!layout.sidebar) setInlineStyles(false); }, [layout.sidebar]);
   // 只在进入退让时确定一次。之后收放对话不能换走正在看的主视图。
   useLayoutEffect(() => {
     if (layout.collapsed) setPrimary(layout.collapsed);
   }, [layout.collapsed]);
   useLayoutEffect(() => {
-    if (stylesOpen && host.current && stylesHost.current) {
-      return showConnectorStyles(stylesHost.current, host.current.connectorTools, t);
-    }
-  }, [stylesOpen, scope, prefs.language, showCanvas, focus, saving.status]);
+    if (tools && summaryHost.current) return showConnectorSummary(summaryHost.current, tools);
+  }, [tools, showCanvas, focus, saving.status]);
+  useLayoutEffect(() => {
+    if (stylesOpen && tools && stylesHost.current) return showConnectorStyles(stylesHost.current, tools, t);
+  }, [stylesOpen, tools, prefs.language, showCanvas, focus, saving.status]);
 
   function mainInput(view: "canvas" | "page") {
     if (focus) return;
@@ -138,8 +144,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   const createLabel = t("新建卡片", "New card");
   const lost = t("授权已失效，请从本机启动入口重新打开；未确认草稿已保留", "Access expired. Reopen the app. Unconfirmed drafts are retained.");
   const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
-  const latest = useRef({ placement, writing, selected, showPage, together, chatVisible, toolLocked });
-  latest.current = { placement, writing, selected, showPage, together, chatVisible, toolLocked };
+  const latest = useRef({ placement, writing, selected, showPage, together, toolLocked });
+  latest.current = { placement, writing, selected, showPage, together, toolLocked };
 
   // 轮询和异步打开都捕获同一个阶段对象，撤权或阶段切换后的旧结果不能重新显示项目。
   function track(next?: CreationState) {
@@ -181,6 +187,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     setBusy(false);
     host.current?.dispose();
     host.current = undefined;
+    setTools(undefined);
     queue.current = undefined;
     setDirectory(undefined);
     setScene(undefined);
@@ -282,19 +289,18 @@ function Workbench({ root }: { root: HTMLElement }) {
       // 不能用 Y.applyUpdate 将未提交的本地手势“倒退”。从已提交画布重建，
       // 原卡草稿由队列独立保管，恢复时仍使用它自己的正文版本。
       const { writing, selected } = latest.current;
-      setStylesOpen(false);
       host.current?.dispose();
       const editor = makeEditor(q);
       host.current = editor;
       if (selected) editor.choose(selected);
       if (writing) void editor.show(writing).catch(error => fault(errorCode(error), q, editor));
     };
-    return new Editors(canvas.current!, paper.current!, {
+    const editor = new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
       select(id, line) {
         setSelected(id);
         // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
-        if (line && latest.current.chatVisible) setStylesOpen(false);
+        if (line) setInlineStyles(false);
         if (id && latest.current.showPage && latest.current.writing !== id) void reveal(id, false, true);
       },
       open: id => void reveal(id, true),
@@ -308,6 +314,10 @@ function Workbench({ root }: { root: HTMLElement }) {
         if (q && q === queue.current) void q.command(cmd, base, commandId);
       },
     }, q);
+    setRegularStyles(false);
+    setInlineStyles(false);
+    setTools(q ? editor.connectorTools : undefined);
+    return editor;
   }
 
   function activate(dir: Directory, next?: Research, drafts?: Awaited<ReturnType<Recovery["entries"]>>) {
@@ -1086,7 +1096,9 @@ function Workbench({ root }: { root: HTMLElement }) {
       {!focus && !queue.current?.paused && <div className="island connector-style-panel" onPointerDownCapture={() => mainInput("canvas")}>
         <button className="connector-style-summary" aria-label={t("新建连线样式", "New connector style")}
           title={t("新建连线样式", "New connector style")} aria-expanded={stylesOpen}
-          onClick={() => setStylesOpen(!stylesOpen)}><SlidersHorizontal /></button>
+          onClick={() => layout.sidebar ? setInlineStyles(!stylesOpen) : setRegularStyles(!stylesOpen)}>
+          <span ref={summaryHost} aria-hidden="true" />
+        </button>
         {stylesOpen && <div ref={stylesHost} />}
       </div>}
       {!focus && !queue.current?.paused && <div className="island actions-bar" onPointerDownCapture={() => mainInput("canvas")}
@@ -1099,7 +1111,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         }}>
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}
           aria-description={toolLocked ? t("工具锁定开启，按 Q 关闭", "Tool lock on. Press Q to turn off.") : undefined}>
-          <Plus />{toolLocked && <LockKeyhole data-tool-lock aria-hidden="true" />}
+          <Plus />
         </button>
         <button aria-label={t("撤销", "Undo")} disabled={!scene.history.undo.length && !queue.current?.busy}
           onClick={() => void travel("undo")}><Undo2 /></button>
@@ -1160,6 +1172,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       </div>
     </Modal>}
     <div className="service" data-save={indicator}>
+      {toolLocked && scene && showCanvas && !focus && <LockKeyhole data-tool-lock role="img"
+        aria-label={t("工具锁定开启，按 Q 关闭", "Tool lock on. Press Q to turn off.")} />}
       <p role="status" data-state={status} title={message[status]}>{status === "ready" && scene ? saveCaption[indicator] : message[status]}</p>
       {!!queue.current?.copyCount && !queue.current.paused && <button onClick={() => setCopyIndex(0)}>{t("恢复副本", "Recovery copy")}</button>}
       {(status === "offline" || status === "unavailable") && <button onClick={async () => {

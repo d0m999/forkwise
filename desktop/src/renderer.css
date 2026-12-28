@@ -343,6 +343,21 @@ main:has(.canvas:not([hidden])) {
     left: var(--style-start);
     max-width: var(--style-width);
     & > div { display: flex; align-items: center; }
+    & button.connector-style-summary {
+      padding: 0;
+      width: 44px;
+      & > span {
+        display: grid;
+        grid-template-columns: auto auto;
+        align-items: center;
+        justify-items: center;
+        gap: 3px;
+        font-size: 11px;
+        line-height: 14px;
+        font-variant-numeric: tabular-nums;
+      }
+      & i { grid-column: 1 / -1; width: 34px; border-radius: 6px; outline: 1px solid var(--edge); }
+    }
     & editor-menu-button, & edgeless-color-picker-button { scroll-snap-align: start; }
     & button[aria-expanded=true] { background: var(--selected); }
     @media (any-pointer: coarse) {
@@ -356,8 +371,6 @@ main:has(.canvas:not([hidden])) {
     left: var(--tool-start);
     width: max-content;
     max-width: var(--tool-actions);
-    & .create-card { position: relative; }
-    & [data-tool-lock] { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; stroke-width: 2.5; pointer-events: none; }
   }
   & .welcome button { border-radius: 5px; }
   & .canvas-tool-hint {
@@ -472,6 +485,7 @@ main:has(.canvas:not([hidden])) {
   gap: 6px;
 }
 .service p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.service [data-tool-lock] { width: 14px; height: 14px; flex: none; stroke-width: 2.5; color: var(--focus); }
 .service p::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #919997; }
 .service p[data-state=ready]::before { background: #238067; }
 .service p[data-state=offline]::before, .service:not([data-save=saved]) p::before { background: #c4713f; }
