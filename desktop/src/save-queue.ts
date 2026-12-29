@@ -75,6 +75,8 @@ export class SaveQueue {
   readonly journal: Recovery;
   readonly scope: { projectId: string; activation: string };
   private readonly drafts = new Map<string, Draft>();
+  // 标题高度只适用于输入时的卡片和内宽，显示用的测量上下文不写入恢复槽。
+  private readonly titleFrames = new WeakMap<Draft, { item: string; width: number }>();
   private readonly gestures = new Map<string, Gesture>();
   private sending: Command | undefined;
   private readonly queued = new Set<Draft>();
@@ -168,7 +170,15 @@ export class SaveQueue {
     return this.recovering(card, "body") ? undefined : this.drafts.get(cardKey(card, "body"));
   }
   protectedTitle(card: string) {
-    return this.recovering(card, "title") ? undefined : this.drafts.get(cardKey(card, "title"))?.state;
+    return this.protectedTitleDraft(card)?.state;
+  }
+  protectedTitleDraft(card: string, item?: string) {
+    if (this.recovering(card, "title")) return;
+    const draft = this.drafts.get(cardKey(card, "title"));
+    if (!draft) return;
+    const frame = this.titleFrames.get(draft);
+    if (frame && item && frame.item !== item) return;
+    return { state: draft.state, height: draft.height, width: frame?.width };
   }
   hasQueuedTextEdit(id: string, origin: Y.ID) {
     // 正在确认的命令已从 gestures 移出。只看同一原生文字尚未发送的改写。
@@ -502,7 +512,10 @@ export class SaveQueue {
       kind, card, state, uploads, group: group ?? this.activeGroup?.group ?? crypto.randomUUID(),
       generation: ++this.generation, expected: current?.expected ?? (kind === "body" ? index.body.versionId : index.versionId),
     };
-    if (height) draft.height = height;
+    if (height) {
+      draft.height = height;
+      this.titleFrames.set(draft, { item: index.item.id, width: index.item.pose.width });
+    }
     this.activeGroup = { card, kind, group: draft.group };
     this.editing = draft;
     this.drafts.set(key, draft);

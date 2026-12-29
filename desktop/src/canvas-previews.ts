@@ -5,7 +5,7 @@ import { imageIds, type Preview, type PreviewItem } from "./preview-slice";
 import { fitPreview, type StaticPreview } from "./static-preview";
 
 export interface CardView {
-  title: string;
+  confirmedTitle: string | undefined;
   card: CardIndex;
   status: PreviewItem["status"] | "failed";
   body?: HTMLElement;
@@ -40,7 +40,22 @@ export class CanvasPreviews {
     private extract: (data: BodyView) => Preview) {}
 
   get tags() { return this.queue.scene.tags; }
-  title(view: CardView) { return this.queue.protectedTitle(view.card.id) ?? view.title; }
+  title(view: CardView, { w, h }: { w: number; h: number }, measure: (text: string) => number) {
+    const { card } = view;
+    const tags = card.cardTags?.tagIds.length ? 26 : 0;
+    // 移卡回执在途时，目录可能已增高，原生框还停在上一帧。只记曾经放得下的确认稿。
+    const required = w === card.item.pose.width
+      ? card.item.heightPolicy?.necessaryHeight ?? card.item.pose.height : measure(card.title) + tags;
+    if (required <= h) view.confirmedTitle = card.title;
+    const draft = this.queue.protectedTitleDraft(card.id, card.item.id);
+    if (draft) {
+      const height = draft.width === w && draft.height !== undefined ? draft.height : measure(draft.state);
+      if (height + tags <= h) return draft.state;
+    }
+    if (required <= h) return card.title;
+    const previous = view.confirmedTitle;
+    return previous && measure(previous) + tags <= h ? previous : "";
+  }
 
   observe(element: HTMLElement, enabled: boolean) {
     if (enabled) this.observer.observe(element);
@@ -86,17 +101,19 @@ export class CanvasPreviews {
           void this.savePreview(card, pending);
         }
       }
+      const confirmedTitle = old?.confirmedTitle !== undefined && old.card.id === id && old.card.item.id === card.item.id
+        ? old.confirmedTitle : undefined;
       const retain = old && old.card.appearance?.showPreview === card.appearance?.showPreview &&
         (old.card.body.versionId === body.versionId && (!old.draft || local) || local && old.draft);
       if (retain) {
-        old.title = card.title;
+        old.confirmedTitle = confirmedTitle;
         old.card = card;
         continue;
       }
       this.tasks.delete(id);
       this.queued.delete(id);
       if (old?.body) this.resize.unobserve(old.body);
-      const view: CardView = { card, title: card.title, status };
+      const view: CardView = { card, status, confirmedTitle };
       if (pending && !local) view.pending = pending;
       this.views.set(body.id, view);
       this.schedule(id);

@@ -2408,6 +2408,108 @@ test("收到随动集合过期后核对原号，回查失联不能抹掉待确�
   assert.equal(journal.size, 0);
 });
 
+function titlePreview(t, apply) {
+  const state = fixture(t, apply);
+  const { queue, scene } = state;
+  globalThis.ResizeObserver = class { disconnect() {} };
+  globalThis.IntersectionObserver = class { disconnect() {} };
+  t.after(() => { delete globalThis.ResizeObserver; delete globalThis.IntersectionObserver; });
+  const views = new CanvasPreviews(queue, { dispose() {} }, () => {});
+  t.after(() => views.dispose());
+  Object.assign(scene.cards[0], { title: "原题", empty: true, body: { id: "body:a", versionId: "v1" },
+    item: { id: "pose-a", versionId: "p0", pose: { width: 280, height: 52 }, heightPolicy: { necessaryHeight: 52 } } });
+  queue.scene = structuredClone(scene);
+  const card = queue.scene.cards[0];
+  views.update([card]);
+  queue.publish = async next => views.update([next.cards[0]]);
+  const long = "等待确认的增高标题。".repeat(9);
+  const shown = (h, w = 280) => views.title(views.views.get("body:a"), { w, h },
+    text => text === long ? 292 : text === "两行" ? 100 : 52);
+  return { ...state, card, views, long, shown };
+}
+
+test("卡面按原生框显示完整标题，目录先增高、续写和预览重建不串稿", t => {
+  const { queue, views, card, long, shown } = titlePreview(t);
+  assert.equal(shown(52), "原题");
+  queue.startComposition();
+  const type = (text, height) => queue.type("a", "title", text, [], "edit", height);
+  type(long, 172);
+  assert.equal(queue.protectedTitle("a"), long);
+  assert.equal(shown(52), "原题");
+  assert.equal(shown(172), long);
+  assert.equal(shown(52), "原题");
+  const tall = { ...card, title: long, item: { ...card.item, pose: { width: 280, height: 172 },
+    heightPolicy: { necessaryHeight: 172 } } };
+  views.update([tall]);
+  assert.equal(shown(52), "原题");
+  const changed = { ...tall, body: { ...card.body, versionId: "v2" }, appearance: { showPreview: false } };
+  views.update([changed]);
+  assert.equal(shown(52), "原题");
+  type("短稿", 52);
+  assert.equal(shown(52), "短稿");
+  type("两行", 76);
+  assert.equal(shown(52), "原题");
+  assert.equal(shown(76), "两行");
+  assert.equal(shown(76, 150), "原题");
+  assert.equal(shown(100, 150), "两行");
+  assert.equal(shown(76), "两行");
+  const tagged = { ...changed, cardTags: { tagIds: ["x", "y"] },
+    item: { ...changed.item, pose: { width: 280, height: 198 }, heightPolicy: { necessaryHeight: 198 } } };
+  views.update([tagged]);
+  assert.equal(shown(101), "原题");
+  assert.equal(shown(102), "两行");
+  type(long, 172);
+  assert.equal(shown(197), "原题");
+  assert.equal(shown(198), long);
+  type("更长", 220);
+  assert.equal(shown(198), long);
+  type("短稿", 52);
+  views.update([{ ...changed, item: { ...tall.item, id: "replacement" } }]);
+  assert.equal(shown(52), "");
+  views.update([{ ...changed, title: "新对象", item: { ...card.item, id: "replacement" } }]);
+  assert.equal(shown(52), "新对象");
+  views.update([]);
+  assert.equal(views.views.size, 0);
+  views.update([{ ...changed, item: { ...tall.item, id: "replacement" } }]);
+  assert.equal(shown(52), "");
+});
+
+test("卡面按原生框等待增高，旧回执后离线短稿仍显示且沿原号重试", async t => {
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let offline = true;
+  const { queue, scene, writes, journal, long, shown } = titlePreview(t, async (request, db) => {
+    const item = db.cards[0].item;
+    if (request.title === long) {
+      started.resolve();
+      await resume.promise;
+    } else if (offline) {
+      offline = false;
+      throw new Error("OFFLINE");
+    }
+    item.pose.height = item.heightPolicy.necessaryHeight = request.layout.height;
+    item.versionId = request.commandId;
+  });
+  assert.equal(shown(52), "原题");
+  queue.type("a", "title", long, [], "first", 172);
+  queue.boundary();
+  await started.promise;
+  assert.equal(shown(52), "原题");
+  queue.type("a", "title", "短稿", [], "second", 52);
+  resume.resolve();
+  assert.equal(await queue.drain(), false);
+  assert.equal(scene.cards[0].item.pose.height, 172);
+  assert.equal(shown(52), "短稿");
+  assert.equal(shown(172), "短稿");
+  assert.equal(journal.get("draft:title:a").state, "短稿");
+  await queue.retry();
+  assert.ok(await queue.drain());
+  assert.equal(shown(52), "短稿");
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes[2], writes[1]);
+  assert.deepEqual(writes.map(w => w.layout.height), [172, 52, 52]);
+  assert.equal(journal.size, 0);
+});
+
 test("离屏空卡的新草稿优先，早到回执不抢占新稿，重读冲突不复用未确认片段", async t => {
   let observer, draft;
   const drawn = [];

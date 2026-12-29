@@ -107,13 +107,31 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
     super.onDragEnd();
   }
 
+  measureTitle(text: string, width: number) {
+    // 回执等待中，卡面可能暂显旧标题。按待测全文排版，不改 Lit 管理的文字节点。
+    const title = this.querySelector<HTMLElement>(".reference-card > strong");
+    if (!title) return Infinity;
+    const value = text || (english() ? "Untitled card" : "未命名卡片");
+    const ruler = title.textContent === value ? title : document.createElement("strong");
+    ruler.style.width = width - 2 + "px";
+    if (ruler !== title) {
+      ruler.textContent = value;
+      title.after(ruler);
+    }
+    const height = ruler.offsetHeight + 2;
+    if (ruler !== title) ruler.remove();
+    else ruler.style.removeProperty("width");
+    return height;
+  }
+
   override renderGfxBlock() {
     const id = this.model.props.pageId;
     const previews = cardViews.get(this.store);
     const data = previews?.views.get(id);
     if (!previews || !data) return null;
     const tags = (data.card.cardTags?.tagIds ?? []).map(tagId => previews.tags.find(tag => tag.id === tagId)!);
-    let space = this.model.elementBound.w - 28;
+    const bound = this.model.elementBound;
+    let space = bound.w - 28;
     const shown = [];
     for (const tag of tags) {
       const width = Math.min(128, Math.ceil(measure.measureText(tag.name).width) + 16) + 4;
@@ -122,7 +140,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
       space -= width;
     }
     return html`<article class="reference-card" data-card=${id.slice(5)} data-preview=${data.status} tabindex="-1" ${ref(this.observe)}>
-      <strong>${previews.title(data) || (english() ? "Untitled card" : "未命名卡片")}</strong>
+      <strong>${previews.title(data, bound, text => this.measureTitle(text, bound.w)) || (english() ? "Untitled card" : "未命名卡片")}</strong>
       ${tags.length ? html`<section class="card-tags">
         ${shown.map(tag => html`<span class="tag-pill" style=${"background-color:" + tag.color} title=${tag.name}>${tag.name}</span>`)}
         ${shown.length < tags.length ? html`<button class="more-tags"
@@ -296,14 +314,13 @@ export class Editors {
         },
         onResizeMove: context => {
           const card = this.scene?.cards.find(c => c.item.id === view.model.id);
-          const title = view.querySelector<HTMLElement>(".reference-card > strong");
-          if (!card || !title) return context.default(context);
+          if (!card) return context.default(context);
           const { newBound, handle, constraint } = context;
           const width = Math.max(constraint.minWidth, Math.min(newBound.w, constraint.maxWidth));
           // 按实际标题样式在新宽度排版。只计两侧边框和一行标签，不测量正文预览。
-          title.style.width = width - 2 + "px";
-          const titleHeight = title.offsetHeight + 2;
-          title.style.removeProperty("width");
+          const text = this.queue?.protectedTitleDraft(card.id, card.item.id)?.state ?? card.title;
+          const titleHeight = view.measureTitle(text, width);
+          if (!Number.isFinite(titleHeight)) return context.default(context);
           const minHeight = titleHeight + (card.cardTags?.tagIds.length ? 26 : 0);
           const widthOnly = !context.lockRatio && (handle === "left" || handle === "right");
           if (widthOnly) {
