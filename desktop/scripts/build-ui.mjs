@@ -35,6 +35,13 @@ const lifecycle = new Map([
         "\n    if (event.pointerType === 'mouse') this.host.setPointerCapture(event.pointerId);"];
     }),
   ]],
+  // 退出时复用原生图形排版，忽略可能已移到别处的光标，也不重新选中图形。
+  ["gfx/shape/src/text/edgeless-shape-text-editor.ts", [
+    ["private _updateElementWH() {", "private _updateElementWH(finishing = false) {"],
+    ["const nativeRangeRect = this.inlineEditor", "const nativeRangeRect = finishing ? null : this.inlineEditor"],
+    ["this.selection.set({\n      elements: [this.element.id],\n      editing: true,",
+      "if (!finishing) this.selection.set({\n      elements: [this.element.id],\n      editing: true,"],
+  ]],
   ["components/src/tooltip/tooltip.ts", [
     // 已缓存的提示每次挂载会新建 HoverController。让旧控制器先退订，再移出 Lit 集合。
     ["  getPortal() {", `  override disconnectedCallback() {
@@ -106,7 +113,8 @@ const result = await build({
           contents = contents.replace(source, replacement);
         }
         pending.delete(file);
-        if (file === resizeController) return { contents, loader: "ts" };
+        if (file === resizeController || file === "gfx/shape/src/text/edgeless-shape-text-editor.ts")
+          return { contents, loader: "ts" };
         const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
         return { contents: `import { whileConnected, seniorPage, menuIcon } from ${helper};\n` + contents, loader: "ts" };
       });

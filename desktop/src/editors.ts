@@ -17,7 +17,7 @@ import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockCom
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
-import { ConnectorElementModel, ShapeElementModel, TextElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
+import { ConnectorElementModel, ShapeElementModel, TextElementModel, TextResizing, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
 import { BehaviorSubject } from "rxjs";
@@ -453,6 +453,9 @@ export class Editors {
     canvas.addEventListener("pointerdown", this.pointerDown, options);
     canvas.addEventListener("blur", event => {
       if (this.caption && event.target instanceof Element && this.captionEditor?.contains(event.target)) {
+        const captionEditor = this.captionEditor;
+        if (Reflect.get(captionEditor, "_keeping")) return;
+        if (event.target === captionEditor.inlineEditorContainer) this.measureTrimmedCaption(captionEditor);
         // 标签框由上游在 blur 内 pop。局部撤销回到原文时，丢弃中途输入的测量值。
         this.restoreLabelBounds();
         // 工具栏可以保留编辑，只有原生 blur 真正卸载后才收尾。
@@ -653,6 +656,33 @@ export class Editors {
     const end = value.trimEnd().length;
     input.delete(end, value.length - end);
     input.delete(0, value.length - value.trimStart().length);
+  }
+
+  private measureTrimmedCaption(editor: NonNullable<Editors["captionEditor"]>) {
+    const { model, original, delta, draft, source } = this.caption!;
+    const input = draft ?? source!;
+    const value = input.toString();
+    const trimmed = value.trim();
+    if (value === original || !trimmed || value === trimmed) return;
+    input.doc!.transact(() => this.trimCaption(input, value));
+    if (isEqual(input.toDelta(), delta)) return;
+
+    // 必须趁原生 blur 尚未卸载编辑器完成排版。裁边会同步生成行，Lit 逐层更新其子节点。
+    // 图形从原框重新量，避免把多余空行撑高的 minHeight 当成手调高度。
+    if (model instanceof ShapeElementModel) Object.assign(model, { xywh: model.yMap.get("xywh") });
+    editor.requestUpdate();
+    editor["performUpdate"]();
+    for (const tag of ["v-line", "v-element", "v-text"] as const) {
+      for (const node of editor.inlineEditorContainer!.querySelectorAll(tag)) node["performUpdate"]();
+    }
+    if ("connector" in editor) {
+      editor["_updateLabelRect"]();
+    } else {
+      editor.richText.style.minHeight = editor.element.textResizing === TextResizing.AUTO_HEIGHT ? `${editor.element.h}px` : "1em";
+      // build-ui 给原测量增加退出参数，避免读取或重置下一对象的选区。
+      const measure: (finishing: boolean) => void = editor["_updateElementWH"];
+      measure.call(editor, true);
+    }
   }
 
   private editCaption = (id: string, changes: Record<string, unknown>) => {
