@@ -209,7 +209,7 @@ export class Editors {
   private changed = false;
   private readonly textSessions = new WeakMap<HTMLElement, Record<string, unknown>>();
   private caption: { model: ShapeElementModel | ConnectorElementModel; source: Y.Text | undefined;
-    original: string; draft?: Y.Doc } | undefined;
+    original: string; delta: ReturnType<Y.Text["toDelta"]>; draft?: Y.Text } | undefined;
   private editedText: { id: string; origin: Y.ID | undefined } | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
@@ -454,11 +454,7 @@ export class Editors {
     canvas.addEventListener("blur", event => {
       if (this.caption && event.target instanceof Element && this.captionEditor?.contains(event.target)) {
         // 标签框由上游在 blur 内 pop。局部撤销回到原文时，丢弃中途输入的测量值。
-        const { model, original, draft } = this.caption;
-        if (!draft && model instanceof ConnectorElementModel && model.text?.toString() === original &&
-            model.labelXYWH !== model.yMap.get("labelXYWH")) {
-          Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH") });
-        }
+        this.restoreLabelBounds();
         // 工具栏可以保留编辑，只有原生 blur 真正卸载后才收尾。
         queueMicrotask(() => {
           if (!this.abort.signal.aborted && this.caption && !this.captionEditor) this.endCaption();
@@ -624,14 +620,16 @@ export class Editors {
 
   private beginCaption(model: ShapeElementModel | ConnectorElementModel) {
     // 两种原生编辑器都先切换选区，再创建空文字。已有文字继续使用原来的 Y.Text。
-    this.caption = { model, source: model.text, original: model.text?.toString() ?? "" };
+    const source = model.text;
+    this.caption = { model, source, original: source?.toString() ?? "", delta: source?.toDelta() ?? [] };
     if (model instanceof ShapeElementModel) model.stash("xywh");
-    if (model.text?.length) return;
-    // stash 只暂存字段，写入原 Y.Text 仍会改画布。旧版撤销恢复的空文字也在临时文档中编辑。
+    // 退出时上游会直接删掉空白或换成无格式的文字。先暂存替换，仍在原对象上编辑实字。
     model.stash("text");
-    this.caption.draft = new Y.Doc();
-    if (model.text) {
-      model.text = this.caption.draft.getText();
+    if (source?.length) return;
+    // stash 只暂存字段，写入原 Y.Text 仍会改画布。旧版撤销恢复的空文字也在临时文档中编辑。
+    this.caption.draft = new Y.Doc().getText();
+    if (source) {
+      model.text = this.caption.draft;
       return;
     }
     if (model instanceof ConnectorElementModel) {
@@ -642,13 +640,37 @@ export class Editors {
     }
   }
 
+  private restoreLabelBounds() {
+    const { model, delta, draft } = this.caption!;
+    if (!draft && model instanceof ConnectorElementModel && isEqual(model.text?.toDelta(), delta) &&
+        model.labelXYWH !== model.yMap.get("labelXYWH")) {
+      Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH") });
+    }
+  }
+
+  // 原生 trim 会另造未绑定的纯文本。只在原对象裁去边缘空白，保留内部格式。
+  private trimCaption(input: Y.Text, value: string) {
+    const end = value.trimEnd().length;
+    input.delete(end, value.length - end);
+    input.delete(0, value.length - value.trimStart().length);
+  }
+
   private editCaption = (id: string, changes: Record<string, unknown>) => {
     if (this.caption?.model.id !== id) return false;
-    const { model, original, draft, source } = this.caption;
+    const { model, original, draft, source, delta } = this.caption;
+    if (!draft && source && model instanceof ConnectorElementModel && "text" in changes) {
+      // 原字符串未变时保留原有空白及当前分段属性。确需裁边时，上游紧接着就会 pop 框。
+      const value = source.toString();
+      if (value === original) return true;
+      if (changes.text instanceof Y.Text) {
+        this.board.transact(() => this.trimCaption(source, value));
+        this.restoreLabelBounds();
+        return true;
+      }
+    }
     if (draft && changes.text instanceof Y.Text && !model.text) {
       // rich-text 要求文字已绑定文档。暂存字段只给编辑器看，不进入画布状态向量。
-      draft.getMap().set("text", changes.text);
-      Object.assign(model, changes);
+      Object.assign(model, changes, { text: draft });
       return true;
     }
     if (draft && model instanceof ConnectorElementModel && "text" in changes && !changes.text) {
@@ -660,38 +682,30 @@ export class Editors {
     }
     // 仅打开编辑器产生的排版测量不应改写手调尺寸。
     return Object.keys(changes).length === 1 && ("xywh" in changes || "labelXYWH" in changes) &&
-      model.text?.toString() === original;
+      isEqual(model.text?.toDelta(), delta);
   };
 
   private endCaption() {
-    const { model, draft, original, source } = this.caption!;
+    const { model, draft, original, source, delta } = this.caption!;
     this.caption = undefined;
     this.board.transact(() => {
+      const input = draft ?? source!;
+      const value = input.toString();
+      if (model.text && model.text !== input && value !== original) this.trimCaption(input, value);
       if (draft) {
-        if (source) {
-          if (model.text) {
-            const input = draft.getText();
-            // 上游 trim 后会换成尚未绑定文档的 Y.Text。在原稿上裁掉空白，保留分段格式。
-            if (model.text !== input) {
-              const value = input.toString(), end = value.trimEnd().length;
-              input.delete(end, value.length - end);
-              input.delete(0, value.length - value.trimStart().length);
-            }
-            source.applyDelta(input.toDelta());
-          }
-          model.text = source;
-        } else if (model.text?.doc === draft) model.text = model.text.clone();
-        model.pop("text");
-        if (!source && model instanceof ConnectorElementModel) model.pop("labelOffset");
-      }
+        if (source && model.text) source.applyDelta(input.toDelta());
+        model.text = source ?? (model.text ? input.clone() : undefined);
+      } else if (model.text !== source && (model.text || value === original)) model.text = source;
+      model.pop("text");
+      if (draft && !source && model instanceof ConnectorElementModel) model.pop("labelOffset");
       if (model instanceof ShapeElementModel) {
-        if ((model.text?.toString() ?? "") === original && model.xywh !== model.yMap.get("xywh")) {
+        if (isEqual(model.text?.toDelta() ?? [], delta) && model.xywh !== model.yMap.get("xywh")) {
           Object.assign(model, { xywh: model.yMap.get("xywh") });
         }
         model.pop("xywh");
       }
     });
-    draft?.destroy();
+    draft?.doc?.destroy();
     this.finishGesture();
   }
 
@@ -1448,7 +1462,7 @@ export class Editors {
   }
   dispose() {
     this.previews?.dispose();
-    this.caption?.draft?.destroy();
+    this.caption?.draft?.doc?.destroy();
     this.caption = undefined;
     this.abort.abort();
     if (this.originalId) this.events.original();

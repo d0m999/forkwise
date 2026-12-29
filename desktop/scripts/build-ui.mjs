@@ -7,11 +7,34 @@ import notices from "./licenses/editor.json" with { type: "json" };
 const orca = resolve(".upstream/orca/src");
 // 只适配当前锁定的上游源码。临时组件自己释放监听，原手势结束不注销组件监听。
 const affine = resolve(".upstream/affine/blocksuite/affine");
+const resizeController = "../framework/std/src/gfx/interactivity/resize/manager.ts";
 const hotkey = [
   ["this.edgeless.bindHotKey(", "whileConnected(this, () => this.edgeless.std.event.bindHotkey("],
   ["},\n      { global: true }\n    );", "}\n    ));"],
 ];
 const lifecycle = new Map([
+  // 缩放和旋转都只接收发起手势的指针。取消沿用原生收尾，鼠标移出宿主后仍能收到抬手。
+  [resizeController, [
+    ...["currPt", "currentPt"].map(point => [
+      "const onPointerMove = (e: PointerEvent) => {\n      const " + point + " =",
+      "const onPointerMove = (e: PointerEvent) => {\n      if (e.pointerId !== event.pointerId) return;\n      const " + point + " =",
+    ]),
+    ...["onResizeEnd", "option.onRotateEnd"].map(end => {
+      const cancel = "      this.host.removeEventListener('pointercancel', onPointerUp);\n";
+      const remove = "      this.host.removeEventListener('pointermove', onPointerMove);\n" +
+        "      this.host.removeEventListener('pointerup', onPointerUp);\n";
+      return [
+        "const onPointerUp = () => {\n" + remove + (end === "onResizeEnd" ? "" : cancel) + "\n      " + end,
+        "const onPointerUp = (e: PointerEvent) => {\n      if (e.pointerId !== event.pointerId) return;\n" +
+          remove + cancel + "\n      " + end,
+      ];
+    }),
+    ...["", ", false"].map(flag => {
+      const up = "this.host.addEventListener('pointerup', onPointerUp" + flag + ");";
+      return [up, up + (flag ? "" : "\n    this.host.addEventListener('pointercancel', onPointerUp);") +
+        "\n    if (event.pointerType === 'mouse') this.host.setPointerCapture(event.pointerId);"];
+    }),
+  ]],
   ["components/src/tooltip/tooltip.ts", [
     // 已缓存的提示每次挂载会新建 HoverController。让旧控制器先退订，再移出 Lit 集合。
     ["  getPortal() {", `  override disconnectedCallback() {
@@ -72,7 +95,7 @@ const result = await build({
     name: "affine-component-lifetime",
     setup(api) {
       const pending = new Set(lifecycle.keys());
-      api.onLoad({ filter: /\/affine\/(gfx|widgets|components)\/.*\.ts$/ }, ({ path }) => {
+      api.onLoad({ filter: /\/(affine\/(gfx|widgets|components)\/.*|framework\/std\/src\/gfx\/interactivity\/resize\/manager)\.ts$/ }, ({ path }) => {
         const file = relative(affine, path);
         const edits = lifecycle.get(file);
         if (!edits) return;
@@ -83,6 +106,7 @@ const result = await build({
           contents = contents.replace(source, replacement);
         }
         pending.delete(file);
+        if (file === resizeController) return { contents, loader: "ts" };
         const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
         return { contents: `import { whileConnected, seniorPage, menuIcon } from ${helper};\n` + contents, loader: "ts" };
       });
