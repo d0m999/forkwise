@@ -428,6 +428,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     }, state => {
       if (state.status === "denied") { fault("DENIED", q); return; }
       if (queue.current !== q) return;
+      if (state.status === "failed" && state.error !== "DENIED_HIDDEN") copyFocus.current = undefined;
       host.current?.syncReadOnly();
       if (state.status === "failed" || state.status === "recover" || state.status === "conflict") setNotice("");
       setSaving(state);
@@ -1021,7 +1022,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const retry = () => {
     setError("");
-    copyFocus.current = queue.current;
+    copyFocus.current = saving.status === "failed" ? queue.current : undefined;
     void queue.current?.retry().then(() => { if (!queue.current?.paused) setClosed(false); });
   };
   const cancelCommand = async () => {
@@ -1056,6 +1057,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const resolveText = async (choice: "copy" | "keep" | "clear" | "caption") => {
     const q = queue.current;
     if (!q) return;
+    if (choice === "copy" || choice === "clear") copyFocus.current = q;
     if (choice === "caption") await q.resolveCaption();
     else await q.resolveText(choice);
     if (q === queue.current && !q.paused) { setClosed(false); setError(""); }
@@ -1082,7 +1084,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     try {
       if (copy?.kind === "text" || copy?.kind === "caption") {
         setCopyIndex(undefined);
-        if (copy.kind === "caption") copyFocus.current = q;
+        copyFocus.current = q;
         await q.compareCopy(copyIndex, mine);
         return;
       }

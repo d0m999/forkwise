@@ -610,12 +610,12 @@ for (const scenario of ["本地改固定宽", "外部改固定宽", "本地切�
   });
 }
 
-for (const scenario of ["另存副本", "放弃后取回续写", "断线重开", "旧拒绝记录", "复核断线", "选择时断线",
+for (const scenario of ["另存副本", "放弃后取回续写", "断线重开", "副本重开", "旧拒绝记录", "复核断线", "选择时断线",
   "仅格式", "清空", "同值", "仅其他对象", "初建", "前笔夹带外改", "已排队后继续输入"]) {
   test("同一份原生文字的三方比较 · " + scenario, async t => {
     const { queue, journal, scene, writes, states } = fixture(t, request => {
       if (request.commandId === "edit") throw new Error("CONFLICT");
-      if (scenario === "断线重开") throw new Error("ACK_UNKNOWN");
+      if (scenario === "断线重开" || scenario === "副本重开") throw new Error("ACK_UNKNOWN");
       if (request.commandId === "move") scene.project.revision++; // 移卡之后、读回之前又提交了一次外改
     });
     const original = { id: "old", type: "text", index: "a1", xywh: "[0,0,400,55]", text: { delta: [{ insert: "甲" }] } };
@@ -706,6 +706,8 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       offline = false;
       await active.retry();
     }
+    const selected = [];
+    active.selectCopy = id => selected.push(id);
     assert.deepEqual(active.deletedText.savedText, saved);
     assert.equal(active.canCancelCommand, false);
     assert.equal(active.canRetry, false);
@@ -716,6 +718,7 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       await active.resolveText("clear");
       assert.deepEqual(writes.at(-1).drawings[1], { id: original.id, value: null });
       assert.deepEqual(writes.at(-1).drawings[0].value.text, saved.text);
+      assert.deepEqual(selected, [writes.at(-1).drawings[0].id]);
       return;
     }
     const intent = local.text.toDelta();
@@ -726,7 +729,9 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       assert.equal(writes.length, 1);
       assert.equal(journal.size, 1);
       assert.ok([...journal.keys()][0].startsWith("copy:"));
-      active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state));
+      assert.deepEqual(selected, []);
+      active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state),
+        undefined, id => selected.push(id));
       active.journal = queue.journal;
       active.initialize({ pending: [], gestures: [], drafts: [], images: [], copies: structuredClone([...journal.values()]) });
       assert.deepEqual(active.copy(0).text.text.delta, intent);
@@ -743,6 +748,7 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       };
       const restore = active.compareCopy(0, true);
       await started.promise;
+      assert.deepEqual(selected, []);
       const again = active.compareCopy(0, true);
       held.resolve();
       await Promise.all([restore, again]);
@@ -756,8 +762,15 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
     assert.equal(items.size, 2);
     assert.deepEqual(items.get(original.id).get("text").toDelta(), saved.text.delta);
     assert.deepEqual(items.get(copy.drawings[0].id).get("text").toDelta(), intent);
-    if (scenario === "断线重开") {
+    if (scenario === "断线重开" || scenario === "副本重开") {
       assert.equal(states.at(-1).error, "ACK_UNKNOWN");
+      assert.deepEqual(selected, []);
+      if (scenario === "副本重开") {
+        active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state),
+          undefined, id => selected.push(id));
+        active.journal = queue.journal;
+        active.initialize({ pending: structuredClone([...journal.values()]), gestures: [], drafts: [], images: [], copies: [] });
+      }
       window.forkwise.readResearch = async query => {
         if (query.type !== "receipt") return read(query);
         assert.deepEqual(query.request, copy);
@@ -766,7 +779,14 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       await active.retry();
       assert.equal(writes.length, 2);
     }
+    assert.deepEqual(selected, scenario === "副本重开" ? [] : [copy.drawings[0].id]);
     assert.equal(await active.drain(), true);
+    if (scenario === "放弃后取回续写") {
+      await active.compareCopy(0, false);
+      const old = writes.at(-1).drawings[0];
+      assert.deepEqual(old.value.text, saved.text);
+      assert.deepEqual(selected, [copy.drawings[0].id, old.id]);
+    }
     assert.equal(journal.size, scenario === "放弃后取回续写" || scenario === "仅格式" ? 1 : 0);
   });
 }
@@ -810,7 +830,10 @@ for (const scenario of ["本地同时删除", "刷新失败", "启用批次改�
       assert.deepEqual(queue.deletedText.value, value);
       return;
     }
+    const selected = [];
+    queue.selectCopy = id => selected.push(id);
     await queue.resolveText("copy");
+    assert.deepEqual(selected, []);
     assert.equal(states.at(-1).error, "CONFLICT");
     assert.equal(queue.canRetry, false);
     assert.equal(queue.canCancelCommand, false);
@@ -822,6 +845,7 @@ for (const scenario of ["本地同时删除", "刷新失败", "启用批次改�
     assert.notEqual(writes[1].commandId, writes[2].commandId);
     assert.notEqual(writes[1].drawings[0].id, writes[2].drawings[0].id);
     assert.equal(writes[2].drawings[0].value.xywh, "[25,26,400,55]");
+    assert.deepEqual(selected, [writes[2].drawings[0].id]);
     assert.equal(journal.size, 0);
     assert.equal(await queue.drain(), true);
   });
@@ -853,7 +877,10 @@ for (const choice of ["keep", "clear", "linked", "pose", "conflict"]) {
     assert.equal(journal.size, 2);
     assert.equal(writes.length, 1);
     if (choice === "pose") scene.drawings[0].item.versionId = "moved";
+    const selected = [];
+    queue.selectCopy = id => selected.push(id);
     await queue.resolveText(choice === "keep" ? "keep" : "clear");
+    if (choice !== "clear") assert.deepEqual(selected, []);
     if (choice === "linked" || choice === "pose") {
       assert.equal(writes.length, 1);
       assert.equal(journal.size, 2);
@@ -870,12 +897,16 @@ for (const choice of ["keep", "clear", "linked", "pose", "conflict"]) {
     }
     assert.equal(await queue.drain(), true);
     assert.equal(journal.size, 0);
-    if (choice !== "clear" && choice !== "conflict") return assert.equal(writes.length, 1);
+    if (choice !== "clear" && choice !== "conflict") {
+      assert.deepEqual(selected, []);
+      return assert.equal(writes.length, 1);
+    }
     const command = writes.at(-1);
     assert.equal(command.previous, scene.canvas.digest);
     assert.equal(command.drawings.length, 2);
     const { id, value } = command.drawings[0];
     assert.notEqual(id, "old");
+    assert.deepEqual(selected, [id]);
     assert.deepEqual(value, { ...restored, id, index: "a2", xywh: "[25,26,400,55]" });
     assert.deepEqual(command.drawings[1], { id: "old", value: null });
     const doc = new Y.Doc();

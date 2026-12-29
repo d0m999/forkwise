@@ -1008,7 +1008,7 @@ export class SaveQueue {
         await this.journal.put(gestureSlot(next.commandId), { ...next, confirmed }, { request });
         next.confirmed = confirmed;
       } else await this.journal.remove(pendingSlot(request));
-      if (pending.captionCopy && request.type === "canvas.draw") this.selectCopy?.(request.drawings[0]!.id);
+      if (!retry) this.selectSavedCopy(pending);
       if (!draft && (request.type === "body.edit" || request.type === "card.title")) {
         const key = cardKey(request.id, request.type === "body.edit" ? "body" : "title");
         if (!this.drafts.has(key)) this.recoverySlots.delete(key);
@@ -1032,6 +1032,11 @@ export class SaveQueue {
     return !this.paused && !this.composing && !this.editing && !this.drafts.size && !this.gestures.size;
   }
 
+  private selectSavedCopy({ request, copyOf, captionCopy }: Pending) {
+    // 清空时第二项是删除原件。重开回放和取消时的回查不接管选区。
+    if ((copyOf || captionCopy) && request.type === "canvas.draw") this.selectCopy?.(request.drawings[0]!.id);
+  }
+
   async retry() {
     if (!this.paused || !this.canRetry) return;
     this.boundary();
@@ -1043,6 +1048,7 @@ export class SaveQueue {
         if (this.paused) return;
       } else if (failure?.command && (!failure.unsent || failure.legacy)) {
         await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
+        this.selectSavedCopy(failure.command);
       }
       await this.resumeDrafts();
       await this.refresh();
