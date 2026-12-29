@@ -193,7 +193,7 @@ export function connectorExtension(ext: ExtensionType) {
 }
 
 export type ConnectorStyle = LastProps["connector"];
-export function connectTools(gfx: GfxController) {
+export function connectTools(gfx: GfxController, editCaption: (id: string, changes: Record<string, unknown>) => boolean) {
   gfx.std.get(DocModeProvider).getEditorMode = () => "edgeless";
   const props = gfx.std.get(EditPropsStore);
   const key = "forkwise:connector-style";
@@ -213,6 +213,7 @@ export function connectTools(gfx: GfxController) {
   const crud = gfx.std.get(EdgelessCRUDIdentifier);
   const update = crud.updateElement;
   crud.updateElement = (id, changes) => {
+    if (editCaption(id, changes)) return;
     const model = gfx.getElementById(id);
     if (!(model instanceof ConnectorElementModel)) return update(id, changes);
     // 用户明确切换路径才把旧折线越过终点的距离归一；颜色、端点外观等修改保留原值。

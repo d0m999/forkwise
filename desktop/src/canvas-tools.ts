@@ -104,8 +104,12 @@ const pen = SeniorToolExtension("pen", ({ block }) => ({
 }));
 
 export function canvasTools(extensions: ExtensionType[], locked: () => boolean, quick: { id: string | undefined },
-  doubleHit: (event: PointerEvent) => boolean) {
+  doubleHit: (event: PointerEvent) => boolean, missedRelease: (event: PointerEvent) => boolean) {
   class DrawingDefault extends DefaultTool {
+    override click(event: PointerEventState) {
+      // 上游先按释放点改选，随后才分发双击。仅略过这一击，保留 pointerUp 和拖动收尾。
+      if (!missedRelease(event.raw)) super.click(event);
+    }
     override doubleClick(event: PointerEventState) {
       if (!event.raw.isPrimary || event.button !== 0 || this.controller.dragging$.peek()) return;
       if (!this.doc.readonly) {

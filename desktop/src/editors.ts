@@ -17,10 +17,11 @@ import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockCom
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
-import { ConnectorElementModel, TextElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
+import { ConnectorElementModel, ShapeElementModel, TextElementModel, type EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
 import { literal } from "lit/static-html.js";
 import { BehaviorSubject } from "rxjs";
+import isEqual from "lodash-es/isEqual";
 import * as Y from "yjs";
 import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/edgeless-editor";
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
@@ -207,6 +208,7 @@ export class Editors {
   private blockedPointer: number | undefined;
   private changed = false;
   private readonly textSessions = new WeakMap<HTMLElement, Record<string, unknown>>();
+  private caption: { model: ShapeElementModel | ConnectorElementModel; original: string; draft?: Y.Doc } | undefined;
   private editedText: { id: string; origin: Y.ID | undefined } | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
@@ -218,7 +220,8 @@ export class Editors {
   private pressedSelection: string | undefined;
   private hiddenCenter: [number, number] | undefined;
   private pan: Pan | undefined;
-  private lastDrag: { x: number; y: number } | undefined;
+  private lastDrag: { x: number; y: number; selection?: { pointerId: number; id: string | undefined } } | undefined;
+  private readonly missedReleases = new WeakSet<PointerEvent>();
   private discardClick = false;
   private placementPoint: { x: number; y: number; pointerId: number } | undefined;
 
@@ -310,11 +313,12 @@ export class Editors {
     });
     const doubleHit = (event: PointerEvent) => !this.discardClick && !events.placement() &&
       this.doubleTarget.startsWith("drawing:") && this.hit(event) === this.doubleTarget;
-    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked, this.quick, doubleHit), PendingLayer, editorTheme, cardInteraction,
+    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked, this.quick, doubleHit,
+      event => this.missedReleases.has(event)), PendingLayer, editorTheme, cardInteraction,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
-    this.connectorTools = connectTools(this.gfx);
+    this.connectorTools = connectTools(this.gfx, this.editCaption);
     this.commands = new CanvasCommands(this.gfx, canvas, this.abort.signal, clipboard);
     if (queue) {
       const renderer = new StaticPreview(this.board, this.editor.std.get(ThemeProvider));
@@ -360,6 +364,11 @@ export class Editors {
     });
     this.gfx.selection.slots.updated.subscribe(() => {
       this.pressedSelection = undefined;
+      if (this.caption && !this.captionEditor) this.endCaption();
+      const model = selection.editing && selection.firstElement;
+      if (!this.caption && (model instanceof ConnectorElementModel || model instanceof ShapeElementModel && !model.group)) {
+        this.beginCaption(model);
+      }
       // 上游先挂载再切入编辑，随后每次 renderComplete 都会按 DOM 尺寸写回。
       // 已有文字尚未改写时保留原生几何，首次实际输入或改格式后交还原测量函数。
       const editing = selection.editing && canvas.querySelector("edgeless-text-editor");
@@ -441,6 +450,19 @@ export class Editors {
     const options = { capture: true, signal: this.abort.signal };
     canvas.addEventListener("pointerdown", this.pointerDown, options);
     canvas.addEventListener("blur", event => {
+      if (this.caption && event.target instanceof Element && this.captionEditor?.contains(event.target)) {
+        // 标签框由上游在 blur 内 pop。局部撤销回到原文时，丢弃中途输入的测量值。
+        const { model, original, draft } = this.caption;
+        if (!draft && model instanceof ConnectorElementModel && model.text?.toString() === original &&
+            model.labelXYWH !== model.yMap.get("labelXYWH")) {
+          Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH") });
+        }
+        // 工具栏可以保留编辑，只有原生 blur 真正卸载后才收尾。
+        queueMicrotask(() => {
+          if (!this.abort.signal.aborted && this.caption && !this.captionEditor) this.endCaption();
+        });
+        return;
+      }
       const editor = event.target instanceof Element && event.target.closest("edgeless-text-editor");
       if (!editor) return;
       // 原生 blur 会同步删除零长度文字，届时手势只剩编号。先留住原生身份，工具栏保留编辑时不提前结束。
@@ -593,6 +615,71 @@ export class Editors {
     }
   }
 
+  private get captionEditor() {
+    return this.canvas.querySelector("edgeless-shape-text-editor") ??
+      this.canvas.querySelector("edgeless-connector-label-editor");
+  }
+
+  private beginCaption(model: ShapeElementModel | ConnectorElementModel) {
+    // 两种原生编辑器都先切换选区，再创建空文字。已有文字继续使用原来的 Y.Text。
+    this.caption = { model, original: model.text?.toString() ?? "" };
+    if (model instanceof ShapeElementModel) model.stash("xywh");
+    if (model.text?.length) return;
+    // 旧版撤销可恢复空 Y.Text，保留其身份，只暂存上游退出时对字段的清理。
+    model.stash("text");
+    if (model.text) return;
+    this.caption.draft = new Y.Doc();
+    if (model instanceof ConnectorElementModel) {
+      model.stash("labelXYWH");
+      model.stash("labelOffset");
+      // 双击时上游会原地改 distance，不能污染原值或其他线共用的默认偏移。
+      model.labelOffset = { ...model.labelOffset };
+    }
+  }
+
+  private editCaption = (id: string, changes: Record<string, unknown>) => {
+    if (this.caption?.model.id !== id) return false;
+    const { model, original, draft } = this.caption;
+    if (draft && changes.text instanceof Y.Text && !model.text) {
+      // rich-text 要求文字已绑定文档。暂存字段只给编辑器看，不进入画布状态向量。
+      draft.getMap().set("text", changes.text);
+      Object.assign(model, changes);
+      return true;
+    }
+    if (!original && model instanceof ConnectorElementModel && "text" in changes && !changes.text) {
+      if (!draft) return true;
+      // 空标签退出时上游会立即 pop 框，先还原真实字段（含缺少的键）。
+      model.text = undefined;
+      Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH"), labelOffset: model.yMap.get("labelOffset") });
+      return true;
+    }
+    // 仅打开编辑器产生的排版测量不应改写手调尺寸。
+    return Object.keys(changes).length === 1 && ("xywh" in changes || "labelXYWH" in changes) &&
+      model.text?.toString() === original;
+  };
+
+  private endCaption() {
+    const { model, draft, original } = this.caption!;
+    this.caption = undefined;
+    this.board.transact(() => {
+      if (!original) {
+        // 原生退出已清空或 trim。临时文档内的文字须复制 delta，不能跨文档复用实例。
+        if (draft && model.text?.doc === draft) model.text = model.text.clone();
+        if (!draft && !model.text) Object.assign(model, { text: model.yMap.get("text") });
+        model.pop("text");
+        if (draft && model instanceof ConnectorElementModel) model.pop("labelOffset");
+      }
+      if (model instanceof ShapeElementModel) {
+        if ((model.text?.toString() ?? "") === original && model.xywh !== model.yMap.get("xywh")) {
+          Object.assign(model, { xywh: model.yMap.get("xywh") });
+        }
+        model.pop("xywh");
+      }
+    });
+    draft?.destroy();
+    this.finishGesture();
+  }
+
   private onBoard = (_: Uint8Array, origin: unknown) => {
     if (origin === remote || !this.scene) return;
     this.changed = true;
@@ -604,7 +691,7 @@ export class Editors {
     if (!this.changed && !this.resumeUpdate) return;
     clearTimeout(this.boardTimer);
     this.boardTimer = window.setTimeout(() => {
-      if (!this.quick.id && !this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
+      if (!this.quick.id && !this.caption && !this.canvas.querySelector("edgeless-text-editor")) this.flushGesture();
       else {
         this.resumeUpdate?.();
         this.resumeUpdate = undefined;
@@ -621,6 +708,26 @@ export class Editors {
     if (this.quick.id) {
       if (next) return true;
       this.resetTool();
+    }
+    if (next && this.caption) {
+      const { model, draft } = this.caption;
+      const id = model.id;
+      const previous = this.scene?.drawings.find(row => row.id === id);
+      const accepted = confirmed?.type === "canvas.draw" ? confirmed.drawings.find(row => row.id === id)?.value : undefined;
+      const current = next.drawings.find(row => row.id === id);
+      if (!current && !previous && !accepted) return true;
+      if (current && (current.versionId === previous?.versionId || isEqual(accepted, current.native))) {
+        // 外部清空再撤销会重建同文的 Y.Text，不能把续写留在已经删除的旧对象上。
+        const origin = !draft && model.text && textIdentity(model.text);
+        if (!origin || !textDeleted(next.canvas.state, origin)) return true;
+      }
+      // 前笔回执可能已经包含别处对同一对象的改写。先按旧摘要退出，避免把两稿合并，
+      // 或让空稿退出时的 pop 清掉刚收到的文字。
+      const dirty = this.changed || draft && model.text?.toString().trim();
+      if (!this.flushGesture()) return false;
+      if (!dirty) return true;
+      this.events.restoreCanvas();
+      return false;
     }
     const editor = this.canvas.querySelector("edgeless-text-editor");
     if (editor) {
@@ -663,6 +770,12 @@ export class Editors {
 
   flushGesture() {
     if (this.held) return false;
+    if (this.caption) {
+      const editor = this.captionEditor;
+      editor?.inlineEditorContainer?.blur();
+      if (editor?.isConnected) return false;
+      if (this.caption) this.endCaption();
+    }
     // 切换研究和关闭窗口要排空已完成的手势，尚未点选目标的快连只撤下预览。
     if (this.quick.id) this.resetTool();
     clearTimeout(this.boardTimer);
@@ -757,6 +870,7 @@ export class Editors {
     this.placementPoint = undefined;
     const editing = this.canvas.querySelector("edgeless-text-editor");
     const control = toolHit(event);
+    if (this.caption && this.captionEditor?.contains(event.target as Node)) return;
     if (editing && event.button === 0 && !control) {
       const point = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
       const blank = !this.gfx.getElementByPoint(...point);
@@ -771,7 +885,7 @@ export class Editors {
       }
     }
     // 两次按下可能相隔不足 45 ms。让上一笔只包含自己的终点，不能在下一笔中途截取它。
-    if (!this.held && !editing?.isConnected && !this.quick.id) this.flushGesture();
+    if (!this.held && !editing?.isConnected && !this.quick.id && !(this.caption && control)) this.flushGesture();
     if (this.restoring) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -809,6 +923,9 @@ export class Editors {
     const [x, y] = viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
     const model = this.gfx.getElementByPoint(x, y);
     const blank = !model;
+    if (event.isPrimary && tool === "default") {
+      this.lastDrag.selection = { pointerId: event.pointerId, id: model?.id };
+    }
     if (model && !event.shiftKey && this.gfx.selection.selectedSet.size === 1 && this.gfx.selection.has(model.id)) {
       this.pressedSelection = model.id;
     }
@@ -865,10 +982,17 @@ export class Editors {
       this.placementPoint = undefined;
     }
     // 上游按两次按下计数。两次抬手都须命中原对象，触控捕获下还要排除重排后的遮挡。
-    if (this.lastDrag && this.recentHit) {
+    const press = this.lastDrag?.selection;
+    if (press && press.pointerId === event.pointerId) {
       const target = document.elementFromPoint(event.clientX, event.clientY);
+      const point = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
       if (!this.canvas.contains(target) || target?.closest(toolControls) || this.gfx.tool.dragging$.value ||
-          this.hit(event) !== this.recentHit) this.recentHit = this.doubleTarget = "";
+          this.discardClick || this.gfx.getElementByPoint(...point)?.id !== press.id) {
+        this.missedReleases.add(event);
+        this.discardClick = true;
+        this.pressedSelection = undefined;
+        this.recentHit = this.doubleTarget = "";
+      } else if (this.recentHit && this.hit(event) !== this.recentHit) this.recentHit = this.doubleTarget = "";
     }
     // 触控会把抬手事件送回按下节点。重排后必须按屏幕实际命中复核，不能命中卡片还补建。
     if (this.placementPoint?.pointerId === event.pointerId) {
@@ -1014,7 +1138,7 @@ export class Editors {
   }
   resetTool() { this.gfx.tool.setTool(DefaultTool); }
   textHistory(direction: Travel) {
-    const editor = this.canvas.querySelector("edgeless-text-editor");
+    const editor = this.captionEditor ?? this.canvas.querySelector("edgeless-text-editor");
     if (!editor?.contains(document.activeElement)) return false;
     editor.richText.undoManager[direction]();
     return true;
@@ -1263,7 +1387,7 @@ export class Editors {
     if (scene.canvas.digest !== old.canvas.digest) {
       // 同源外部改写也会触发 renderComplete。以实际回灌的版本为准，不能当成本地输入。
       const editor = this.canvas.querySelector("edgeless-text-editor");
-      const editing = editor?.element.id;
+      const editing = editor?.element.id ?? this.caption?.model.id;
       if (editor && this.textSessions.has(editor)) {
         const saved = scene.drawings.find(row => row.id === editing);
         if (saved) this.textSessions.set(editor, saved.native);
@@ -1296,6 +1420,8 @@ export class Editors {
   }
   dispose() {
     this.previews?.dispose();
+    this.caption?.draft?.destroy();
+    this.caption = undefined;
     this.abort.abort();
     if (this.originalId) this.events.original();
     this.resumeUpdate?.();
