@@ -20,7 +20,7 @@ import type { LineDetailType } from "@blocksuite/affine-components/edgeless-line
 import { effect } from "@preact/signals-core";
 import { styleMap } from "lit/directives/style-map.js";
 import { TinyColor } from "@ctrl/tinycolor";
-import { editorScheme, type Translate } from "./preferences";
+import { editorLanguage, editorScheme, type Translate } from "./preferences";
 
 // 只在 Edgeless 连线浮栏启用触控尺寸，Page 和其他滑块保留各自的尺寸。
 EditorIconButton.styles = css`
@@ -139,7 +139,7 @@ const connector = ToolbarModuleExtension({
               source: offset(line.absolutePath[0]!), target: offset(line.absolutePath.at(-1)!) });
             ctx.gfx.selection.set({ elements: [copy], editing: false });
           };
-          const label = document.documentElement.lang === "en" ? "Duplicate" : "创建副本";
+          const label = editorLanguage.value === "en" ? "Duplicate" : "创建副本";
           return html`<editor-icon-button data-connector-duplicate aria-label=${label} .tooltip=${label}
             @click=${duplicate}>${DuplicateIcon()}</editor-icon-button>`;
         },
@@ -152,7 +152,7 @@ const connector = ToolbarModuleExtension({
             ctx.gfx.selection.clear();
             for (const line of lines) ctx.gfx.surface?.deleteElement(line.id);
           };
-          const label = document.documentElement.lang === "en" ? "Delete" : "删除";
+          const label = editorLanguage.value === "en" ? "Delete" : "删除";
           return html`<editor-icon-button data-connector-delete aria-label=${label} .tooltip=${label}
             @click=${remove}>${DeleteIcon()}</editor-icon-button>`;
         },
@@ -179,7 +179,7 @@ const shape = ToolbarModuleExtension({
           ctx.gfx.tool.setTool(ConnectorTool, { mode });
           ctx.gfx.tool.get(ConnectorTool).quickConnect(point, source);
         };
-        const label = document.documentElement.lang === "en" ? "Draw connector" : "绘制连线";
+        const label = editorLanguage.value === "en" ? "Draw connector" : "绘制连线";
         return html`<editor-icon-button data-testid="draw-connector" aria-label=${label}
           .tooltip=${label} @click=${start}>${ConnectorCIcon()}</editor-icon-button>`;
       },

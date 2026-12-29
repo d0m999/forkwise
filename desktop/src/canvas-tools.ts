@@ -447,15 +447,41 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
 
   // 原生提示退场时，新提示可能已挂载。每个 portal 只在自己的存活期接收投影。
   const tips = new Map<AbortController, (frame?: Projection) => void>();
+  const reproject = () => canvas.dispatchEvent(new Event("fw-project-overlays"));
+  let handles: MutationObserver | undefined;
+  let width: number, height: number;
   toolbarTips.set(canvas, tips);
   tooltipHosts.set(canvas, (tip, portal, controller) => {
     tip.placement = "top";
     tip.autoFlip = false;
     portal.style.pointerEvents = "none";
     const update = (frame = projections.get(canvas)) => placeTooltip(tip, portal, frame);
+    if (!tips.size) {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      // 上游在下一帧单独移动选框，外层的布局观察看不到 ShadowRoot 内的 transform。
+      const host = canvas.querySelector("edgeless-selected-rect");
+      const rect = (host?.shadowRoot ?? host)?.querySelector(".affine-edgeless-selected-rect");
+      if (rect) {
+        handles = new MutationObserver(reproject);
+        handles.observe(rect, { attributes: true, attributeFilter: ["style"] });
+      }
+    }
     tips.set(controller, update);
-    controller.signal.addEventListener("abort", () => tips.delete(controller), { once: true });
-    return update;
+    controller.signal.addEventListener("abort", () => {
+      tips.delete(controller);
+      if (!tips.size) {
+        handles?.disconnect();
+        handles = undefined;
+      }
+    }, { once: true });
+    // 原生 autoUpdate 可早于工作台的 ResizeObserver。尺寸已变时先让同一轮投影更新全部占位。
+    return () => {
+      if (width === canvas.clientWidth && height === canvas.clientHeight) return update();
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      reproject();
+    };
   });
   signal.addEventListener("abort", () => {
     tooltipHosts.delete(canvas);

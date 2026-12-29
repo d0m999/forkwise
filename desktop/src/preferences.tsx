@@ -6,6 +6,7 @@ import { signal } from "@preact/signals-core";
 export type Language = "zh-CN" | "en";
 export type Translate = (zh: string, en: string) => string;
 export const editorScheme = signal(ColorScheme.Light);
+export const editorLanguage = signal<Language>("zh-CN");
 export function usePreferences() {
   const [language, setLanguage] = useState<Language>(() => {
     const preferred = localStorage.getItem("language");
@@ -24,6 +25,7 @@ export function usePreferences() {
   }, []);
   useLayoutEffect(() => {
     document.documentElement.lang = language;
+    editorLanguage.value = language;
     localStorage.setItem("language", language);
   }, [language]);
   useLayoutEffect(() => localStorage.setItem("toolLocked", String(toolLocked)), [toolLocked]);

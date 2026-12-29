@@ -14,7 +14,7 @@ import { LinkedDocViewExtension } from "@blocksuite/affine-widget-linked-doc/vie
 import { LinkViewExtension } from "@blocksuite/affine-gfx-link/view";
 import { TemplateViewExtension } from "@blocksuite/affine-gfx-template/view";
 import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view";
-import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, UIEventState, UIEventStateContext } from "@blocksuite/std";
+import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, SurfaceSelection, UIEventState, UIEventStateContext } from "@blocksuite/std";
 import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
   GfxViewInteractionExtension, SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type ExtensionType, type Store } from "@blocksuite/store";
@@ -1487,6 +1487,17 @@ export class Editors {
         if (saved) this.textSessions.set(editor, saved.native);
       }
       Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
+      if (command?.type === "history.undo" || command?.type === "history.redo") {
+        // 撤销后残留的 ID 会让上游把重做后的再次点选当作同一选区。
+        const selection = this.gfx.selection;
+        if (selection.selectedIds.some(id => !this.gfx.getElementById(id))) {
+          selection.set(selection.surfaceSelections.flatMap(group => {
+            const ids = group.elements.filter(id => this.gfx.getElementById(id));
+            if (ids.length === group.elements.length) return [group];
+            return ids.length ? [new SurfaceSelection(group.blockId, ids, group.editing, group.inoperable)] : [];
+          }));
+        }
+      }
       // 标题增高与在途拖动合并时，原生时钟决定暂时显示哪一组姿势和标签。
       // 下一笔从实际合并帧比较；已受保护的原始手势与确认版本均不改写。
       const frame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
