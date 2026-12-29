@@ -111,7 +111,8 @@ export class SaveQueue {
     readonly publish: (data: Research, command?: Command, settled?: Draft, confirmed?: string) => Promise<void>,
     readonly report: (state: SaveState) => void,
     readonly beforeFailure?: () => Promise<void>,
-    readonly selectCopy?: (id: string) => void) {
+    readonly selectCopy?: (id: string) => void,
+    private readonly measureTitle?: (value: string, width: number) => number) {
     this.continuousFrom = scene.project.revision;
     this.scope = { activation, projectId: scene.project.id };
     this.journal = new Recovery(activation, scene.project.id);
@@ -496,7 +497,7 @@ export class SaveQueue {
     this.block = block;
   }
 
-  type(card: string, kind: Draft["kind"], state: string, uploads: Upload[], group?: string, height?: number) {
+  type(card: string, kind: Draft["kind"], state: string, uploads: Upload[], group?: string, height?: number, width?: number) {
     const index = this.scene.cards.find(c => c.id === card);
     if (!index || this.recovering(card, kind)) return;
     const now = performance.now();
@@ -514,7 +515,7 @@ export class SaveQueue {
     };
     if (height) {
       draft.height = height;
-      this.titleFrames.set(draft, { item: index.item.id, width: index.item.pose.width });
+      this.titleFrames.set(draft, { item: index.item.id, width: width ?? index.item.pose.width });
     }
     this.activeGroup = { card, kind, group: draft.group };
     this.editing = draft;
@@ -914,8 +915,12 @@ export class SaveQueue {
       if (draft.kind === "title") {
         if (card.versionId !== expected) throw new Error("CONFLICT");
         if (card.title === draft.state) return this.clearDraft(draft);
+        // 只在首次组装请求时按最终确认的宽度复量。已登记的原号重试仍使用原请求。
+        const frame = this.titleFrames.get(draft);
+        const height = frame?.item === card.item.id && frame.width === card.item.pose.width
+          ? draft.height : this.measureTitle?.(draft.state, card.item.pose.width);
         request = { ...common, type: "card.title", title: draft.state,
-          ...(draft.height ? { layout: { height: draft.height, pose: card.item.versionId, followers } } : {}) };
+          ...(height ? { layout: { height, pose: card.item.versionId, followers } } : {}) };
       } else {
         const original = await this.body(id);
         const doc = new Y.Doc();

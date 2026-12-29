@@ -1275,6 +1275,9 @@ export class Editors {
     }
     this.resetTool();
   }
+  cardWidth(item: string) {
+    return this.gfx.getElementById<EmbedLinkedDocModel>(item)?.elementBound.w;
+  }
   locate(card: CardIndex) {
     const p = card.item.pose;
     // 从写字板搜索时，定位可能先于画布恢复尺寸，旧视野不再适用。

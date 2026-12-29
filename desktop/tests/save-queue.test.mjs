@@ -2510,6 +2510,74 @@ test("卡面按原生框等待增高，旧回执后离线短稿仍显示且沿�
   assert.equal(journal.size, 0);
 });
 
+for (const [mode, from, to, height] of [
+  ["收窄", 280, 149.99999523162842, 76],
+  ["放宽", 150, 279.99999229113257, 52],
+  ["放弃收窄", 280, 150, 76],
+]) {
+  test("标题测量随原生改宽 · " + mode, async t => {
+    const { queue, scene, writes, journal } = titlePreview(t);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const item = scene.cards[0].item;
+    item.pose.width = from;
+    queue.scene = structuredClone(scene);
+    const apply = window.forkwise.applyCommand;
+    window.forkwise.applyCommand = async request => {
+      if (request.type !== "card.move") return apply(request);
+      started.resolve();
+      await resume.promise;
+      if (mode === "放弃收窄") throw new Error("INVALID_SIZE");
+      item.pose.width = request.size.width;
+      item.versionId = "p1";
+      return { commandId: request.commandId, projectId: "p", revision: ++scene.project.revision };
+    };
+    const text = "甲乙丙丁戊己庚辛壬癸子丑";
+    const measured = [];
+    queue.measureTitle = (value, width) => { measured.push([value, width]); return 52; };
+    const moving = queue.command({ type: "card.move", id: "a", expected: "p0", x: 0, y: 0,
+      size: { width: to, height: 52, layout: { titleHeight: 52, widthOnly: true } }, followers: [] });
+    await started.promise;
+    queue.type("a", "title", text, [], "edit", height, to);
+    queue.boundary();
+    const draft = queue.protectedTitleDraft("a", item.id);
+    assert.equal(writes.length, 0);
+    resume.resolve();
+    await moving;
+    if (mode === "放弃收窄") await queue.cancelCommand();
+    assert.ok(await queue.drain());
+    assert.deepEqual(draft, { state: text, height, width: to });
+    assert.deepEqual(measured, mode === "放弃收窄" ? [[text, from]] : []);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].layout, { height: mode === "放弃收窄" ? 52 : height, pose: item.versionId, followers: [] });
+    assert.equal(journal.size, 0);
+  });
+}
+
+test("标题测量随原生改宽 · 重开时已封请求保持原样，下一稿按最终宽度复量", async t => {
+  const { queue, scene, journal, writes } = titlePreview(t);
+  const card = scene.cards[0];
+  card.item.pose.width = 150;
+  const prior = { kind: "title", card: "a", generation: 1, group: "old", state: "首稿", expected: "a0", uploads: [], height: 52 };
+  const draft = { ...prior, generation: 2, group: "next", state: "甲乙丙丁戊己庚辛壬癸子丑" };
+  const request = { ...queue.scope, type: "card.title", id: "a", title: prior.state, expected: prior.expected,
+    commandId: "sealed", group: prior.group, layout: { height: 52, pose: card.item.versionId, followers: [] } };
+  const pending = { request, draft: prior };
+  const restored = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {});
+  restored.journal = queue.journal;
+  const measured = [];
+  restored.measureTitle = (text, width) => { measured.push([text, width]); return 76; };
+  await restored.journal.put("pending:sealed", pending);
+  await restored.journal.put("draft:title:a", draft);
+  restored.initialize(structuredClone({ drafts: [draft], pending: [pending], copies: [], images: [] }));
+  await restored.retry();
+  assert.ok(await restored.drain());
+  assert.deepEqual(writes[0], request);
+  assert.deepEqual(measured, [[draft.state, 150]]);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].layout.height, 76);
+  assert.equal(journal.size, 0);
+});
+
 test("离屏空卡的新草稿优先，早到回执不抢占新稿，重读冲突不复用未确认片段", async t => {
   let observer, draft;
   const drawn = [];

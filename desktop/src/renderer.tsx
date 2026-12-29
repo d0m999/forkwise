@@ -12,7 +12,7 @@ import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { WritingMatches, type Match } from "./search-preview";
 import { SearchPanel } from "./search-panel";
 import { TagEditor } from "./tag-editor";
-import { CardControls } from "./card-controls";
+import { CardControls, measureTitle } from "./card-controls";
 import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "./workbench-layout";
 import { Navigation } from "./navigation";
 import { Modal, usePreferences, type Translate } from "./preferences";
@@ -436,7 +436,7 @@ function Workbench({ root }: { root: HTMLElement }) {
       if (queue.current === q) await host.current?.restoreFailedGesture();
     }, id => {
       if (copyFocus.current === q && queue.current === q && !switching.current.load) host.current?.chooseDrawing(id);
-    });
+    }, (value, width) => measureTitle(value, width, latest.current.t("未命名卡片", "Untitled card")));
     queue.current = q;
     host.current = makeEditor(q);
     localStorage.setItem("active:" + dir.activation, next.project.id);
@@ -1325,7 +1325,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       {placement && <p className="placement">{t("点击画布放置卡片", "Click the canvas to place a card")}</p>}
       {current && <CardControls key={current.id} interact={() => mainInput("canvas")} card={current} t={t} editing={isEditing} titleLocked={titleLocked} paused={!!queue.current?.paused}
         begin={() => setTitle({ id: current.id, group: crypto.randomUUID() })}
-        type={(value, height) => queue.current?.type(current.id, "title", value, [], title?.group, height)}
+        titleWidth={() => host.current?.cardWidth(current.item.id) ?? current.item.pose.width}
+        type={(value, height, width) => queue.current?.type(current.id, "title", value, [], title?.group, height, width)}
         done={() => { queue.current?.boundary(); setTitle(undefined); host.current?.redraw(); }}
         composition={active => active ? queue.current?.startComposition() : queue.current?.endComposition()}
         include={pin => {

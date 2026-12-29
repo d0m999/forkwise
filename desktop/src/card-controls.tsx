@@ -3,14 +3,39 @@ import { Eye, EyeOff, MessageSquarePlus, NotebookPen, Pin, Quote, Trash2 } from 
 import type { CardIndex } from "./commands";
 import type { Translate } from "./preferences";
 
-export function CardControls({ card, interact, editing, titleLocked, paused, begin, type, done, composition, open, preview, attach, include, remove, t }: {
+function titleHeight(ruler: HTMLTextAreaElement, value: string, width: number) {
+  ruler.style.width = width - 2 + "px";
+  ruler.value = value;
+  return Math.max(52, ruler.scrollHeight + 2);
+}
+
+// 恢复草稿时原编辑器可能已经卸载，复用输入时的排版，避免依赖当前选区。
+export function measureTitle(value: string, width: number, placeholder: string) {
+  const anchor = document.createElement("div");
+  anchor.className = "title-anchor";
+  const ruler = document.createElement("textarea");
+  ruler.className = "card-title-measure";
+  ruler.rows = 1;
+  ruler.inert = true;
+  ruler.placeholder = placeholder;
+  anchor.append(ruler);
+  document.body.append(anchor);
+  try {
+    return titleHeight(ruler, value, width);
+  } finally {
+    anchor.remove();
+  }
+}
+
+export function CardControls({ card, interact, editing, titleLocked, paused, begin, titleWidth, type, done, composition, open, preview, attach, include, remove, t }: {
   card: CardIndex;
   interact(): void;
   editing: boolean;
   titleLocked: boolean;
   paused: boolean;
   begin(): void;
-  type(value: string, height: number): void;
+  titleWidth(): number;
+  type(value: string, height: number, width: number): void;
   done(): void;
   composition(active: boolean): void;
   open(): void;
@@ -40,11 +65,10 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
     {editing ? <textarea ref={title} className="card-title-editor" rows={1} maxLength={200000}
       aria-label={label} placeholder={t("未命名卡片", "Untitled card")} defaultValue={card.title}
       onInput={event => {
-        // 按原卡内宽排版，避免临时拉宽正在输入的标题，打断原生光标滚动。
+        // 调宽回执可能尚未返回。每次输入按当帧模型宽度测量，不改变正在输入的编辑框。
         const value = event.currentTarget.value;
-        const ruler = measure.current!;
-        ruler.value = value;
-        type(value, Math.max(52, ruler.scrollHeight + 2));
+        const width = titleWidth();
+        type(value, titleHeight(measure.current!, value, width), width);
       }} onCompositionStart={event => { event.currentTarget.dataset.composing = ""; composition(true); }}
       onCompositionEnd={event => { delete event.currentTarget.dataset.composing; composition(false); }}
       onKeyDown={event => {
