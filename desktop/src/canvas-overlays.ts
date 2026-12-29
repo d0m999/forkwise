@@ -167,7 +167,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   const anchors = occupied.filter(rect => !textBoxes.has(rect));
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
   if (controls) {
-    const edit = controls.querySelector("textarea");
+    const edit = controls.querySelector<HTMLTextAreaElement>(".card-title-editor");
     controls.hidden = !selected && !edit;
     if (selected && frame.card) {
       const { card } = frame;
@@ -175,19 +175,21 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       if (!whole.box) report("card", whole);
       if (edit) {
         controls.style.removeProperty("max-width");
-        controls.style.width = Math.min(Math.max(96, selected.width), pane.width) + "px";
-        const minimum = new DOMRect(selected.left, selected.top, controls.offsetWidth, 46);
+        // 先算出最终宽度。每次投影先撑到原宽再收窄会改变编辑框的滚动位置。
+        let width = Math.min(Math.max(96, selected.width), pane.width);
+        const minimum = new DOMRect(selected.left, selected.top, Math.round(width), 46);
         let room = fitOverlay(pane, fixed, minimum);
         if (!room.box) {
           // 原宽连一行也放不下时，交换两轴量出可用宽度。只缩输入框，不改卡片。
           const swap = (r: DOMRect) => new DOMRect(r.y, r.x, r.height, r.width);
-          const width = Math.floor(fitOverlay(swap(pane), fixed.map(swap), swap(minimum)).room);
-          if (width >= 96) {
-            controls.style.width = width + "px";
-            minimum.width = controls.offsetWidth;
+          const availableWidth = Math.floor(fitOverlay(swap(pane), fixed.map(swap), swap(minimum)).room);
+          if (availableWidth >= 96) {
+            width = availableWidth;
+            minimum.width = width;
             room = fitOverlay(pane, fixed, minimum);
           }
         }
+        controls.style.width = width + "px";
         edit.style.maxHeight = Math.max(46, Math.floor(Math.min(bounds.height * .6, room.room))) + "px";
       } else controls.style.removeProperty("width");
       const widths = Array.from(controls.querySelectorAll("button"), b => b.getBoundingClientRect().width);

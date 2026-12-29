@@ -21,12 +21,11 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
   t: Translate;
 }) {
   const title = useRef<HTMLTextAreaElement>(null);
+  const measure = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   useLayoutEffect(() => {
     const field = title.current;
     if (!editing || !field) return;
-    field.style.height = "auto";
-    field.style.height = field.scrollHeight + "px";
     field.focus();
     field.select();
   }, [editing]);
@@ -42,14 +41,11 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
     {editing ? <textarea ref={title} className="card-title-editor" rows={1} maxLength={200000}
       aria-label={label} placeholder={t("未命名卡片", "Untitled card")} defaultValue={card.title}
       onInput={event => {
-        const field = event.currentTarget;
-        // 屏幕上的输入框随视口缩放，持久高度取未缩放卡片内宽的排版结果。
-        field.style.width = card.item.pose.width - 2 + "px";
-        field.style.height = "auto";
-        const necessary = field.scrollHeight + 2;
-        field.style.width = "";
-        field.style.height = field.scrollHeight + "px";
-        type(field.value, Math.max(52, necessary));
+        // 按原卡内宽排版，避免临时拉宽正在输入的标题，打断原生光标滚动。
+        const value = event.currentTarget.value;
+        const ruler = measure.current!;
+        ruler.value = value;
+        type(value, Math.max(52, ruler.scrollHeight + 2));
       }} onCompositionStart={() => { composing.current = true; composition(true); }}
       onCompositionEnd={() => { composing.current = false; composition(false); }}
       onKeyDown={event => {
@@ -77,5 +73,7 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
       <button disabled={paused} aria-label={pin} title={pin} onClick={() => include(true)}><Pin /></button>
       <button disabled={paused} aria-label={deletion} title={deletion} onClick={remove}><Trash2 /></button>
     </>}
+    {editing && <textarea ref={measure} className="card-title-measure" rows={1} inert aria-hidden="true"
+      placeholder={t("未命名卡片", "Untitled card")} style={{ width: card.item.pose.width - 2 }} />}
   </div>;
 }

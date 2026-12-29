@@ -513,7 +513,7 @@ affine-menu.fw-quick-menu + affine-menu {
   touch-action: pan-x;
   & button { flex: none; scroll-snap-align: start; border-radius: 5px; }
 }
-.title-anchor .card-title-editor, .reference-card > strong {
+.title-anchor :is(.card-title-editor, .card-title-measure), .reference-card > strong {
   display: block;
   background: var(--surface);
   color: var(--ink);
@@ -526,7 +526,15 @@ affine-menu.fw-quick-menu + affine-menu {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.title-anchor .card-title-editor { outline: 2px solid var(--focus); border: 0; resize: none; min-height: 46px; max-height: 60vh; }
+.title-anchor textarea { border: 0; resize: none; }
+.title-anchor .card-title-editor {
+  field-sizing: content;
+  min-height: 46px;
+  max-height: 60vh;
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.title-anchor .card-title-measure { position: fixed; inset: 0 auto auto 0; visibility: hidden; overflow: hidden; }
 .reference-card {
   width: 100%;
   height: 100%;
