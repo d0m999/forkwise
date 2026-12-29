@@ -8,6 +8,7 @@ const orca = resolve(".upstream/orca/src");
 // 只适配当前锁定的上游源码。临时组件自己释放监听，原手势结束不注销组件监听。
 const affine = resolve(".upstream/affine/blocksuite/affine");
 const resizeController = "../framework/std/src/gfx/interactivity/resize/manager.ts";
+const resizeHandles = "widgets/edgeless-selected-rect/src/resize-handles.ts";
 const hotkey = [
   ["this.edgeless.bindHotKey(", "whileConnected(this, () => this.edgeless.std.event.bindHotkey("],
   ["},\n      { global: true }\n    );", "}\n    ));"],
@@ -35,10 +36,20 @@ const lifecycle = new Map([
         "\n    if (event.pointerType === 'mouse') this.host.setPointerCapture(event.pointerId);"];
     }),
   ]],
+  // Chromium 会调整触摸落点。让可旋转角上的两个子柄都参与命中，避免旋转被分派为缩放。
+  // click 只标识候选，不消费事件。手势仍由父柄原有的 pointerdown 处理。
+  [resizeHandles, [
+    ["function ResizeHandleRenderer(", "const touchHandleTarget = { passive: true, handleEvent() {} };\n\nfunction ResizeHandleRenderer("],
+    ['class="rotate"', 'class="rotate" @click=${touchHandleTarget}'],
+    ['class="resize transparent-handle"', 'class="resize transparent-handle" @click=${rotationTpl === nothing ? nothing : touchHandleTarget}'],
+  ]],
   // 退出时复用原生图形排版，忽略可能已移到别处的光标，也不重新选中图形。
   ["gfx/shape/src/text/edgeless-shape-text-editor.ts", [
     ["private _updateElementWH() {", "private _updateElementWH(finishing = false) {"],
     ["const nativeRangeRect = this.inlineEditor", "const nativeRangeRect = finishing ? null : this.inlineEditor"],
+    // 固定宽只按内容的布局高度加内边距增高，避免整数 offsetHeight 和屏幕缩放改写手调框。
+    ["const containerHeight = Math.max(",
+      "const containerHeight = finishing && !autoWidth ? Math.max(this.element.h, editorContentHeight) : Math.max("],
     ["this.selection.set({\n      elements: [this.element.id],\n      editing: true,",
       "if (!finishing) this.selection.set({\n      elements: [this.element.id],\n      editing: true,"],
   ]],
@@ -113,7 +124,7 @@ const result = await build({
           contents = contents.replace(source, replacement);
         }
         pending.delete(file);
-        if (file === resizeController || file === "gfx/shape/src/text/edgeless-shape-text-editor.ts")
+        if (file === resizeController || file === resizeHandles || file === "gfx/shape/src/text/edgeless-shape-text-editor.ts")
           return { contents, loader: "ts" };
         const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
         return { contents: `import { whileConnected, seniorPage, menuIcon } from ${helper};\n` + contents, loader: "ts" };

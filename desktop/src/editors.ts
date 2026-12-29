@@ -455,7 +455,7 @@ export class Editors {
       if (this.caption && event.target instanceof Element && this.captionEditor?.contains(event.target)) {
         const captionEditor = this.captionEditor;
         if (Reflect.get(captionEditor, "_keeping")) return;
-        if (event.target === captionEditor.inlineEditorContainer) this.measureTrimmedCaption(captionEditor);
+        if (event.target === captionEditor.inlineEditorContainer) this.measureFinalCaption(captionEditor);
         // 标签框由上游在 blur 内 pop。局部撤销回到原文时，丢弃中途输入的测量值。
         this.restoreLabelBounds();
         // 工具栏可以保留编辑，只有原生 blur 真正卸载后才收尾。
@@ -658,17 +658,19 @@ export class Editors {
     input.delete(0, value.length - value.trimStart().length);
   }
 
-  private measureTrimmedCaption(editor: NonNullable<Editors["captionEditor"]>) {
+  private measureFinalCaption(editor: NonNullable<Editors["captionEditor"]>) {
     const { model, original, delta, draft, source } = this.caption!;
     const input = draft ?? source!;
     const value = input.toString();
-    const trimmed = value.trim();
-    if (value === original || !trimmed || value === trimmed) return;
-    input.doc!.transact(() => this.trimCaption(input, value));
+    if (value !== original) {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+      if (trimmed.length < value.length) input.doc!.transact(() => this.trimCaption(input, value));
+    }
     if (isEqual(input.toDelta(), delta)) return;
 
-    // 必须趁原生 blur 尚未卸载编辑器完成排版。裁边会同步生成行，Lit 逐层更新其子节点。
-    // 图形从原框重新量，避免把多余空行撑高的 minHeight 当成手调高度。
+    // 输入后立即退出可能赶在 ResizeObserver 之前。趁原生 blur 尚未卸载编辑器逐层完成排版。
+    // 图形从原框重新量，避免把临时长文撑高的 minHeight 当成手调高度。
     if (model instanceof ShapeElementModel) Object.assign(model, { xywh: model.yMap.get("xywh") });
     editor.requestUpdate();
     editor["performUpdate"]();
