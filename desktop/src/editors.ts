@@ -960,7 +960,13 @@ export class Editors {
     this.recentHit = this.doubleTarget = "";
     this.placementPoint = undefined;
     const editing = this.canvas.querySelector("edgeless-text-editor");
-    const control = toolHit(event);
+    const path = event.composedPath();
+    const widget = path.find((e): e is HTMLElementTagNameMap["affine-drag-handle-widget"] =>
+      e instanceof Element && e.matches("affine-drag-handle-widget"));
+    // 六点柄及其可点容器与块柄、加块按钮共用宿主。只在按下时判断，抬手前柄可能已隐藏。
+    const grabber = this.scene && widget && widget.store === this.board && widget.isGfxDragHandleVisible &&
+      path.includes(widget.dragHandleContainer);
+    const control = grabber || toolHit(event);
     if (this.caption && this.captionEditor?.contains(event.target as Node)) return;
     if (editing && event.button === 0 && !control) {
       const point = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
@@ -984,7 +990,7 @@ export class Editors {
     }
     this.pressedSelection = undefined;
     const tool = this.gfx.tool.currentToolName$.value;
-    const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
+    const arrow = path.some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
     // 上游 ClickController 按 isPrimary 合成 click，主指针右键也会进入确认分支。
     if (this.quick.id && event.button === 2) {
       event.preventDefault();
@@ -1001,8 +1007,12 @@ export class Editors {
       return;
     }
     if (control) {
+      // 原生拖放仍由上游处理。按住时推迟回灌，只跳过本次抬手合成的下层选择。
+      if (grabber && event.isPrimary && tool === "default") {
+        if (event.button === 0) this.held = true;
+        this.handlePointer = event.pointerId;
+      }
       // 选框手柄只拦截按下。上游会用残留的上一次按下和这次抬手合成单击。
-      const path = event.composedPath();
       if (path.some(e => e instanceof Element && e.matches("edgeless-selected-rect")) &&
           path.some(e => e instanceof Element && e.matches(".handle"))) this.handlePointer = event.pointerId;
       return;
