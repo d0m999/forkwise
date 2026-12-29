@@ -57,7 +57,8 @@ function titleEndpoint(edit: TitleEditor) {
   try {
     const box = range.getBoundingClientRect();
     const top = box.top - edit.getBoundingClientRect().top + (at - start) * line;
-    return { top, bottom: top + box.height };
+    // 原生范围只给出字形高度，不像整行那样自带上下留白。补滚时要避开内描边。
+    return { top, bottom: top + box.height, inset: Math.max(0, -parseFloat(style.outlineOffset)) };
   } finally { range.disconnect(); }
 }
 
@@ -220,17 +221,17 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         const maxHeight = Math.max(46, Math.floor(Math.min(bounds.height * .6, room.room))) + "px";
         if (controls.style.width !== width + "px" || edit.style.maxHeight !== maxHeight) {
           // 用户已滚离选区时保持阅读位置。只在尺寸变化时照顾原本可见的活动端。
-          const before = edit.style.maxHeight && edit.value && edit === document.activeElement &&
-            edit.dataset.composing === undefined ? edit.getBoundingClientRect() : undefined;
+          const before = edit.style.maxHeight && edit.value && edit === document.activeElement
+            ? edit.getBoundingClientRect() : undefined;
           const point = before && titleEndpoint(edit);
           controls.style.width = width + "px";
           edit.style.maxHeight = maxHeight;
           if (before && point && point.bottom > 0 && point.top < before.height && edit.scrollHeight > edit.clientHeight) {
             const after = edit.getBoundingClientRect();
             if (before.width !== after.width || before.height !== after.height) {
-              const { top, bottom } = titleEndpoint(edit);
-              if (top < 0) edit.scrollTop += top;
-              else if (bottom > after.height) edit.scrollTop += bottom - after.height;
+              const { top, bottom, inset = 0 } = titleEndpoint(edit);
+              if (top < inset) edit.scrollTop += top - inset;
+              else if (bottom > after.height - inset) edit.scrollTop += bottom - after.height + inset;
             }
           }
         }
