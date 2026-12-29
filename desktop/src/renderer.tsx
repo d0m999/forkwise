@@ -86,7 +86,7 @@ function TextDetails({ value, t }: { value: TextSnapshot; t: Translate }) {
     ].join(" / ")}</p>
     <p>{t("字体、字形", "Font, style")} · {String(value.fontFamily ?? "Inter").replace(/^blocksuite:surface:/, "")} / {String(value.fontStyle ?? "normal")}</p>
     {segments && <pre>{t("分段格式", "Segment formatting")} · {segments}</pre>}
-    <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
+    <p>{value.hasMaxWidth ? t("固定宽度", "Fixed width") : t("自动宽度", "Auto width")} · {t("位置与尺寸", "Position and size")} · {value.xywh}</p>
   </>;
 }
 
@@ -125,7 +125,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
-  const pendingSpot = useRef<{ claimFocus: boolean } | undefined>(undefined);
+  const pendingSpot = useRef<{ claimFocus: boolean; submitted: boolean } | undefined>(undefined);
   function releaseSpotFocus() {
     // 新输入只交接界面。已接受且仍在等前置保存的落点也会按原坐标提交。
     if (pendingSpot.current) pendingSpot.current.claimFocus = false;
@@ -345,13 +345,14 @@ function Workbench({ root }: { root: HTMLElement }) {
   async function create(x: number, y: number) {
     const q = queue.current;
     if (!q || pendingSpot.current || !latest.current.placement || switching.current.load) return;
-    const spot = { claimFocus: true };
+    const spot = { claimFocus: true, submitted: false };
     pendingSpot.current = spot;
     try {
       // 等待期间只保留按下时的世界坐标。切换研究和显式取消同步撤回未发出的落点。
       if (!await drain() || pendingSpot.current !== spot || q !== queue.current) return;
       if (!latest.current.toolLocked) setPlacement(false);
       const id = crypto.randomUUID(), group = crypto.randomUUID();
+      spot.submitted = true;
       await q.command({ type: "card.create", id, group, x, y });
       if (q.paused || !spot.claimFocus || pendingSpot.current !== spot || q !== queue.current) return;
       host.current?.resetTool();
@@ -378,8 +379,8 @@ function Workbench({ root }: { root: HTMLElement }) {
     let lineSelected = false;
     const editor = new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
-      select(id, line, element) {
-        if (id || element) releaseSpotFocus();
+      select(id, line, element, multiple) {
+        if (id || element || multiple) releaseSpotFocus();
         setSelected(id);
         setDrawing(element);
         // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
@@ -921,7 +922,8 @@ function Workbench({ root }: { root: HTMLElement }) {
     else setLookup("page");
   };
   const begin = () => {
-    // 再次明确选择建卡时，允许下一次独立落点在原命令之后排队。
+    // 等待前置保存时，重复点工具保留已接受的落点。交给队列后再次选择才开启下一笔。
+    if (pendingSpot.current && !pendingSpot.current.submitted) return;
     pendingSpot.current = undefined;
     mainInput("canvas");
     host.current?.placeCard();

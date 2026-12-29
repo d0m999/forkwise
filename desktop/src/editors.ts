@@ -143,7 +143,7 @@ const textIdentity = (text: Y.Text) => Y.createRelativePositionFromTypeIndex(tex
 export type OriginalBody = Pick<BodyView, "id" | "blocks">;
 type EditHost = {
   original(value?: OriginalBody): void;
-  select(id: string | null, line?: boolean, drawing?: string): void;
+  select(id: string | null, line?: boolean, drawing?: string, multiple?: boolean): void;
   open(id: string): void;
   title(id: string): void;
   create(x: number, y: number): void;
@@ -361,7 +361,7 @@ export class Editors {
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
       this.events.select(current ? current.id : null,
         selected.length === 1 && this.gfx.getElementById(selected[0]!) instanceof ConnectorElementModel,
-        !current && selected.length === 1 ? selected[0] : undefined);
+        !current && selected.length === 1 ? selected[0] : undefined, selected.length > 1);
       // Lit 复用相同方向的把手。保留外层方向标识供原生布局和指针拖动使用。
       requestAnimationFrame(() => {
         if (this.abort.signal.aborted) return;
@@ -619,7 +619,11 @@ export class Editors {
           if (current.versionId === previous?.versionId) return true;
           const origin = textIdentity(editor.element.text);
           if (!origin || !textDeleted(next.canvas.state, origin)) {
-            if (!this.changed || sameText(baseline, current.native)) return true;
+            if (sameText(baseline, current.native)) return true;
+            // 建卡工具会先把文字入队，原节点仍可继续输入。保留它和原画布基版，
+            // 让后继按原摘要提交，若被拒绝再由 beforeFailure 连同续写一起收口。
+            if (origin && this.queue?.hasQueuedTextEdit(id, origin)) return false;
+            if (!this.changed) return true;
             // 先按原摘要交出完整本地稿。把两份同源增量合到脏文档会产生用户没写过的第三稿。
             this.finishText(editor, false);
             this.events.restoreCanvas();
@@ -1208,9 +1212,10 @@ export class Editors {
 
   async update(scene: Research, command?: Command, settled?: Draft, confirmed?: string) {
     const old = this.scene!;
-    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture(scene, command)) return;
+    const apply = old.canvas.digest === scene.canvas.digest || await this.settleGesture(scene, command);
     // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
     if (confirmed) this.pendingGestures.delete(confirmed);
+    if (!apply) return;
     this.scene = scene;
     for (const card of old.cards) {
       if (scene.cards.some(c => c.id === card.id)) continue;

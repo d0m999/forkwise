@@ -14,8 +14,10 @@ export type SaveState = { status: SaveStatus; error: string; original?: string; 
 const cardKey = (card: string, kind: string) => kind + ":" + card;
 export type { TextSnapshot } from "./recovery";
 
-// 姿态、层级与自动换行产生的尺寸变化不等于改写文字。分段属性也是内容的一部分。
+// 用户设定的宽度和分段属性属于文字意图，自动尺寸、位置和层级不参与比较。
 export function sameText(a: Record<string, unknown>, b: Record<string, unknown>) {
+  if (!!a.hasMaxWidth !== !!b.hasMaxWidth) return false;
+  if (a.hasMaxWidth && JSON.parse(a.xywh as string)[2] !== JSON.parse(b.xywh as string)[2]) return false;
   return ["text", "fontSize", "fontFamily", "fontWeight", "fontStyle", "color", "textAlign"]
     .every(key => isEqual(a[key], b[key]));
 }
@@ -133,6 +135,15 @@ export class SaveQueue {
   }
   protectedTitle(card: string) {
     return this.recovering(card, "title") ? undefined : this.drafts.get(cardKey(card, "title"))?.state;
+  }
+  hasQueuedTextEdit(id: string, origin: Y.ID) {
+    // 正在确认的命令已从 gestures 移出。只看同一原生文字尚未发送的改写。
+    for (const { op, textOrigin, textBase } of this.gestures.values()) {
+      if (!textBase || !textOrigin || !Y.compareIDs(textOrigin, origin) || op.type !== "canvas.draw") continue;
+      const item = op.drawings[0]!;
+      if (item.id === id && item.value && !sameText(textBase, item.value)) return true;
+    }
+    return false;
   }
   async protectedImage(card: string, ticket: string) {
     await Promise.all(this.protected);

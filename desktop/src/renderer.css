@@ -643,6 +643,7 @@ affine-menu.fw-quick-menu + affine-menu {
   z-index: 9;
 }
 .feedback button { color: var(--focus); }
+main .feedback button { border-radius: 5px; }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
 :where(main:has(.canvas:not([hidden])[data-empty=false], > .welcome)) .feedback {
   overflow-wrap: anywhere;

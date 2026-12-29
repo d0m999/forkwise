@@ -227,8 +227,57 @@ for (const scenario of ["同编号重建", "原对象仍在", "结果未知", "�
   });
 }
 
+for (const scenario of ["本地改固定宽", "外部改固定宽", "本地切固定宽", "外部切固定宽", "自动尺寸变化", "固定宽仅移动增高"]) {
+  test("独立文字只把手调宽度纳入三方比较 · " + scenario, async t => {
+    const { queue, journal, scene, writes } = fixture(t, () => { throw new Error("CONFLICT"); });
+    const original = { id: "old", type: "text", index: "a1", xywh: "[0,0,400,55]",
+      hasMaxWidth: scenario.includes("改固定宽") || scenario.startsWith("固定宽"), text: { delta: [{ insert: "甲" }] } };
+    const initial = canvasUpdate(undefined, doc => {
+      elements(tree(doc).surface).set(original.id, new Y.Map(Object.entries({ ...original, text: new Y.Text("甲") })));
+    });
+    const encode = bytes => Buffer.from(bytes).toString("base64");
+    const base = queue.scene;
+    base.canvas.state = encode(initial.bytes);
+    const row = { id: original.id, kind: "shape", native: original, versionId: "base", item: { versionId: "pose" } };
+    base.drawings = [row];
+    const branch = changeWidth => {
+      const doc = new Y.Doc();
+      t.after(() => doc.destroy());
+      Y.applyUpdate(doc, initial.bytes);
+      const vector = Y.encodeStateVector(doc);
+      const model = elements(tree(doc).surface).get(original.id);
+      const text = model.get("text");
+      if (changeWidth) {
+        model.set("index", "a2");
+        model.set("hasMaxWidth", scenario !== "自动尺寸变化");
+        model.set("xywh", scenario.includes("切固定宽") || scenario.startsWith("固定宽") ? "[5,9,400,67]" : "[5,9,500,67]");
+      } else text.insert(1, "乙");
+      return { value: { ...model.toJSON(), text: { delta: text.toDelta() } }, origin: Y.createRelativePositionFromTypeIndex(text, 0, -1).type,
+        state: encode(Y.encodeStateAsUpdate(doc)), update: encode(Y.encodeStateAsUpdate(doc, vector)) };
+    };
+    const local = branch(scenario.startsWith("本地")), remote = branch(!scenario.startsWith("本地"));
+    scene.drawings = [{ ...row, native: remote.value, versionId: "current" }];
+    scene.canvas = { state: remote.state, digest: "b".repeat(64) };
+    await queue.command({ type: "canvas.draw", previous: base.canvas.digest, update: local.update,
+      drawings: [{ id: original.id, value: local.value }] }, base, "edit", undefined, local.origin);
+    if (scenario === "自动尺寸变化" || scenario === "固定宽仅移动增高") {
+      assert.equal(queue.deletedText, undefined);
+      assert.equal(queue.canCancelCommand, true);
+      return;
+    }
+    assert.equal(queue.canCancelCommand, false);
+    assert.deepEqual(queue.deletedText.value, local.value);
+    assert.deepEqual(queue.deletedText.savedText, remote.value);
+    await queue.resolveText("keep");
+    assert.equal(writes.length, 1);
+    assert.equal(journal.size, 1);
+    assert.deepEqual(queue.copy(0).text, local.value);
+    assert.deepEqual(queue.copy(0).savedText, remote.value);
+  });
+}
+
 for (const scenario of ["另存副本", "放弃后取回续写", "断线重开", "旧拒绝记录", "复核断线", "选择时断线",
-  "仅格式", "清空", "同值", "仅其他对象", "初建", "前笔夹带外改"]) {
+  "仅格式", "清空", "同值", "仅其他对象", "初建", "前笔夹带外改", "已排队后继续输入"]) {
   test("同一份原生文字的三方比较 · " + scenario, async t => {
     const { queue, journal, scene, writes, states } = fixture(t, request => {
       if (request.commandId === "edit") throw new Error("CONFLICT");
@@ -275,14 +324,23 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       if (offline || scenario === "复核断线" && queries.length === 2) throw new Error("OFFLINE");
       return read(query);
     };
-    if (scenario === "放弃后取回续写") queue.beforeFailure = async () => {
+    if (scenario === "放弃后取回续写" || scenario === "已排队后继续输入") queue.beforeFailure = async () => {
       local.text.insert(2, "丁");
       await edit("late");
     };
-    if (scenario === "前笔夹带外改") {
-      queue.publish = async (_, request) => { if (request?.commandId === "move") void edit("edit"); };
-      await queue.command({ type: "card.move", id: "a", x: 40, y: 80, expected: "a0", followers: [] }, base, "move");
+    if (scenario === "前笔夹带外改" || scenario === "已排队后继续输入") {
+      const observed = [];
+      queue.publish = async (_, request) => {
+        if (request?.commandId !== "move") return;
+        if (scenario === "前笔夹带外改") void edit("edit");
+        observed.push(queue.hasQueuedTextEdit(original.id, origin), queue.hasQueuedTextEdit("other", origin),
+          queue.hasQueuedTextEdit(original.id, Y.createID(origin.client, origin.clock + 1)));
+      };
+      const moving = queue.command({ type: "card.move", id: "a", x: 40, y: 80, expected: "a0", followers: [] }, base, "move");
+      if (scenario === "已排队后继续输入") void edit("edit");
+      await moving;
       await queue.drain();
+      assert.deepEqual(observed, [true, false, false]);
     } else await edit("edit");
     const pending = journal.get("pending:edit");
     assert.ok(pending.textConflict);
@@ -327,6 +385,7 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
       return;
     }
     const intent = local.text.toDelta();
+    if (scenario === "已排队后继续输入") assert.deepEqual(intent, [{ insert: "甲乙丁" }]);
     assert.deepEqual(active.deletedText.value.text.delta, intent);
     if (scenario === "放弃后取回续写" || scenario === "仅格式") {
       await active.resolveText("keep");

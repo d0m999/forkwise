@@ -480,7 +480,14 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
         path.some(node => node instanceof Element && node.matches(".text-item > button.next"))) return;
     event.stopImmediatePropagation();
     if (event.type !== "click") return;
-    toolBasket()?.tryDisposePopper();
+    // 展开工具篮时上游已切回默认工具，tryDisposePopper 会因工具未激活而跳过。
+    const basket = toolBasket(), popper = basket?.popper;
+    if (basket && popper) {
+      popper.dispose();
+      // 与上游同步交还按钮，退场中再次展开仍由 createPopper 取消动画并复用原菜单。
+      if (basket.popper === popper) basket.popper = null;
+      if (basket.toolbar.activePopper === popper) basket.toolbar.activePopper = null;
+    }
     gfx.tool.setTool(TextTool);
   };
   for (const type of ["mousedown", "touchstart", "click"]) canvas.addEventListener(type, textTool, hoverOptions);
@@ -507,6 +514,9 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
       const content = track.clientWidth + 2 * (10 + 1);
       const preferred = Math.min(menu.clientWidth, content);
+      // 整个文字格都可点，保留 1px 内缩处的四角命中。子按钮继承圆角。
+      const text = menu.shadowRoot!.querySelector<HTMLElement>(".text-item");
+      if (text && text.style.borderRadius !== "1px") text.style.borderRadius = "1px";
       const cells = menu.shadowRoot!.querySelectorAll<HTMLElement>(".media-item, .text-item, .mindmap-item");
       const widest = Math.max(0, ...Array.from(cells, cell => cell.offsetWidth));
       const arrow = next.offsetWidth / 2;
