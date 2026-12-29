@@ -176,8 +176,19 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       if (edit) {
         controls.style.removeProperty("max-width");
         controls.style.width = Math.min(Math.max(96, selected.width), pane.width) + "px";
-        const room = fitOverlay(pane, fixed, new DOMRect(selected.left, selected.top, controls.offsetWidth, 46));
-        edit.style.maxHeight = Math.max(46, Math.min(bounds.height * .6, room.room)) + "px";
+        const minimum = new DOMRect(selected.left, selected.top, controls.offsetWidth, 46);
+        let room = fitOverlay(pane, fixed, minimum);
+        if (!room.box) {
+          // 原宽连一行也放不下时，交换两轴量出可用宽度。只缩输入框，不改卡片。
+          const swap = (r: DOMRect) => new DOMRect(r.y, r.x, r.height, r.width);
+          const width = Math.floor(fitOverlay(swap(pane), fixed.map(swap), swap(minimum)).room);
+          if (width >= 96) {
+            controls.style.width = width + "px";
+            minimum.width = controls.offsetWidth;
+            room = fitOverlay(pane, fixed, minimum);
+          }
+        }
+        edit.style.maxHeight = Math.max(46, Math.floor(Math.min(bounds.height * .6, room.room))) + "px";
       } else controls.style.removeProperty("width");
       const widths = Array.from(controls.querySelectorAll("button"), b => b.getBoundingClientRect().width);
       const width = edit ? controls.offsetWidth : Math.ceil(widths.reduce((a, b) => a + b, 2));

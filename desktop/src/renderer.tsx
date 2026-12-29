@@ -1292,7 +1292,11 @@ function Workbench({ root }: { root: HTMLElement }) {
           if (button === bar || !bar.contains(button)) return;
           const left = button.offsetLeft, right = left + button.offsetWidth;
           if (left < bar.scrollLeft) bar.scrollLeft = left;
-          else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
+          else if (right > bar.scrollLeft + bar.clientWidth) {
+            // 只补齐被裁的几像素会吸回原位，取能露出整格的第一个按钮起点。
+            const start = right - bar.clientWidth;
+            bar.scrollLeft = Array.from(bar.querySelectorAll("button")).find(item => item.offsetLeft >= start)?.offsetLeft ?? left;
+          }
         }}>
         <button className="create-card" aria-label={createLabel} title={createLabel} aria-pressed={placement} onClick={begin}
           onMouseDown={event => { if (canvas.current?.querySelector("edgeless-text-editor")) event.preventDefault(); }}
