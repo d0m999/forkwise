@@ -208,7 +208,8 @@ export class Editors {
   private blockedPointer: number | undefined;
   private changed = false;
   private readonly textSessions = new WeakMap<HTMLElement, Record<string, unknown>>();
-  private caption: { model: ShapeElementModel | ConnectorElementModel; original: string; draft?: Y.Doc } | undefined;
+  private caption: { model: ShapeElementModel | ConnectorElementModel; source: Y.Text | undefined;
+    original: string; draft?: Y.Doc } | undefined;
   private editedText: { id: string; origin: Y.ID | undefined } | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
@@ -222,6 +223,7 @@ export class Editors {
   private pan: Pan | undefined;
   private lastDrag: { x: number; y: number; selection?: { pointerId: number; id: string | undefined } } | undefined;
   private readonly missedReleases = new WeakSet<PointerEvent>();
+  private handlePointer: number | undefined;
   private discardClick = false;
   private placementPoint: { x: number; y: number; pointerId: number } | undefined;
 
@@ -622,13 +624,16 @@ export class Editors {
 
   private beginCaption(model: ShapeElementModel | ConnectorElementModel) {
     // 两种原生编辑器都先切换选区，再创建空文字。已有文字继续使用原来的 Y.Text。
-    this.caption = { model, original: model.text?.toString() ?? "" };
+    this.caption = { model, source: model.text, original: model.text?.toString() ?? "" };
     if (model instanceof ShapeElementModel) model.stash("xywh");
     if (model.text?.length) return;
-    // 旧版撤销可恢复空 Y.Text，保留其身份，只暂存上游退出时对字段的清理。
+    // stash 只暂存字段，写入原 Y.Text 仍会改画布。旧版撤销恢复的空文字也在临时文档中编辑。
     model.stash("text");
-    if (model.text) return;
     this.caption.draft = new Y.Doc();
+    if (model.text) {
+      model.text = this.caption.draft.getText();
+      return;
+    }
     if (model instanceof ConnectorElementModel) {
       model.stash("labelXYWH");
       model.stash("labelOffset");
@@ -639,18 +644,18 @@ export class Editors {
 
   private editCaption = (id: string, changes: Record<string, unknown>) => {
     if (this.caption?.model.id !== id) return false;
-    const { model, original, draft } = this.caption;
+    const { model, original, draft, source } = this.caption;
     if (draft && changes.text instanceof Y.Text && !model.text) {
       // rich-text 要求文字已绑定文档。暂存字段只给编辑器看，不进入画布状态向量。
       draft.getMap().set("text", changes.text);
       Object.assign(model, changes);
       return true;
     }
-    if (!original && model instanceof ConnectorElementModel && "text" in changes && !changes.text) {
-      if (!draft) return true;
+    if (draft && model instanceof ConnectorElementModel && "text" in changes && !changes.text) {
       // 空标签退出时上游会立即 pop 框，先还原真实字段（含缺少的键）。
       model.text = undefined;
-      Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH"), labelOffset: model.yMap.get("labelOffset") });
+      Object.assign(model, { labelXYWH: model.yMap.get("labelXYWH") });
+      if (!source) Object.assign(model, { labelOffset: model.yMap.get("labelOffset") });
       return true;
     }
     // 仅打开编辑器产生的排版测量不应改写手调尺寸。
@@ -659,15 +664,25 @@ export class Editors {
   };
 
   private endCaption() {
-    const { model, draft, original } = this.caption!;
+    const { model, draft, original, source } = this.caption!;
     this.caption = undefined;
     this.board.transact(() => {
-      if (!original) {
-        // 原生退出已清空或 trim。临时文档内的文字须复制 delta，不能跨文档复用实例。
-        if (draft && model.text?.doc === draft) model.text = model.text.clone();
-        if (!draft && !model.text) Object.assign(model, { text: model.yMap.get("text") });
+      if (draft) {
+        if (source) {
+          if (model.text) {
+            const input = draft.getText();
+            // 上游 trim 后会换成尚未绑定文档的 Y.Text。在原稿上裁掉空白，保留分段格式。
+            if (model.text !== input) {
+              const value = input.toString(), end = value.trimEnd().length;
+              input.delete(end, value.length - end);
+              input.delete(0, value.length - value.trimStart().length);
+            }
+            source.applyDelta(input.toDelta());
+          }
+          model.text = source;
+        } else if (model.text?.doc === draft) model.text = model.text.clone();
         model.pop("text");
-        if (draft && model instanceof ConnectorElementModel) model.pop("labelOffset");
+        if (!source && model instanceof ConnectorElementModel) model.pop("labelOffset");
       }
       if (model instanceof ShapeElementModel) {
         if ((model.text?.toString() ?? "") === original && model.xywh !== model.yMap.get("xywh")) {
@@ -710,7 +725,7 @@ export class Editors {
       this.resetTool();
     }
     if (next && this.caption) {
-      const { model, draft } = this.caption;
+      const { model, draft, source } = this.caption;
       const id = model.id;
       const previous = this.scene?.drawings.find(row => row.id === id);
       const accepted = confirmed?.type === "canvas.draw" ? confirmed.drawings.find(row => row.id === id)?.value : undefined;
@@ -718,7 +733,7 @@ export class Editors {
       if (!current && !previous && !accepted) return true;
       if (current && (current.versionId === previous?.versionId || isEqual(accepted, current.native))) {
         // 外部清空再撤销会重建同文的 Y.Text，不能把续写留在已经删除的旧对象上。
-        const origin = !draft && model.text && textIdentity(model.text);
+        const origin = source && textIdentity(source);
         if (!origin || !textDeleted(next.canvas.state, origin)) return true;
       }
       // 前笔回执可能已经包含别处对同一对象的改写。先按旧摘要退出，避免把两稿合并，
@@ -909,7 +924,13 @@ export class Editors {
       if (event.button === 0) this.events.unavailableTool();
       return;
     }
-    if (control) return;
+    if (control) {
+      // 选框手柄只拦截按下。上游会用残留的上一次按下和这次抬手合成单击。
+      const path = event.composedPath();
+      if (path.some(e => e instanceof Element && e.matches("edgeless-selected-rect")) &&
+          path.some(e => e instanceof Element && e.matches(".handle"))) this.handlePointer = event.pointerId;
+      return;
+    }
     // 上游先分发 pointerDown 再激活宿主。外部按钮持焦时，第一次中键按下就要能开始平移。
     if (this.scene && event.button === 1) this.editor.std.event.active = true;
     if (event.button !== 0) return;
@@ -975,6 +996,13 @@ export class Editors {
     event.stopImmediatePropagation();
   };
   private pointerUp = (event: PointerEvent) => {
+    if (this.handlePointer === event.pointerId) {
+      this.handlePointer = undefined;
+      this.missedReleases.add(event);
+      this.discardClick = true;
+      this.pressedSelection = undefined;
+      this.recentHit = this.doubleTarget = "";
+    }
     if (event.type === "pointercancel" || this.lastDrag &&
         Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
       this.discardClick = true;
