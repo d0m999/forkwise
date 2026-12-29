@@ -1003,7 +1003,9 @@ export class SaveQueue {
       }
       // 原地输入确认可保留编辑器与光标。恢复、重试与冲突替换来自独立文档，
       // 必须从已提交状态重新挂载，不能无条件给旧编辑器贴上新版本号。
-      await this.refresh(reload ? undefined : request, draft, receipt.versions?.body, receipt.revision, pending.revisions);
+      // 撤销和重做即使经原号重试，也要让编辑器在首次回灌时清理已失效的选区。
+      const history = request.type === "history.undo" || request.type === "history.redo";
+      await this.refresh(reload && !history ? undefined : request, draft, receipt.versions?.body, receipt.revision, pending.revisions);
       if (draft) await this.clearDraft(draft);
       this.sending = undefined;
       const next = this.gestures.values().next().value;

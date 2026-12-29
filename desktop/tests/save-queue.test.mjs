@@ -2367,6 +2367,10 @@ test("恢复对比保留同文异格式、表格内容和无图注图片身份",
 
 test("回执未知时不允许取消，查回原号后不再派发一次", async t => {
   const { queue, journal, writes, scene } = fixture(t, async () => { throw new Error("OFFLINE"); });
+  const published = [];
+  queue.publish = async (next, command, _draft, confirmed) => {
+    published.push([next.project.revision, command, confirmed]);
+  };
   await queue.command({ type: "history.undo", expected: 1, action: "one" });
   assert.equal(queue.canCancelCommand, false);
   await queue.cancelCommand();
@@ -2378,6 +2382,7 @@ test("回执未知时不允许取消，查回原号后不再派发一次", async
     return { commandId: request.commandId, projectId: "p", revision: 2 };
   };
   await queue.retry();
+  assert.deepEqual(published[0], [2, request, request.commandId]);
   assert.equal(writes.length, 1);
   assert.equal(journal.size, 0);
   assert.ok(await queue.drain());
