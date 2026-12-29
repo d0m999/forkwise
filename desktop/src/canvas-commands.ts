@@ -5,6 +5,7 @@ import { nextLayerOrder, type LayerOperation } from "../../backend/src/mapping/l
 import { elements, tree } from "./blocks";
 import type { Research } from "./commands";
 import type { Translate } from "./preferences";
+import { absoluteEnds, offsetDrawing } from "./connector-labels";
 import { projections } from "./canvas-overlays";
 
 interface Clip {
@@ -35,8 +36,9 @@ export class CanvasCommands {
     if (text instanceof Y.Text) clip.text = text.toDelta();
     if (model instanceof ConnectorElementModel) {
       // D330 单独复制连线时脱开原端点，在复制当时把相对锚点换为世界坐标。
-      fields.source = { position: [...model.absolutePath[0]!] };
-      fields.target = { position: [...model.absolutePath.at(-1)!] };
+      const [source, target] = absoluteEnds(model);
+      fields.source = { position: source };
+      fields.target = { position: target };
     }
     return clip;
   }
@@ -61,17 +63,7 @@ export class CanvasCommands {
       dx = x - clip.center[0] + count * 24;
       dy = y - clip.center[1] + count * 24;
     }
-    if (fields.type === "connector") {
-      for (const key of ["source", "target"]) {
-        const { position } = fields[key] as { position: [number, number] };
-        fields[key] = { position: [position[0] + dx, position[1] + dy] };
-      }
-      const label = fields.labelXYWH;
-      if (Array.isArray(label)) fields.labelXYWH = [label[0] + dx, label[1] + dy, label[2], label[3]];
-    } else {
-      const [x, y, w, h] = JSON.parse(String(fields.xywh));
-      fields.xywh = JSON.stringify([x + dx, y + dy, w, h]);
-    }
+    offsetDrawing(fields, dx, dy);
     if (clip.text) {
       const text = new Y.Text();
       text.applyDelta(clip.text);

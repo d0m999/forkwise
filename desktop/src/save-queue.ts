@@ -2,10 +2,10 @@ import * as Y from "yjs";
 import isEqual from "lodash-es/isEqual";
 import { MAX_COMMAND } from "./bridge";
 import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, textDeleted, tree } from "./blocks";
-import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
+import { captionEnds, movedLabels, offsetDrawing, rebaseDrawingLabels } from "./connector-labels";
 import { connectorVersions, Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
-  type Revisions, type SavedCopy, type TextSnapshot } from "./recovery";
+  type CaptionEdit, type CaptionEnds, type CaptionSnapshot, type Revisions, type SavedCopy, type TextSnapshot } from "./recovery";
 
 export type SaveStatus = "saved" | "saving" | "failed" | "conflict" | "recover" | "denied";
 export type BoardFrame = { cards: Map<string, string>; drawings: Map<string, Record<string, unknown>> };
@@ -22,18 +22,24 @@ export function sameText(a: Record<string, unknown>, b: Record<string, unknown>)
     .every(key => isEqual(a[key], b[key]));
 }
 
-function textCopy(scene: Research, value: TextSnapshot, remove?: string) {
+function textCopy(scene: Research, value: TextSnapshot | CaptionSnapshot, remove?: string, ends?: CaptionEnds) {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, decodeBytes(scene.canvas.state));
     const vector = Y.encodeStateVector(doc);
-    const id = crypto.randomUUID(), text = new Y.Text();
-    const [x, y, width, height] = JSON.parse(value.xywh);
-    const xywh = JSON.stringify([x + 24, y + 24, width, height]);
-    const model = new Y.Map<unknown>(Object.entries({ ...value, id, index: nextIndex(doc), xywh, text }));
+    const id = crypto.randomUUID();
+    const fields: Record<string, unknown> = { ...value, id, index: nextIndex(doc) };
+    if (ends) {
+      fields.source = { position: ends[0] };
+      fields.target = { position: ends[1] };
+    }
+    offsetDrawing(fields, 24, 24);
+    const text = value.text && new Y.Text();
+    if (text) fields.text = text;
+    const model = new Y.Map<unknown>(Object.entries(fields));
     const shapes = elements(tree(doc).surface);
     shapes.set(id, model);
-    text.applyDelta(value.text.delta);
+    if (text && value.text) text.applyDelta(value.text.delta);
     if (remove) shapes.delete(remove);
     return { type: "canvas.draw" as const, previous: scene.canvas.digest,
       update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)),
@@ -59,7 +65,8 @@ export class SaveQueue {
   private readonly protected = new Set<Promise<void>>();
   private tail = Promise.resolve();
   private stopped: { command?: Pending; draft?: Draft; gesture?: Gesture; error: string; unsent?: boolean; legacy?: boolean;
-    textReviewed?: boolean } | undefined;
+    textReviewed?: boolean; captionReview?: { copy?: Extract<SavedCopy, { caption: CaptionSnapshot }>;
+      digest: string; gestures: string[] } } | undefined;
   private settlingDeletion = false;
   private timer = 0;
   private batchStart: number | undefined;
@@ -81,7 +88,8 @@ export class SaveQueue {
   constructor(activation: string, public scene: Research,
     readonly publish: (data: Research, command?: Command, settled?: Draft, confirmed?: string) => Promise<void>,
     readonly report: (state: SaveState) => void,
-    readonly beforeFailure?: () => Promise<void>) {
+    readonly beforeFailure?: () => Promise<void>,
+    readonly selectCopy?: (id: string) => void) {
     this.continuousFrom = scene.project.revision;
     this.scope = { activation, projectId: scene.project.id };
     this.journal = new Recovery(activation, scene.project.id);
@@ -118,6 +126,12 @@ export class SaveQueue {
   copy(index: number) {
     const value = this.copies[index];
     if (!value) return;
+    if ("caption" in value) {
+      const describe = (entry?: CaptionSnapshot) => entry?.text?.delta.map(run => run.insert).join("") ?? "";
+      return { card: value.caption.id, kind: "caption" as const, time: value.time, hasSaved: !!value.savedCaption,
+        draft: describe(value.caption), original: describe(value.savedCaption), caption: value.caption, savedCaption: value.savedCaption,
+        draftReadOnly: false, originalReadOnly: false };
+    }
     if ("text" in value) {
       const describe = (entry: TextSnapshot) => entry.text.delta.map(run => run.insert).join("");
       return { card: value.text.id as string, kind: "text" as const, time: value.time, hasSaved: true,
@@ -179,6 +193,10 @@ export class SaveQueue {
   }
   get canCancelCommand() {
     const failure = this.stopped;
+    if (this.captionCopyRejected) return true;
+    if (failure?.gesture?.caption || failure?.command?.caption && failure.command.textConflict) {
+      return !!failure.captionReview && !failure.captionReview.copy;
+    }
     if (failure?.gesture) return true;
     if (this.settlingDeletion || !failure?.command || failure.command.deletedText || failure.textReviewed !== undefined ||
         failure.command.draft && failure.error === "CONFLICT") return false;
@@ -187,8 +205,9 @@ export class SaveQueue {
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED",
         "TAG_SCOPE_CHANGED", "TAG_NAME_CONFLICT", "INVALID_TAGS"].includes(failure.error));
   }
-  get canRetry() { return !this.deletedText && !this.settlingDeletion &&
-    (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
+  get captionCopyRejected() { return !!(this.stopped?.command?.captionCopy && this.stopped.command.textConflict); }
+  get canRetry() { return !this.deletedText && !this.captionConflict && !this.captionCopyRejected && !this.settlingDeletion &&
+    (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft || this.stopped.gesture?.caption)); }
   get deletedText() {
     if (!this.stopped?.textReviewed) return;
     const intent = this.textIntent();
@@ -196,6 +215,69 @@ export class SaveQueue {
     const saved = this.scene.drawings.find(row => row.id === intent.source);
     if (intent.value || saved) return { ...intent, saved, diverged: !!saved && !!this.stopped.command?.textConflict, savedText: saved?.native as TextSnapshot | undefined,
       linked: !!connectorVersions(this.scene.drawings, intent.source).length };
+  }
+
+  get captionConflict() { return this.stopped?.captionReview?.copy; }
+
+  private async reviewCaption(request: Command, edit: CaptionEdit, unsent: boolean) {
+    if (request.type !== "canvas.draw") return;
+    await this.refresh();
+    if (this.revoked) throw new Error("DENIED");
+    const saved = this.scene.drawings.find(row => row.id === edit.id);
+    let caption = request.drawings.find(row => row.id === edit.id)!.value as CaptionSnapshot;
+    let ends = edit.ends;
+    const gestures: string[] = unsent ? [request.commandId] : [];
+    let previous = request.commandId, written = edit.written;
+    // 形状增高可同时改变连线标签框。只取编辑目标本身及同一原生文字的连续续写。
+    for (const { commandId, predecessor, op, caption: next } of this.gestures.values()) {
+      if (commandId === request.commandId) continue;
+      if (op.type !== "canvas.draw" || next?.id !== edit.id || predecessor !== previous ||
+          !isEqual(next.base, caption.text?.delta ?? [])) break;
+      if (written ? !next.origin || !Y.compareIDs(next.origin, written) : next.origin || caption.text) break;
+      caption = op.drawings.find(row => row.id === edit.id)!.value as CaptionSnapshot;
+      ends = next.ends;
+      previous = commandId;
+      written = next.written;
+      gestures.push(commandId);
+    }
+    const savedCaption = saved?.native as CaptionSnapshot | undefined;
+    const delta = caption.text?.delta ?? [];
+    if (isEqual(delta, edit.base) || savedCaption && isEqual(delta, savedCaption.text?.delta ?? []) &&
+        !(edit.origin && textDeleted(this.scene.canvas.state, edit.origin))) {
+      this.stopped!.captionReview = { digest: this.scene.canvas.digest, gestures };
+      return;
+    }
+    const savedEnds = saved?.kind === "connector" && (saved.native.source.id || saved.native.target.id)
+      ? captionEnds(this.scene, saved) : undefined;
+    this.stopped!.captionReview = { digest: this.scene.canvas.digest, gestures,
+      copy: { caption, ...(savedCaption && { savedCaption }), ...(ends && { ends }), ...(savedEnds && { savedEnds }),
+        request, ...(unsent && { unsent: true }), time: Date.now() } };
+  }
+
+  async resolveCaption() {
+    const failure = this.stopped, review = failure?.captionReview;
+    if (!review || !failure) return;
+    await this.enqueue(async () => {
+      const { copy, digest, gestures } = review;
+      try {
+        await this.refresh();
+        if (this.revoked) throw new Error("DENIED");
+        if (this.scene.canvas.digest !== digest) throw new Error("CONFLICT");
+        if (copy) {
+          await this.journal.put("copy:" + crypto.randomUUID(), copy, { ...(!copy.unsent && { request: copy.request }), gestures });
+          this.copies.unshift(copy);
+        } else {
+          const slot = failure.gesture ? gestureSlot(failure.gesture.commandId) : pendingSlot(failure.command!.request);
+          await this.journal.remove(slot, undefined, gestures);
+        }
+        for (const id of gestures) this.gestures.delete(id);
+      } catch (error) {
+        delete failure.captionReview;
+        this.stopped = { ...failure, error: errorCode(error) };
+        throw error;
+      }
+      await this.resumeDrafts();
+    }, { recovering: true });
   }
 
   private textIntent() {
@@ -285,6 +367,7 @@ export class SaveQueue {
     const original = failure?.command;
     const unsent = this.canKeepDraft && (failure?.draft ?? original?.draft);
     if (!failure || !unsent && !this.canCancelCommand) return;
+    if (failure.captionReview) { await this.resolveCaption(); return; }
     let resetBody: string | undefined;
     this.boundary();
     await this.enqueue(async () => {
@@ -422,6 +505,21 @@ export class SaveQueue {
       await Promise.all(this.protected);
     }
     // 收口后用最新连续输入比较，避免把同值、仅位置变化或初建当成双方改写。
+    const gesture = this.stopped?.gesture;
+    if (state.status !== "denied") {
+      try {
+        if (gesture?.caption) {
+          const request = { ...this.scope, commandId: gesture.commandId, ...gesture.op };
+          await this.reviewCaption(request, gesture.caption, true);
+        } else if (state.error === "CONFLICT" && pending?.textConflict && pending.caption) {
+          await this.reviewCaption(pending.request, pending.caption, false);
+        }
+      } catch (error) {
+        const code = errorCode(error);
+        this.stopped!.error = code;
+        state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
+      }
+    }
     const intent = savedText && this.textIntent();
     const diverged = savedText && intent && (!intent.value ||
       (!pending?.textBase || !sameText(intent.value, pending.textBase)) && !sameText(intent.value, savedText));
@@ -564,7 +662,8 @@ export class SaveQueue {
     await this.publish(state, stale ? undefined : request, settled, this.sending?.commandId);
   }
 
-  command(op: Operation, base = this.scene, commandId: string = crypto.randomUUID(), prior?: BoardFrame, textOrigin?: Y.ID) {
+  command(op: Operation, base = this.scene, commandId: string = crypto.randomUUID(), prior?: BoardFrame, textOrigin?: Y.ID,
+    caption?: CaptionEdit) {
     this.boundary();
     if (op.type !== "canvas.draw" && op.type !== "card.move") {
       return this.enqueue(() => this.send({ request: { ...this.scope, commandId, ...op } }));
@@ -576,6 +675,7 @@ export class SaveQueue {
       base: { revision: base.project.revision, digest: base.canvas.digest,
         pose: op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item.versionId : undefined },
     };
+    if (caption && op.type === "canvas.draw" && op.drawings.some(d => d.id === caption.id && d.value)) gesture.caption = caption;
     if (textOrigin && op.type === "canvas.draw" && op.drawings.length === 1) {
       const id = op.drawings[0]!.id;
       const original = prior ? prior.drawings.get(id) : base.drawings.find(row => row.id === id)?.native;
@@ -687,6 +787,7 @@ export class SaveQueue {
     }
     const request: Command = { ...this.scope, commandId, ...op };
     await this.send({ request, ...(continuous && { revisions: this.revisions() }),
+      ...(gesture.caption && { caption: gesture.caption }),
       ...(gesture.textOrigin && { textOrigin: gesture.textOrigin }), ...(gesture.textBase !== undefined && { textBase: gesture.textBase }) });
   }
 
@@ -787,7 +888,11 @@ export class SaveQueue {
     let registered = false;
     try {
       // 原号已明确被拒绝。重试和重开只重新分类，不按未知回执查询或重发。
-      if (pending.textConflict) throw new Error("CONFLICT");
+      if (pending.textConflict) {
+        // 上次登记拒绝标记时本机存储也可能失败。先把确拒写稳，再允许对照和处置。
+        if (pending.caption) await this.journal.put(pendingSlot(request), pending);
+        throw new Error("CONFLICT");
+      }
       await this.journal.put(pendingSlot(request), pending, replace ?? (gesture ? { gesture: gesture.commandId } : undefined));
       registered = true;
       for (const id of replace?.gestures ?? []) this.gestures.delete(id);
@@ -799,7 +904,7 @@ export class SaveQueue {
         const code = errorCode(error);
         if (request.type === "canvas.draw") {
           if (code === "TEXT_DELETED" || pending.copyOf && code === "CONFLICT") pending.deletedText = true;
-          else if (code === "CONFLICT" && pending.textOrigin) pending.textConflict = true;
+          else if (code === "CONFLICT" && (pending.textOrigin || pending.caption || pending.captionCopy)) pending.textConflict = true;
           else throw error;
           await this.journal.put(pendingSlot(request), pending);
         }
@@ -827,6 +932,7 @@ export class SaveQueue {
         await this.journal.put(gestureSlot(next.commandId), { ...next, confirmed }, { request });
         next.confirmed = confirmed;
       } else await this.journal.remove(pendingSlot(request));
+      if (pending.captionCopy && request.type === "canvas.draw") this.selectCopy?.(request.drawings[0]!.id);
       if (!draft && (request.type === "body.edit" || request.type === "card.title")) {
         const key = cardKey(request.id, request.type === "body.edit" ? "body" : "title");
         if (!this.drafts.has(key)) this.recoverySlots.delete(key);
@@ -937,15 +1043,22 @@ export class SaveQueue {
   async compareCopy(index: number, mine: boolean) {
     const copy = this.copies[index];
     if (!copy) return;
-    if ("text" in copy) {
+    if ("text" in copy || "caption" in copy) {
       // 在第一次等待之前接收本次恢复，连点不能排入第二个新对象。
       if (this.restoringTextCopy) return;
       this.restoringTextCopy = true;
       try {
         if (!await this.drain()) return;
-        const value = mine ? copy.text : copy.savedText;
         await this.enqueue(async () => {
           await this.refresh();
+          if ("caption" in copy) {
+            const value = mine ? copy.caption : copy.savedCaption;
+            if (!value) return;
+            const op = textCopy(this.scene, value, undefined, mine ? copy.ends : copy.savedEnds);
+            await this.send({ request: { ...this.scope, commandId: crypto.randomUUID(), ...op }, captionCopy: true });
+            return;
+          }
+          const value = mine ? copy.text : copy.savedText;
           const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, value) };
           await this.send({ request, copyOf: { id: value.id as string, xywh: value.xywh } });
         });

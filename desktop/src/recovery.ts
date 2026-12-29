@@ -22,10 +22,22 @@ export interface ImageImport {
 export type TextSnapshot = Record<string, unknown> & {
   xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
 };
+export type CaptionSnapshot = Record<string, unknown> & {
+  id: string; type: "shape" | "connector"; text?: TextSnapshot["text"];
+};
+export type CaptionEnds = [[number, number], [number, number]];
+export interface CaptionEdit {
+  id: string;
+  origin?: Y.ID;
+  written?: Y.ID;
+  base: TextSnapshot["text"]["delta"];
+  ends?: CaptionEnds;
+}
 export interface Revisions { from: number; through: number }
 // 已结束、尚未构造最终请求的画布操作。原生变化可能带有前一笔尚未确认的时钟。
 export interface Gesture {
   commandId: string;
+  caption?: CaptionEdit;
   textOrigin?: Y.ID;
   textBase?: TextSnapshot | null;
   generation: number;
@@ -41,6 +53,8 @@ export interface Gesture {
 }
 export interface Pending {
   request: Command;
+  caption?: CaptionEdit;
+  captionCopy?: true;
   // 仅存于本地恢复槽。原生文字被删又恢复时，画布编号相同，Y.Text 身份已不同。
   textOrigin?: Y.ID;
   // null 表示创建时没有原件，旧记录缺字段时不能从重开的权威画布猜基版。
@@ -55,6 +69,14 @@ export interface Pending {
   revisions?: Revisions;
 }
 export type SavedCopy = {
+  caption: CaptionSnapshot;
+  unsent?: true;
+  savedCaption?: CaptionSnapshot;
+  ends?: CaptionEnds;
+  savedEnds?: CaptionEnds;
+  request: Command;
+  time: number;
+} | {
   text: TextSnapshot;
   savedText: TextSnapshot;
   request: Command;

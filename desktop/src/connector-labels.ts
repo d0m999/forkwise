@@ -6,13 +6,24 @@ import type { Card } from "../../backend/src/mapping/contracts";
 import { ConnectorPathGenerator, PathGenerator } from "../.upstream/affine/blocksuite/affine/gfx/connector/src/connector-manager";
 import { decodeBytes, elements, encodeBytes, requireNative, tree } from "./blocks";
 import { Endpoint, type Drawing, type Operation, type Research } from "./commands";
+import type { CaptionEnds } from "./recovery";
 
-// 用未挂入任何文档的原生几何模型重放路径，不让待验的 Yjs 增量决定标签位置。
-export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, drawings: ReadonlyMap<string, Drawing>,
-  moved: ReadonlySet<string>, originalPoses?: ReadonlyMap<string, Card["item"]["pose"]>) {
-  const labels = new Map<string, number[]>();
-  if (!moved.size) return labels;
-  const shapes = elements(tree(doc).surface);
+export function offsetDrawing(fields: Record<string, unknown>, dx: number, dy: number) {
+  if (fields.type === "connector") {
+    for (const key of ["source", "target"]) {
+      const { position } = fields[key] as { position: [number, number] };
+      fields[key] = { position: [position[0] + dx, position[1] + dy] };
+    }
+    const label = fields.labelXYWH;
+    if (Array.isArray(label)) fields.labelXYWH = [label[0] + dx, label[1] + dy, label[2], label[3]];
+  } else {
+    const [x, y, w, h] = JSON.parse(String(fields.xywh));
+    fields.xywh = JSON.stringify([x + dx, y + dy, w, h]);
+  }
+}
+
+function connectorPath(cards: Iterable<Pick<Card, "item">>, drawings: ReadonlyMap<string, Drawing>,
+  originalPoses?: ReadonlyMap<string, Card["item"]["pose"]>) {
   const poses = new Map(Array.from(cards, c => [c.item.id, c.item.pose]));
   let surface: SurfaceBlockModel | undefined;
   const options = (id: string) => ({ id, yMap: new Y.Map<unknown>(), model: surface ??= new SurfaceBlockModel(), stashedStore: new Map(), onChange() {} });
@@ -36,17 +47,9 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
     const box = Bound.deserialize(model.xywh);
     return model.rotate ? getBoundFromPoints(rotatePoints(box.points, box.center, model.rotate)) : box;
   }
-  for (const row of drawings.values()) {
-    if (row.kind !== "connector") continue;
-    const { source, target, mode, labelDisplay, labelOffset, labelXYWH } = row.native;
-    if (!(source.id && moved.has(source.id) || target.id && moved.has(target.id))) continue;
-    const text = shapes.get(row.id)?.get("text");
-    if (!(text instanceof Y.Text && text.length) || labelDisplay === false || !labelXYWH) continue;
-    const distance = labelOffset && typeof labelOffset === "object" && "distance" in labelOffset ? labelOffset.distance : 0.5;
-    // 旧折线的越界偏移也会随原生切换路径留在直线或曲线上。移动按终点重算，保留历史偏移。
-    requireNative(typeof distance === "number" && Number.isFinite(distance) && distance >= 0 &&
-      Array.isArray(labelXYWH) && labelXYWH.length === 4 && labelXYWH.every(Number.isFinite) &&
-      (mode === ConnectorMode.Straight || mode === ConnectorMode.Orthogonal || mode === ConnectorMode.Curve));
+  return (row: Extract<Drawing, { kind: "connector" }>, nativePath = false) => {
+    const { source, target, mode } = row.native;
+    requireNative(mode === ConnectorMode.Straight || mode === ConnectorMode.Orthogonal || mode === ConnectorMode.Curve);
     const line = new ConnectorElementModel(options(row.id));
     const start = source.id ? endpoint(source.id) : null;
     const end = target.id ? endpoint(target.id) : null;
@@ -54,16 +57,49 @@ export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, dra
     line.source = connection(source);
     line.target = connection(target);
     // 折线的上游入口通过 DOMRect 取外框。在 Node 用相同的锚点、旋转外框和原生折线路由。
-    line.mode = mode === ConnectorMode.Orthogonal ? ConnectorMode.Straight : mode;
+    const offlineOrthogonal = !nativePath && mode === ConnectorMode.Orthogonal;
+    line.mode = offlineOrthogonal ? ConnectorMode.Straight : mode;
     ConnectorPathGenerator.updatePath(line, null, id => id === source.id ? start : end);
     requireNative(line.absolutePath.length >= 2);
-    if (mode === ConnectorMode.Orthogonal) {
+    if (offlineOrthogonal) {
       const points = new PathGenerator().generateOrthogonalConnectorPath({
         startPoint: line.absolutePath[0]!, endPoint: line.absolutePath[1]!, startBound: bounds(start), endBound: bounds(end),
       });
       line.mode = mode;
       ConnectorPathGenerator.updatePath(line, points.map(p => new PointLocation(p)));
     }
+    return line;
+  };
+}
+
+export function absoluteEnds(line: ConnectorElementModel): CaptionEnds {
+  const path = line.absolutePath, start = path[0]!, end = path.at(-1)!;
+  return [[start[0]!, start[1]!], [end[0]!, end[1]!]];
+}
+
+export function captionEnds(scene: Research, row: Extract<Drawing, { kind: "connector" }>) {
+  // 浏览器直接走原生路径，未指定锚点的折线由上游选择两侧最近的一对。
+  return absoluteEnds(connectorPath(scene.cards, new Map(scene.drawings.map(d => [d.id, d])))(row, true));
+}
+
+// 用未挂入任何文档的原生几何模型重放路径，不让待验的 Yjs 增量决定标签位置。
+export function movedLabels(doc: Y.Doc, cards: Iterable<Pick<Card, "item">>, drawings: ReadonlyMap<string, Drawing>,
+  moved: ReadonlySet<string>, originalPoses?: ReadonlyMap<string, Card["item"]["pose"]>) {
+  const labels = new Map<string, number[]>();
+  if (!moved.size) return labels;
+  const shapes = elements(tree(doc).surface);
+  const path = connectorPath(cards, drawings, originalPoses);
+  for (const row of drawings.values()) {
+    if (row.kind !== "connector") continue;
+    const { source, target, labelDisplay, labelOffset, labelXYWH } = row.native;
+    if (!(source.id && moved.has(source.id) || target.id && moved.has(target.id))) continue;
+    const text = shapes.get(row.id)?.get("text");
+    if (!(text instanceof Y.Text && text.length) || labelDisplay === false || !labelXYWH) continue;
+    const distance = labelOffset && typeof labelOffset === "object" && "distance" in labelOffset ? labelOffset.distance : 0.5;
+    // 旧折线的越界偏移也会随原生切换路径留在直线或曲线上。移动按终点重算，保留历史偏移。
+    requireNative(typeof distance === "number" && Number.isFinite(distance) && distance >= 0 &&
+      Array.isArray(labelXYWH) && labelXYWH.length === 4 && labelXYWH.every(Number.isFinite));
+    const line = path(row);
     const [cx, cy] = line.getPointByOffsetDistance(Math.min(distance, 1));
     const [, , width, height] = labelXYWH;
     const next = [cx - width / 2, cy - height / 2, width, height];

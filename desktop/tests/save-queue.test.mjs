@@ -68,6 +68,210 @@ function fixture(t, apply) {
   return { queue, scene, states, writes, journal, title };
 }
 
+for (const scenario of ["首次输入后续写", "清空后重输", "另一对象续写"]) {
+  test("形状文字确拒后按原生身份保护后继 · " + scenario, async t => {
+    const { queue, journal, scene, writes } = fixture(t, () => { throw new Error("CONFLICT"); });
+    const shape = (id, text) => ({ id, type: "shape", index: "a1", xywh: "[1,2,100,55]",
+      ...(text && { text: { delta: [{ insert: text }] } }) });
+    const clearing = scenario === "清空后重输";
+    const nextId = scenario === "另一对象续写" ? "other" : "first";
+    scene.drawings = ["first", "other"].map(id => ({ id, kind: "shape", native: shape(id, "甲丙"), versionId: "saved" }));
+    scene.canvas.digest = "b".repeat(64);
+    const written = Y.createID(1, 30);
+    const edit = (number, value, meta) => queue.command({ type: "canvas.draw", previous: queue.scene.canvas.digest,
+      update: "AAA=", drawings: [{ id: value.id, value }] }, queue.scene, number, undefined, undefined, { id: value.id, ...meta });
+    const first = edit("start", shape("first", clearing ? "" : "甲"),
+      clearing ? { base: [{ insert: "旧" }], origin: written } : { base: [], written });
+    const second = edit("continue", shape(nextId, "甲乙"),
+      clearing ? { base: [], written: Y.createID(1, 40) } : { base: [{ insert: "甲" }], origin: written });
+    await Promise.all([first, second]);
+    assert.equal(queue.captionConflict.request.commandId, "start");
+    assert.equal(journal.has("gesture:continue"), true);
+    if (nextId !== "first") {
+      assert.equal(queue.captionConflict.caption.id, "first");
+      await queue.resolveCaption();
+      assert.equal(queue.captionConflict.request.commandId, "continue");
+      assert.equal(journal.has("gesture:continue"), true);
+    }
+    assert.deepEqual(queue.captionConflict.caption, shape(nextId, "甲乙"));
+    assert.equal(queue.canCancelCommand, false);
+    await queue.resolveCaption();
+    assert.equal(queue.copy(0).draft, "甲乙");
+    assert.equal(queue.copyCount, nextId === "first" ? 1 : 2);
+    assert.equal(journal.size, queue.copyCount);
+    assert.equal(writes.length, 1);
+  });
+}
+
+test("已存折线两端均无固定位置，按原生折线路径取最近锚点对", async t => {
+  const { queue, scene } = fixture(t, () => { throw new Error("CONFLICT"); });
+  const original = globalThis.DOMRect;
+  globalThis.DOMRect = class {
+    constructor(x, y, width, height) { Object.assign(this, { x, y, width, height }); }
+  };
+  t.after(() => { if (original) globalThis.DOMRect = original; else delete globalThis.DOMRect; });
+  const shape = (id, x, y) => ({ id, kind: "shape", native: { id, type: "shape", xywh: JSON.stringify([x, y, 200, 100]) },
+    item: { pose: { x, y, width: 200, height: 100 } } });
+  const native = { id: "line", type: "connector", mode: 1, source: { id: "start" }, target: { id: "end" },
+    labelXYWH: [20, 50, 40, 20], text: { delta: [{ insert: "远端" }] } };
+  scene.drawings = [shape("start", -100, -50), shape("end", 200, 330), { id: native.id, kind: "connector", native }];
+  const value = { ...native, text: { delta: [{ insert: "本地" }] } };
+  await queue.command({ type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=",
+    drawings: [{ id: native.id, value }] }, queue.scene, "edit", undefined, undefined, { id: native.id, base: [], ends: [[0, 50], [200, 380]] });
+  const [a, b] = queue.captionConflict.savedEnds;
+  assert.equal(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(200, 330));
+});
+
+for (const scenario of ["多项形状", "身份重建", "绑定连线", "仅格式", "原件已删", "文字清空", "读失败", "复核失权",
+  "选择时变版", "同值后分歧", "副本保护失败", "结果未知", "副本丢回执", "副本确拒"]) {
+  test("形状文字与连线标签的对照和显式取回 · " + scenario, async t => {
+    const { queue, journal, scene, writes, states } = fixture(t, request => {
+      if (request.commandId === "edit") throw new Error(scenario === "结果未知" ? "ACK_UNKNOWN" : "CONFLICT");
+      if (scenario === "副本丢回执") throw new Error("ACK_UNKNOWN");
+      if (scenario === "副本确拒") throw new Error("CONFLICT");
+    });
+    const line = scenario === "绑定连线";
+    const raw = { id: "old", index: "a1", ...(line ? { type: "connector", mode: 0,
+      source: { id: "pose-a", position: [1, 0.5] }, target: { position: [680, 26] },
+      labelXYWH: [460, 16, 40, 20], labelOffset: { distance: 0.5 }, labelStyle: { fontSize: 19 } }
+      : { type: "shape", xywh: "[40,50,200,80]", rotate: 33, shapeType: "rect", color: "blue" }) };
+    const initial = canvasUpdate(undefined, doc => {
+      elements(tree(doc).surface).set(raw.id, new Y.Map(Object.entries({ ...raw, text: new Y.Text("甲") })));
+    });
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    Y.applyUpdate(doc, initial.bytes);
+    const shapes = elements(tree(doc).surface), owner = shapes.get(raw.id), text = owner.get("text");
+    const origin = Y.createRelativePositionFromTypeIndex(text, 0, -1).type;
+    const meta = { id: raw.id, origin, written: origin, base: text.toDelta(), ...(line && { ends: [[250, 26], [680, 26]] }) };
+    if (scenario === "身份重建") owner.set("text", new Y.Text("甲"));
+    else if (scenario === "仅格式") text.format(0, 1, { italic: true });
+    else if (scenario === "原件已删") shapes.delete(raw.id);
+    else text.insert(1, "丙");
+    const saved = shapes.has(raw.id) ? { ...raw, text: { delta: owner.get("text").toDelta() } } : undefined;
+    const local = { ...raw, ...(scenario !== "文字清空" && { text: { delta: [
+      { insert: scenario === "仅格式" ? "甲" : "甲乙", attributes: { bold: true } },
+    ] } }) };
+    scene.cards[0].item.pose = { x: 0, y: 0, width: 280, height: 52 };
+    scene.drawings = saved ? [{ id: raw.id, kind: raw.type, native: saved, versionId: "current" }] : [];
+    if (scenario === "同值后分歧") scene.drawings[0].native = local;
+    scene.canvas = { state: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"), digest: "b".repeat(64) };
+    const read = window.forkwise.readResearch, queries = [];
+    window.forkwise.readResearch = async query => {
+      queries.push(query);
+      if (query.type === "receipt") return { projectId: "p", commandId: query.request.commandId, revision: 2 };
+      if (scenario === "复核失权") throw new Error("DENIED");
+      if (scenario === "读失败" && queries.length === 1) throw new Error("OFFLINE");
+      return read(query);
+    };
+    const drawings = [{ id: raw.id, value: local }];
+    if (scenario === "多项形状") drawings.unshift({ id: "line", value: { type: "connector", labelXYWH: [1, 2, 3, 4] } });
+    await queue.command({ type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=", drawings },
+      queue.scene, "edit", undefined, undefined, meta);
+    const pending = journal.get("pending:edit");
+    if (scenario === "同值后分歧") {
+      assert.equal(queue.canCancelCommand, true);
+      assert.equal(queue.captionConflict, undefined);
+      scene.drawings[0].native = saved;
+      scene.canvas.digest = "d".repeat(64);
+      await queue.cancelCommand();
+      assert.equal(journal.has("pending:edit"), true);
+    }
+    assert.equal("caption" in writes[0], false);
+    assert.deepEqual(pending.caption, meta);
+    assert.equal(queue.canCancelCommand, false);
+    if (scenario === "结果未知") {
+      assert.equal(pending.textConflict, undefined);
+      await queue.retry();
+      assert.deepEqual(queries[0].request, writes[0]);
+      assert.equal(writes.length, 1);
+      assert.equal(journal.size, 0);
+      return;
+    }
+    assert.equal(pending.textConflict, true);
+    if (scenario === "复核失权") {
+      assert.equal(states.at(-1).status, "denied");
+      assert.equal(queue.captionConflict, undefined);
+      return;
+    }
+    if (scenario === "读失败") {
+      assert.equal(queue.captionConflict, undefined);
+      await queue.retry();
+    }
+    assert.deepEqual(queue.captionConflict.caption, local);
+    assert.deepEqual(queue.captionConflict.savedCaption, saved);
+    const reopened = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, s => states.push(s));
+    reopened.journal = queue.journal;
+    reopened.initialize({ pending: [structuredClone(pending)], copies: [], drafts: [], gestures: [], images: [] });
+    await reopened.retry();
+    assert.equal(reopened.canRetry, false);
+    if (scenario === "选择时变版") {
+      scene.canvas.digest = "c".repeat(64);
+      scene.drawings[0].native = { ...saved, rotate: 44 };
+      await reopened.resolveCaption();
+      assert.equal(reopened.captionConflict.savedCaption.rotate, 44);
+      assert.equal(journal.has("pending:edit"), true);
+    }
+    if (scenario === "副本保护失败") {
+      const put = queue.journal.put;
+      queue.journal.put = async () => { throw new Error("RECOVERY_FAILED"); };
+      await reopened.resolveCaption();
+      assert.equal(journal.has("pending:edit"), true);
+      assert.equal(reopened.canCancelCommand, false);
+      queue.journal.put = put;
+      await reopened.retry();
+    }
+    await reopened.resolveCaption();
+    assert.equal(writes.length, 1);
+    assert.equal(queries.some(q => q.type === "receipt"), false);
+    assert.equal(journal.size, 1);
+    const [copy] = journal.values();
+    assert.deepEqual(copy.request, writes[0]);
+    assert.deepEqual(copy.caption, local);
+    if (line) {
+      assert.deepEqual(copy.savedEnds, [[280, 26], [680, 26]]);
+      scene.cards[0].item.pose.x = 300;
+    }
+    const selected = [];
+    const active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {}, undefined, id => selected.push(id));
+    active.journal = queue.journal;
+    active.initialize({ pending: [], copies: [structuredClone(copy)], drafts: [], gestures: [], images: [] });
+    for (const mine of saved ? [true, false] : [true]) {
+      await Promise.all([active.compareCopy(0, mine), active.compareCopy(0, mine)]);
+      const request = writes.at(-1);
+      assert.equal(request.drawings.length, 1);
+      const [{ id, value }] = request.drawings;
+      assert.notEqual(id, raw.id);
+      if (scenario === "副本确拒") {
+        assert.equal(active.canRetry, false);
+        assert.equal(active.captionCopyRejected, true);
+        await active.retry();
+        await active.cancelCommand();
+        assert.deepEqual(selected, []);
+        assert.equal(writes.length, 2);
+        assert.equal(journal.size, 1);
+        return;
+      }
+      if (scenario === "副本丢回执") {
+        assert.equal(selected.includes(id), false);
+        await active.retry();
+        assert.deepEqual(queries.findLast(query => query.type === "receipt").request, request);
+      }
+      assert.equal(selected.at(-1), id);
+      const source = mine ? local : copy.savedCaption;
+      const expected = { ...source, id, index: value.index, ...(line ? {
+        source: { position: [mine ? 274 : 304, 50] }, target: { position: [704, 50] }, labelXYWH: [484, 40, 40, 20],
+      } : { xywh: "[64,74,200,80]" }) };
+      assert.deepEqual(value, expected);
+      Y.applyUpdate(doc, Buffer.from(request.update, "base64"));
+      assert.deepEqual(shapes.get(id).get("text")?.toDelta(), source.text?.delta);
+      assert.equal(shapes.has(raw.id), !!saved);
+      assert.equal(journal.size, 1);
+    }
+    assert.equal(writes.length, saved ? 3 : 2);
+  });
+}
+
 test("文字确定删除先收口续写再发布，重开仅显式恢复一份，副本丢回执沿新原号核实", async t => {
   const { queue, journal, scene, writes, states } = fixture(t, request => {
     if (request.drawings[0].id === "old") throw new Error("TEXT_DELETED");

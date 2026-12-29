@@ -126,9 +126,11 @@ function Workbench({ root }: { root: HTMLElement }) {
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
   const pendingSpot = useRef<{ claimFocus: boolean; submitted: boolean } | undefined>(undefined);
+  const copyFocus = useRef<SaveQueue | undefined>(undefined);
   function releaseSpotFocus() {
     // 新输入只交接界面。已接受且仍在等前置保存的落点也会按原坐标提交。
     if (pendingSpot.current) pendingSpot.current.claimFocus = false;
+    copyFocus.current = undefined;
   }
   function cancelPlacement() {
     pendingSpot.current = undefined;
@@ -186,6 +188,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   }, [stylesOpen, tools, prefs.language, showCanvas, focus, saving.status]);
 
   function mainInput(view: "canvas" | "page") {
+    copyFocus.current = undefined;
     if (focus) return;
     setPrimary(view === "canvas" && split ? "canvas-interaction" : view);
     setChatActive(false);
@@ -219,6 +222,7 @@ function Workbench({ root }: { root: HTMLElement }) {
 
   function reset() {
     pendingLocation.current = undefined;
+    copyFocus.current = undefined;
     returnTextFocus.current = undefined;
     setReading({ back: [], forward: [] });
     delete clipboard.current.value;
@@ -395,8 +399,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       toolLocked: () => latest.current.toolLocked, fault,
       restoreCanvas, cancelPlacement,
       unavailableTool: () => { cancelPlacement(); setToolBlocked(true); },
-      command(cmd, base, commandId, prior, textOrigin) {
-        if (q && q === queue.current) void q.command(cmd, base, commandId, prior, textOrigin);
+      command(cmd, base, commandId, prior, textOrigin, caption) {
+        if (q && q === queue.current) void q.command(cmd, base, commandId, prior, textOrigin, caption);
       },
     }, clipboard.current, q);
     setRegularStyles(false);
@@ -429,6 +433,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       setSaving(state);
     }, async () => {
       if (queue.current === q) await host.current?.restoreFailedGesture();
+    }, id => {
+      if (copyFocus.current === q && queue.current === q && !switching.current.load) host.current?.chooseDrawing(id);
     });
     queue.current = q;
     host.current = makeEditor(q);
@@ -1015,6 +1021,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const retry = () => {
     setError("");
+    copyFocus.current = queue.current;
     void queue.current?.retry().then(() => { if (!queue.current?.paused) setClosed(false); });
   };
   const cancelCommand = async () => {
@@ -1043,10 +1050,14 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const copy = copyIndex === undefined ? undefined : queue.current?.copy(copyIndex);
   const deletedText = queue.current?.deletedText;
-  const resolveText = async (choice: "copy" | "keep" | "clear") => {
+  const captionConflict = queue.current?.captionConflict;
+  const captionTitle = captionConflict?.caption.type === "connector"
+    ? t("连线标签保存冲突", "Connector label save conflict") : t("形状文字保存冲突", "Shape text save conflict");
+  const resolveText = async (choice: "copy" | "keep" | "clear" | "caption") => {
     const q = queue.current;
     if (!q) return;
-    await q.resolveText(choice);
+    if (choice === "caption") await q.resolveCaption();
+    else await q.resolveText(choice);
     if (q === queue.current && !q.paused) { setClosed(false); setError(""); }
   };
   const target = copy?.kind === "body" ? scene?.cards.find(card => card.id === copy.card) : undefined;
@@ -1069,8 +1080,9 @@ function Workbench({ root }: { root: HTMLElement }) {
     if (copyIndex === undefined || !queue.current) return;
     const q = queue.current;
     try {
-      if (copy?.kind === "text") {
+      if (copy?.kind === "text" || copy?.kind === "caption") {
         setCopyIndex(undefined);
+        if (copy.kind === "caption") copyFocus.current = q;
         await q.compareCopy(copyIndex, mine);
         return;
       }
@@ -1402,23 +1414,49 @@ function Workbench({ root }: { root: HTMLElement }) {
             t("无法读取草稿，尚未发送。", "Cannot read the draft. It was not sent.")}</span>
           <button onClick={() => void cancelCommand()}>{t("保留副本并继续", "Keep a copy and continue")}</button>
         </>}
+        {queue.current?.captionCopyRejected && <span>{t("恢复副本仍在。请重载画布后重新选择要取回的版本。",
+          "Your recovery copy is safe. Reload the canvas, then choose a version to restore.")}</span>}
         {queue.current?.canCancelCommand && <button onClick={() => void cancelCommand()}>
           {queue.current.canReloadCanvas ? t("放弃这次手势并重载画布", "Discard gesture and reload") :
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
-        {deletedText && saving.status === "recover" && <button ref={button => {
+        {(deletedText || captionConflict) && saving.status === "recover" && <button ref={button => {
           if (!button || !returnTextFocus.current) return;
           const source = returnTextFocus.current;
           returnTextFocus.current = undefined;
           if (source === queue.current && !switching.current.load && !denied && button.checkVisibility() &&
               !document.querySelector("dialog:modal, #project-navigation[aria-modal=true]")) button.focus();
         }} onClick={() => setSaving({ status: "failed", error: saving.error })}>
-          {t("恢复独立文字草稿", "Recover text draft")}</button>}
+          {captionConflict ? t("查看文字冲突", "Review text conflict") : t("恢复独立文字草稿", "Recover text draft")}</button>}
         {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { setNotice(""); setError(""); setCreationFailure(""); }}><X /></button>}
       </div>}
+    {captionConflict && saving.status === "failed" && <Modal t={t} title={captionTitle}
+      close={() => {
+        returnTextFocus.current = queue.current;
+        setSaving({ status: "recover", error: saving.error });
+      }}>
+      <section className="text-conflict" aria-label={captionTitle}>
+        {[
+          { label: t("已保存的内容", "Saved version"), value: captionConflict.savedCaption },
+          { label: t("我的草稿", "My draft"), value: captionConflict.caption },
+        ].map(({ label, value }) => {
+          const runs = value?.text?.delta;
+          const styles = segmentStyles(runs, t);
+          return <div key={label}>
+            <label>{label}<textarea readOnly value={!value ? t("原件已删除", "Original deleted") :
+              runs?.map(part => part.insert).join("") || t("已清空", "Cleared")} /></label>
+            {styles && <pre>{t("分段格式", "Segment formatting")} · {styles}</pre>}
+          </div>;
+        })}
+        <p>{captionConflict.savedCaption ? t("放弃写入会把两份内容存入恢复副本，已保存的原件保持不变。",
+          "Discarding the edit keeps both versions in recovery and leaves the original unchanged.") :
+          t("放弃写入会把我的草稿存入恢复副本，原件保持删除。", "Discarding the edit keeps my draft in recovery. The original stays deleted.")}</p>
+        <button onClick={() => void resolveText("caption")}>{t("放弃这次手势并重载画布", "Discard gesture and reload")}</button>
+      </section>
+    </Modal>}
     {deletedText && saving.status === "failed" && <Modal t={t} title={t("独立文字保存冲突", "Text save conflict")}
       close={() => {
         returnTextFocus.current = queue.current;
@@ -1456,16 +1494,21 @@ function Workbench({ root }: { root: HTMLElement }) {
       </section>
     </Modal>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>
-      <p>{copy.kind === "text" ? t("独立文字", "Canvas text") : scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
+      <p>{copy.kind === "text" ? t("独立文字", "Canvas text") : copy.kind === "caption"
+        ? copy.caption.type === "connector" ? t("连线标签", "Connector label") : t("形状文字", "Shape text")
+        : scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
       {(queue.current?.copyCount ?? 0) > 1 && <div className="actions">
         <button disabled={!copyIndex} onClick={() => setCopyIndex(copyIndex! - 1)}>{t("上一份", "Previous")}</button>
         <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
       </div>}
       <h3>{t("我的草稿", "My draft")}{copy.draftReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
-      <pre>{copy.draft ?? unreadable}</pre>
+      <pre>{copy.kind === "caption" ? copy.draft || t("已清空", "Cleared") : copy.draft ?? unreadable}</pre>
+      {copy.kind === "caption" && <pre>{segmentStyles(copy.caption.text?.delta, t)}</pre>}
       {copy.kind === "text" && <TextDetails value={copy.text} t={t} />}
       <h3>{t("已保存的内容", "Saved version")}{copy.originalReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
-      <pre>{copy.hasSaved ? copy.original ?? unreadable : t("没有可确认的已保存版本。", "No confirmed saved version.")}</pre>
+      <pre>{copy.hasSaved ? copy.kind === "caption" ? copy.original || t("已清空", "Cleared") : copy.original ?? unreadable
+        : t("没有可确认的已保存版本。", "No confirmed saved version.")}</pre>
+      {copy.kind === "caption" && <pre>{segmentStyles(copy.savedCaption?.text?.delta, t)}</pre>}
       {copy.kind === "text" && <TextDetails value={copy.savedText} t={t} />}
       {targetStatus === "readOnly" && <p role="status">{t("当前正文为只读原件。可以查看副本，无法恢复到这张卡片。",
         "The current page is read-only. You can view this copy but cannot restore it to this card.")}</p>}
@@ -1475,7 +1518,15 @@ function Workbench({ root }: { root: HTMLElement }) {
         <button onClick={() => void compareCopy(true)}>{t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
         <button onClick={() => void compareCopy(false)}>{t("将旧版恢复为副本", "Restore saved version as a copy")}</button>
       </div>}
-      {copy.kind !== "text" && scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
+      {copy.kind === "caption" && !queue.current?.paused && <>
+        <p>{copy.caption.type === "connector" ? t("副本脱开原端点，连线和标签向右下各偏移 24。", "The copy detaches both ends and shifts the line and label 24 units right and down.") :
+          t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
+        <div className="actions">
+          <button onClick={() => void compareCopy(true)}>{t("将我的草稿恢复为副本", "Restore my draft as a copy")}</button>
+          {copy.hasSaved && <button onClick={() => void compareCopy(false)}>{t("将旧版恢复为副本", "Restore saved version as a copy")}</button>}
+        </div>
+      </>}
+      {copy.kind !== "text" && copy.kind !== "caption" && scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
         {copy.draft !== undefined && <button disabled={copy.draftReadOnly || targetStatus !== "ready"}
           onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
         {copy.hasSaved && copy.original !== undefined && <button disabled={copy.originalReadOnly || targetStatus !== "ready"}

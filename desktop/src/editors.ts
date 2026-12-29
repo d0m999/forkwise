@@ -2,6 +2,7 @@ import { CanvasPreviews } from "./canvas-previews";
 import { exportPreview, StaticPreview } from "./static-preview";
 import { ref } from "lit/directives/ref.js";
 import { connectTools } from "./connector-tools";
+import { absoluteEnds } from "./connector-labels";
 import { canvasTools, guardToolPlacement } from "./canvas-tools";
 import { fitOverlay, projections } from "./canvas-overlays";
 import { CanvasCommands, type CanvasClipboard } from "./canvas-commands";
@@ -35,7 +36,7 @@ import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/poin
 import { decodeBytes, editorPage, encodeBytes, projectDrawing, projectDrawings, textDeleted, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import { errorCode, sameText, type BoardFrame, type SaveQueue } from "./save-queue";
-import type { Draft, ImageImport } from "./recovery";
+import type { CaptionEdit, Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
 import { editorScheme } from "./preferences";
 import { WorkspaceImpl } from "../.upstream/affine/packages/frontend/core/src/modules/workspace/impls/workspace";
@@ -150,7 +151,7 @@ type EditHost = {
   create(x: number, y: number): void;
   remove(id: string): void;
   travel(direction: Travel): void;
-  command(command: Gesture, base: Research, commandId: string, prior?: BoardFrame, textOrigin?: Y.ID): void;
+  command(command: Gesture, base: Research, commandId: string, prior?: BoardFrame, textOrigin?: Y.ID, caption?: CaptionEdit): void;
   fault(error: string): void;
   unavailableTool(): void;
   cancelPlacement(): void;
@@ -211,6 +212,7 @@ export class Editors {
   private caption: { model: ShapeElementModel | ConnectorElementModel; source: Y.Text | undefined;
     original: string; delta: ReturnType<Y.Text["toDelta"]>; draft?: Y.Text } | undefined;
   private editedText: { id: string; origin: Y.ID | undefined } | undefined;
+  private editedCaption: CaptionEdit | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
   private pendingFrame: BoardFrame | undefined;
@@ -719,6 +721,7 @@ export class Editors {
 
   private endCaption() {
     const { model, draft, original, source, delta } = this.caption!;
+    const origin = source && textIdentity(source);
     this.caption = undefined;
     this.board.transact(() => {
       const input = draft ?? source!;
@@ -737,6 +740,13 @@ export class Editors {
         model.pop("xywh");
       }
     });
+    if (!isEqual(model.text?.toDelta() ?? [], delta)) {
+      const written = model.text && textIdentity(model.text);
+      this.editedCaption = { id: model.id, base: delta, ...(origin && { origin }), ...(written && { written }) };
+      if (model instanceof ConnectorElementModel && (model.source?.id || model.target?.id)) {
+        this.editedCaption.ends = absoluteEnds(model);
+      }
+    }
     draft?.doc?.destroy();
     this.finishGesture();
   }
@@ -844,6 +854,8 @@ export class Editors {
     this.resumeUpdate = undefined;
     const edited = this.editedText;
     this.editedText = undefined;
+    const caption = this.editedCaption;
+    this.editedCaption = undefined;
     if (!this.changed || !this.scene) return true;
     this.changed = false;
     try {
@@ -861,7 +873,7 @@ export class Editors {
         const model = this.gfx.surface?.getElementById(entry.id);
         if (model instanceof TextElementModel) textOrigin = textIdentity(model.text);
       }
-      this.events.command(gesture, this.scene, commandId, prior, textOrigin);
+      this.events.command(gesture, this.scene, commandId, prior, textOrigin, caption);
       return true;
     } catch {
       this.events.restoreCanvas();
@@ -1209,6 +1221,9 @@ export class Editors {
   choose(id: string) {
     const card = this.scene?.cards.find(c => c.id === id);
     if (card) this.gfx.selection.set({ elements: [card.item.id], editing: false });
+  }
+  chooseDrawing(id: string) {
+    if (this.gfx.surface?.getElementById(id)) this.gfx.selection.set({ elements: [id], editing: false });
   }
   resetTool() { this.gfx.tool.setTool(DefaultTool); }
   textHistory(direction: Travel) {
