@@ -103,7 +103,19 @@ const pen = SeniorToolExtension("pen", ({ block }) => ({
   content: html`<edgeless-pen-tool-button .edgeless=${block}></edgeless-pen-tool-button>`,
 }));
 
-export function canvasTools(extensions: ExtensionType[], locked: () => boolean, quick: { id: string | undefined }) {
+export function canvasTools(extensions: ExtensionType[], locked: () => boolean, quick: { id: string | undefined },
+  doubleHit: (event: PointerEvent) => boolean) {
+  class DrawingDefault extends DefaultTool {
+    override doubleClick(event: PointerEventState) {
+      if (!event.raw.isPrimary || event.button !== 0 || this.controller.dragging$.peek()) return;
+      if (!this.doc.readonly) {
+        if (!doubleHit(event.raw)) return;
+        // 外部控件持焦时没有更新悬停栈。仅在有效双击分发前按本次坐标刷新原生命中。
+        super.pointerMove(event);
+      }
+      super.doubleClick(event);
+    }
+  }
   // 原生工具完成创建后先清理预览并选中新对象。锁定只在这一步之后复用原来的路径或形状。
   function repeat(tool: ShapeTool | ConnectorTool) {
     if (!locked() || tool.controller.currentToolName$.peek() !== "default" || tool.gfx.selection.selectedIds.length !== 1) return;
@@ -138,7 +150,7 @@ export function canvasTools(extensions: ExtensionType[], locked: () => boolean, 
     override dragEnd() { super.dragEnd(); repeat(this); }
   }
   return extensions.filter(ext => ext !== EraserTool && ext !== DblClickAddEdgelessText && !EdgelessElementToolbarExtension.includes(ext))
-    .map(ext => ext === penSeniorTool ? pen : ext === ShapeTool ? DrawingShape :
+    .map(ext => ext === DefaultTool ? DrawingDefault : ext === penSeniorTool ? pen : ext === ShapeTool ? DrawingShape :
       ext === ConnectorTool ? DrawingConnector : connectorExtension(ext));
 }
 

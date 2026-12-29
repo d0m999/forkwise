@@ -406,6 +406,7 @@ main:has(.canvas:not([hidden])) {
       max-width: calc(var(--message-start) - 12px);
       max-height: max(46px, 100% - var(--tool-top) - var(--tool-reserve) + 16px);
       padding: 0 2px;
+      border-radius: 6px;
       overflow-y: auto;
     }
   }

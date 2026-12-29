@@ -31,7 +31,7 @@ import { FeatureFlagService, ThemeExtensionIdentifier, ThemeProvider } from "@bl
 import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
-import { decodeBytes, editorPage, encodeBytes, projectDrawings, textDeleted, tree } from "./blocks";
+import { decodeBytes, editorPage, encodeBytes, projectDrawing, projectDrawings, textDeleted, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
 import { errorCode, sameText, type BoardFrame, type SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
@@ -206,6 +206,7 @@ export class Editors {
   private readonly quick: { id: string | undefined } = { id: undefined };
   private blockedPointer: number | undefined;
   private changed = false;
+  private readonly textSessions = new WeakMap<HTMLElement, Record<string, unknown>>();
   private editedText: { id: string; origin: Y.ID | undefined } | undefined;
   private resize?: { item: string; width: number; layout: { titleHeight: number; widthOnly: boolean } };
   private readonly pendingGestures = new Set<string>();
@@ -307,7 +308,9 @@ export class Editors {
         },
       }),
     });
-    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked, this.quick), PendingLayer, editorTheme, cardInteraction,
+    const doubleHit = (event: PointerEvent) => !this.discardClick && !events.placement() &&
+      this.doubleTarget.startsWith("drawing:") && this.hit(event) === this.doubleTarget;
+    this.editor.specs = [...canvasTools(views.get("edgeless"), events.toolLocked, this.quick, doubleHit), PendingLayer, editorTheme, cardInteraction,
       BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
@@ -357,6 +360,21 @@ export class Editors {
     });
     this.gfx.selection.slots.updated.subscribe(() => {
       this.pressedSelection = undefined;
+      // 上游先挂载再切入编辑，随后每次 renderComplete 都会按 DOM 尺寸写回。
+      // 已有文字尚未改写时保留原生几何，首次实际输入或改格式后交还原测量函数。
+      const editing = selection.editing && canvas.querySelector("edgeless-text-editor");
+      if (editing && !this.textSessions.has(editing)) {
+        const { id, yMap, text } = editing.element;
+        this.textSessions.set(editing, projectDrawing(id, yMap));
+        if (text.length) {
+          const measure = editing["_updateRect"];
+          Object.assign(editing, { _updateRect: () => {
+            if (!editing.isConnected || sameText(this.textSessions.get(editing)!, projectDrawing(id, yMap))) return;
+            Object.assign(editing, { _updateRect: measure });
+            measure();
+          } });
+        }
+      }
       const selected = this.gfx.selection.selectedIds;
       const current = selected.length === 1 && this.scene?.cards.find(c => c.item.id === selected[0]);
       this.events.select(current ? current.id : null,
@@ -414,7 +432,7 @@ export class Editors {
       // 显式换工具取消待放置的卡片。空格和中键只是临时平移，松开后仍可放置。
       const stop = effect(() => {
         const { toolType, options } = tool.currentToolOption$.value;
-        if (!toolType || toolType === DefaultTool) return;
+        if (!toolType || toolType.toolName === DefaultTool.toolName) return;
         if (toolType === PanTool && (this.gfx.keyboard.spaceKey$.peek() || options?.panning)) return;
         this.events.cancelPlacement();
       });
@@ -723,17 +741,19 @@ export class Editors {
 
   private hit(event: MouseEvent) {
     if (toolHit(event) || this.gfx.tool.currentToolName$.value !== "default") return "";
-    if (!event.composedPath().some(e => e instanceof Element && e.matches("fw-reference-card,edgeless-selected-rect"))) return "";
     const [x, y] = this.gfx.viewport.toModelCoordFromClientCoord([event.clientX, event.clientY]);
     const model = this.gfx.getElementByPoint(x, y);
     const view = model && this.gfx.view.get(model);
-    if (!(view instanceof ReferenceCard)) return "";
+    if (!(view instanceof ReferenceCard)) return model ? "drawing:" + model.id : "";
+    if (!event.composedPath().some(e => e instanceof Element && e.matches("fw-reference-card,edgeless-selected-rect"))) return "";
     const slot = contains(view.querySelector("strong"), event) ? "title" :
       contains(view.querySelector(".card-preview"), event) ? "body" : "";
     return slot ? slot + ":" + view.model.props.pageId.slice(5) : "";
   }
 
   private pointerDown = (event: PointerEvent) => {
+    const previousHit = this.recentHit;
+    this.recentHit = this.doubleTarget = "";
     this.placementPoint = undefined;
     const editing = this.canvas.querySelector("edgeless-text-editor");
     const control = toolHit(event);
@@ -780,8 +800,8 @@ export class Editors {
     if (this.scene && event.button === 1) this.editor.std.event.active = true;
     if (event.button !== 0) return;
     this.held = true;
-    const hit = this.hit(event);
-    this.doubleTarget = hit === this.recentHit ? hit : "";
+    const hit = event.isPrimary ? this.hit(event) : "";
+    this.doubleTarget = hit === previousHit ? hit : "";
     this.recentHit = hit;
     this.lastDrag = { x: event.clientX, y: event.clientY };
     this.discardClick = false;
@@ -841,7 +861,14 @@ export class Editors {
     if (event.type === "pointercancel" || this.lastDrag &&
         Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
       this.discardClick = true;
+      this.recentHit = this.doubleTarget = "";
       this.placementPoint = undefined;
+    }
+    // 上游按两次按下计数。两次抬手都须命中原对象，触控捕获下还要排除重排后的遮挡。
+    if (this.lastDrag && this.recentHit) {
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      if (!this.canvas.contains(target) || target?.closest(toolControls) || this.gfx.tool.dragging$.value ||
+          this.hit(event) !== this.recentHit) this.recentHit = this.doubleTarget = "";
     }
     // 触控会把抬手事件送回按下节点。重排后必须按屏幕实际命中复核，不能命中卡片还补建。
     if (this.placementPoint?.pointerId === event.pointerId) {
@@ -916,7 +943,7 @@ export class Editors {
       }
     }
     const hit = this.hit(event);
-    if (!hit || hit !== this.doubleTarget || this.discardClick) return;
+    if (!hit || hit.startsWith("drawing:") || hit !== this.doubleTarget || this.discardClick) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const [slot, id] = hit.split(":");
@@ -1234,12 +1261,18 @@ export class Editors {
         settled && this.queue?.protectedBody(command.id) === settled) this.flushPreview();
     this.directory(scene, settled, command?.type === "body.edit" ? command.id : undefined);
     if (scene.canvas.digest !== old.canvas.digest) {
+      // 同源外部改写也会触发 renderComplete。以实际回灌的版本为准，不能当成本地输入。
+      const editor = this.canvas.querySelector("edgeless-text-editor");
+      const editing = editor?.element.id;
+      if (editor && this.textSessions.has(editor)) {
+        const saved = scene.drawings.find(row => row.id === editing);
+        if (saved) this.textSessions.set(editor, saved.native);
+      }
       Y.applyUpdate(this.board.spaceDoc, decodeBytes(scene.canvas.state), remote);
       // 标题增高与在途拖动合并时，原生时钟决定暂时显示哪一组姿势和标签。
       // 下一笔从实际合并帧比较；已受保护的原始手势与确认版本均不改写。
       const frame = this.pendingGestures.size ? this.boardFrame(scene) : undefined;
       if (this.quick.id) frame?.drawings.delete(this.quick.id);
-      const editing = this.canvas.querySelector("edgeless-text-editor")?.element.id;
       if (frame && editing) {
         // 前一笔回执不提交正在编辑的文字，也不能把中间输入并入下一笔比较基准。
         const prior = this.pendingFrame?.drawings.get(editing) ?? scene.drawings.find(d => d.id === editing)?.native;
