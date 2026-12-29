@@ -51,6 +51,26 @@ export function errorCode(error: unknown) {
   return error instanceof Error ? error.message.split(" ").at(-1)! : "WRITE_FAILED";
 }
 
+// 同一 Y.Text 内把甲改成丙再改回甲，文字和容器都相同，但字符已经换过。
+// 仅在可见基版相同时试合一次，不能让试合产生的新文字进入编辑器或恢复副本。
+function changesLocalText(state: string, local: Y.Doc | string, expected: ReadonlyMap<string, unknown>, origins?: Y.ID[]) {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, decodeBytes(state));
+    if (origins?.length) {
+      const deleted = Y.createDeleteSetFromStructStore(doc.store);
+      if (origins.some(origin => Y.isDeleted(deleted, origin))) return true;
+    }
+    Y.applyUpdate(doc, typeof local === "string" ? decodeBytes(local) : Y.encodeStateAsUpdate(local, Y.encodeStateVector(doc)));
+    const drawings = elements(tree(doc).surface);
+    for (const [id, delta] of expected) {
+      const text = drawings.get(id)?.get("text");
+      if (!isEqual(text instanceof Y.Text ? text.toDelta() : [], delta)) return true;
+    }
+    return false;
+  } finally { doc.destroy(); }
+}
+
 export class SaveQueue {
   readonly journal: Recovery;
   readonly scope: { projectId: string; activation: string };
@@ -154,10 +174,43 @@ export class SaveQueue {
     // 正在确认的命令已从 gestures 移出。只看同一原生文字尚未发送的改写。
     for (const { op, textOrigin, textBase } of this.gestures.values()) {
       if (!textBase || !textOrigin || !Y.compareIDs(textOrigin, origin) || op.type !== "canvas.draw") continue;
-      const item = op.drawings[0]!;
-      if (item.id === id && item.value && !sameText(textBase, item.value)) return true;
+      const item = op.drawings.find(row => row.id === id);
+      if (item?.value?.type === "text" && !sameText(textBase, item.value)) return true;
     }
     return false;
+  }
+  conflictsWithQueuedText(previous: Research, next: Research, active: ReadonlySet<string>, board: Y.Doc, editing?: string) {
+    // 只比较当前画布已经显示的每个目标的第一笔文字基版。续写的基版包含本地前笔。
+    const seen = new Set<string>();
+    const origins: Y.ID[] = [];
+    for (const { commandId, op, caption, textBase, textOrigin } of this.gestures.values()) {
+      if (!active.has(commandId) || op.type !== "canvas.draw") continue;
+      const entry = op.drawings.find(row => row.id === (caption?.id ?? textBase?.id));
+      if (!entry) continue;
+      if (!caption && (!textBase || !textOrigin || entry.value && sameText(textBase, entry.value))) continue;
+      const id = entry.id;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const origin = caption?.origin ?? textOrigin;
+      if (origin) origins.push(origin);
+      const current = next.drawings.find(row => row.id === id);
+      if (!current) {
+        // 新建形状和随后的写字可以一起排在本次回执之后。
+        if (previous.drawings.some(row => row.id === id)) return true;
+        continue;
+      }
+      if (caption ? !isEqual((current.native as CaptionSnapshot).text?.delta ?? [], caption.base)
+        : !sameText(current.native, textBase!)) return true;
+    }
+    if (editing && next.drawings.some(row => row.id === editing)) seen.add(editing);
+    if (!seen.size) return false;
+    const drawings = elements(tree(board).surface);
+    const expected = new Map<string, unknown>();
+    for (const id of seen) {
+      const text = drawings.get(id)?.get("text");
+      expected.set(id, text instanceof Y.Text ? text.toDelta() : []);
+    }
+    return changesLocalText(next.canvas.state, board, expected, origins);
   }
   async protectedImage(card: string, ticket: string) {
     await Promise.all(this.protected);
@@ -283,18 +336,21 @@ export class SaveQueue {
   private textIntent() {
     const pending = this.stopped?.command;
     if (!(pending?.deletedText || pending?.textConflict) || pending.request.type !== "canvas.draw") return;
-    const item = pending.request.drawings[0]!;
+    const item = pending.request.drawings.find(row => row.id === pending.textBase?.id) ?? pending.request.drawings[0]!;
+    let update = pending.request.update;
     const source = pending.copyOf?.id ?? item.id;
     let value = pending.copyOf?.clear ? null : pending.copyOf ? { ...item.value, id: source, xywh: pending.copyOf.xywh } : item.value;
     const gestures: string[] = [];
     // 只接管同一目标的连续完整快照。其他手势保留自己的原始依赖。
-    for (const { commandId, op } of this.gestures.values()) {
-      const item = op.type === "canvas.draw" && op.drawings.length === 1 && op.drawings[0];
+    for (const { commandId, op, textBase } of this.gestures.values()) {
+      if (op.type !== "canvas.draw") break;
+      const item = op.drawings.length === 1 ? op.drawings[0] : op.drawings.find(row => row.id === textBase?.id);
       if (!item || item.id !== source || item.value && item.value.type !== "text") break;
       gestures.push(commandId);
       value = item.value;
+      update = op.update;
     }
-    return { source, value: value as TextSnapshot | null, request: pending.request, gestures };
+    return { source, value: value as TextSnapshot | null, request: pending.request, gestures, update };
   }
 
   private async retireText(intent: { request: Command; gestures: string[] }) {
@@ -479,19 +535,20 @@ export class SaveQueue {
   private async reportFailure(state: SaveState) {
     const pending = this.stopped?.command;
     let savedText: Record<string, unknown> | undefined;
+    let sameBaseState: string | undefined;
     if (state.error === "CONFLICT" && pending?.textConflict && pending.textOrigin && pending.request.type === "canvas.draw") {
       try {
-        const id = pending.request.drawings[0]!.id;
+        const id = pending.textBase?.id ?? pending.request.drawings[0]!.id;
         const latest = await this.read();
         const target = latest.drawings.find(row => row.id === id);
         if ((!target || target.native.type === "text") && textDeleted(latest.canvas.state, pending.textOrigin)) {
           pending.deletedText = true;
           delete pending.textConflict;
           await this.journal.put(pendingSlot(pending.request), pending);
-        } else if (target?.native.type === "text" && pending.textBase !== null &&
-            (!pending.textBase || !sameText(pending.textBase, target.native))) {
+        } else if (target?.native.type === "text" && pending.textBase !== null) {
           // 旧确拒记录没有基版，只比较能证明的两侧，不能直接放弃仍有差异的本地稿。
           savedText = target.native;
+          if (pending.textBase && sameText(pending.textBase, target.native)) sameBaseState = latest.canvas.state;
         }
       } catch (error) {
         const code = errorCode(error);
@@ -521,14 +578,22 @@ export class SaveQueue {
       }
     }
     const intent = savedText && this.textIntent();
-    const diverged = savedText && intent && (!intent.value ||
-      (!pending?.textBase || !sameText(intent.value, pending.textBase)) && !sameText(intent.value, savedText));
-    if (diverged || this.stopped?.command?.deletedText && (state.error === "TEXT_DELETED" || state.error === "CONFLICT")) {
-      try { await this.reviewText(); return; }
-      catch (error) {
-        const code = errorCode(error);
-        state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
+    try {
+      let diverged = false;
+      if (savedText && intent) {
+        if (!intent.value) diverged = !sameBaseState;
+        else if ((!pending?.textBase || !sameText(intent.value, pending.textBase)) && !sameText(intent.value, savedText)) {
+          diverged = !sameBaseState || changesLocalText(sameBaseState, intent.update, new Map([[intent.source, intent.value.text.delta]]));
+        }
       }
+      if (diverged || this.stopped?.command?.deletedText && (state.error === "TEXT_DELETED" || state.error === "CONFLICT")) {
+        await this.reviewText();
+        return;
+      }
+    } catch (error) {
+      const code = errorCode(error);
+      this.stopped!.error = code;
+      state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
     }
     this.report(state);
   }
@@ -669,17 +734,28 @@ export class SaveQueue {
       return this.enqueue(() => this.send({ request: { ...this.scope, commandId, ...op } }));
     }
     const gesture: Gesture = {
-      op, commandId, generation: ++this.generation, ...(textOrigin && { textOrigin }),
+      op, commandId, generation: ++this.generation,
       predecessor: [...this.gestures.keys()].at(-1) ?? this.sending?.commandId ??
         this.stopped?.command?.request.commandId ?? this.remaining.at(-1)?.request.commandId,
       base: { revision: base.project.revision, digest: base.canvas.digest,
         pose: op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item.versionId : undefined },
     };
     if (caption && op.type === "canvas.draw" && op.drawings.some(d => d.id === caption.id && d.value)) gesture.caption = caption;
-    if (textOrigin && op.type === "canvas.draw" && op.drawings.length === 1) {
-      const id = op.drawings[0]!.id;
-      const original = prior ? prior.drawings.get(id) : base.drawings.find(row => row.id === id)?.native;
-      gesture.textBase = original?.type === "text" ? original as TextSnapshot : null;
+    if (textOrigin && op.type === "canvas.draw") {
+      const owner = op.drawings.length === 1 ? op.drawings[0] : op.drawings.find(row => row.value?.type === "text");
+      const before = (id: string) => prior ? prior.drawings.get(id) : base.drawings.find(row => row.id === id)?.native;
+      // 文字框增高会连带移动标签。只接管绑定在它上面且仅标签框变化的连线。
+      if (owner && op.drawings.every(({ id, value }) => {
+        if (id === owner.id) return true;
+        const old = before(id);
+        return value?.type === "connector" && old?.type === "connector" &&
+          [old.source, old.target].some(endpoint => (endpoint as { id?: string }).id === owner.id) &&
+          isEqual(old, { ...value, labelXYWH: old.labelXYWH });
+      })) {
+        const original = before(owner.id);
+        gesture.textOrigin = textOrigin;
+        gesture.textBase = original?.type === "text" ? original as TextSnapshot : null;
+      }
     }
     // 按下时的卡片尺寸与另一端位置可能在回执到达后改变。只保存几何，绑定、文字及偏移要等前笔确认。
     if (this.outstanding || this.paused || op.type === "card.move" && op.followers.length) {

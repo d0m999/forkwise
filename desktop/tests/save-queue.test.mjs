@@ -68,6 +68,136 @@ function fixture(t, apply) {
   return { queue, scene, states, writes, journal, title };
 }
 
+for (const scenario of ["独立文字", "形状增高", "连线标签", "同文重建", "仅格式", "外端仅移动", "本机仅移动", "连续续写", "新建后写字"]) {
+  test("前笔回执合并前只核当前画布排队中的首个文字基版 · " + scenario, async t => {
+    const fresh = scenario === "新建后写字", independent = scenario === "独立文字" || scenario === "本机仅移动";
+    const line = scenario === "连线标签";
+    const original = { id: "owner", type: independent ? "text" : line ? "connector" : "shape", index: "a1",
+      ...(line ? { mode: 0, source: { position: [0, 0] }, target: { position: [200, 0] } } : { xywh: "[0,0,200,55]" }) };
+    const initial = canvasUpdate(undefined, doc => {
+      if (!fresh) elements(tree(doc).surface).set(original.id, new Y.Map(Object.entries({ ...original, text: new Y.Text("甲") })));
+    });
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    Y.applyUpdate(doc, initial.bytes);
+    const shape = elements(tree(doc).surface).get(original.id);
+    const text = shape?.get("text"), origin = text && Y.createRelativePositionFromTypeIndex(text, 0, -1).type;
+    const base = text?.toDelta() ?? [];
+    const authority = () => ({ digest: "b".repeat(64), state: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64") });
+    const { queue, scene, writes } = fixture(t, request => {
+      if (request.type === "canvas.draw") {
+        Y.applyUpdate(doc, Buffer.from(request.update, "base64"));
+        scene.drawings = [{ id: original.id, native: request.drawings.at(-1).value }];
+        scene.canvas = authority();
+      }
+    });
+    const start = queue.scene;
+    start.canvas.state = Buffer.from(initial.bytes).toString("base64");
+    if (!fresh) {
+      start.drawings = [{ id: original.id, native: { ...original, text: { delta: base } } }];
+      if (scenario === "同文重建") shape.set("text", new Y.Text("甲"));
+      else if (scenario === "仅格式") text.format(0, 1, { bold: true });
+      else if (scenario === "外端仅移动") shape.set("xywh", "[30,30,200,55]");
+      else if (scenario !== "连续续写") text.insert(1, "丙");
+      scene.drawings = [{ id: original.id, native: { ...original, xywh: shape.get("xywh"), text: { delta: shape.get("text").toDelta() } } }];
+    }
+    scene.canvas = authority();
+    const active = new Set(), checks = [];
+    queue.publish = async (next, request) => {
+      active.delete(request.commandId);
+      checks.push(queue.conflictsWithQueuedText(start, next, active, doc));
+      assert.equal(queue.conflictsWithQueuedText(start, next, new Set(), doc), false);
+    };
+    const moving = queue.command({ type: "card.move", id: "a", x: 40, y: 80, expected: "a0", followers: [] }, start, "move");
+    const issue = (key, value, caption) => {
+      active.add(key);
+      const drawings = [{ id: value.id, value }];
+      if (scenario === "形状增高") drawings.unshift({ id: "follower", value: { type: "connector", labelXYWH: [1, 2, 3, 4] } });
+      return queue.command({ type: "canvas.draw", previous: start.canvas.digest, update: "AAA=", drawings }, start, key,
+        undefined, independent ? origin : undefined, caption);
+    };
+    if (fresh) void issue("create", original);
+    const delta = [{ insert: "甲乙" }];
+    void issue("edit", { ...original, text: { delta: scenario === "本机仅移动" ? base : delta } },
+      independent ? undefined : { id: original.id, origin, base });
+    if (scenario === "连续续写") void issue("continue", { ...original, text: { delta: [{ insert: "甲乙丁" }] } },
+      { id: original.id, origin, base: delta });
+    await moving;
+    assert.equal(await queue.drain(), true);
+    const conflict = !["外端仅移动", "本机仅移动", "连续续写", "新建后写字"].includes(scenario);
+    assert.deepEqual(checks, [conflict, ...Array(writes.length - 1).fill(false)]);
+    if (fresh) assert.deepEqual(writes.map(w => w.commandId), ["move", "create", "edit"]);
+  });
+}
+
+for (const scenario of ["文字在前", "连线在前", "同容器重打原字", "还改了线宽"]) {
+  test("独立文字带动标签框，确拒重开仍只取回文字 · " + scenario, async t => {
+    const { queue, scene, journal, writes } = fixture(t, request => {
+      if (request.type === "canvas.draw") throw new Error("CONFLICT");
+      scene.project.revision++;
+    });
+    const owner = { id: "owner", type: "text", index: "a1", xywh: "[0,0,100,32]", text: { delta: [{ insert: "甲" }] } };
+    const line = { id: "line", type: "connector", index: "a2", mode: 0, source: { id: owner.id, position: [1, 0.5] },
+      target: { position: [600, 16] }, text: { delta: [{ insert: "标签" }] }, labelXYWH: [325, 6, 50, 20] };
+    const initial = canvasUpdate(undefined, doc => {
+      for (const value of [owner, line]) elements(tree(doc).surface).set(value.id,
+        new Y.Map(Object.entries({ ...value, text: new Y.Text(value.text.delta[0].insert) })));
+    });
+    const encode = bytes => Buffer.from(bytes).toString("base64");
+    const local = new Y.Doc(), other = new Y.Doc();
+    t.after(() => { local.destroy(); other.destroy(); });
+    for (const d of [local, other]) Y.applyUpdate(d, initial.bytes);
+    const rows = elements(tree(local).surface), text = rows.get(owner.id).get("text");
+    const origin = Y.createRelativePositionFromTypeIndex(text, 0, -1).type;
+    const remote = elements(tree(other).surface).get(owner.id).get("text");
+    for (const char of scenario === "同容器重打原字" ? ["丙", "甲"] : ["丙"]) {
+      other.transact(() => { remote.delete(0, 1); remote.insert(0, char); });
+    }
+    const base = queue.scene;
+    base.canvas.state = encode(initial.bytes);
+    base.drawings = [{ id: owner.id, kind: "shape", native: owner }, { id: line.id, kind: "connector", native: line }];
+    scene.drawings = structuredClone(base.drawings);
+    scene.drawings[0].native.text.delta = remote.toDelta();
+    scene.canvas = { state: encode(Y.encodeStateAsUpdate(other)), digest: "b".repeat(64) };
+    const editing = scenario !== "还改了线宽";
+    let pause;
+    queue.publish = async (next, request) => {
+      if (request?.commandId === "move") pause = queue.conflictsWithQueuedText(base, next, new Set(["edit"]), local);
+    };
+    const moving = queue.command({ type: "card.move", id: "a", x: 40, y: 80, expected: "a0", followers: [] }, base, "move");
+    const vector = Y.encodeStateVector(local);
+    text.delete(0, 1);
+    text.insert(0, "乙");
+    rows.get(owner.id).set("xywh", "[0,0,300,32]");
+    rows.get(line.id).set("labelXYWH", [425, 6, 50, 20]);
+    if (!editing) rows.get(line.id).set("strokeWidth", 8);
+    const drawings = [...rows].map(([id, row]) => ({ id, value: { ...row.toJSON(), text: { delta: row.get("text").toDelta() } } }));
+    if (scenario !== "文字在前") drawings.reverse();
+    await queue.command({ type: "canvas.draw", previous: base.canvas.digest,
+      update: encode(Y.encodeStateAsUpdate(local, vector)), drawings }, base, "edit", undefined, origin);
+    await moving;
+    const pending = journal.get("pending:edit");
+    assert.deepEqual(pending.request.drawings, drawings);
+    if (!editing) {
+      assert.equal(pending.textOrigin, undefined);
+      assert.equal(queue.deletedText, undefined);
+      return;
+    }
+    assert.equal(pause, true);
+    assert.deepEqual(pending.textBase, owner);
+    const reopened = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {});
+    reopened.journal = queue.journal;
+    reopened.initialize({ pending: [structuredClone(pending)], copies: [], drafts: [], gestures: [], images: [] });
+    await reopened.retry();
+    assert.equal(reopened.deletedText.linked, true);
+    await reopened.resolveText("keep");
+    assert.equal(reopened.copy(0).draft, "乙");
+    assert.equal(reopened.copy(0).original, remote.toString());
+    assert.deepEqual([...journal.values()][0].request, writes[1]);
+    assert.equal(writes.length, 2);
+  });
+}
+
 for (const scenario of ["首次输入后续写", "清空后重输", "另一对象续写"]) {
   test("形状文字确拒后按原生身份保护后继 · " + scenario, async t => {
     const { queue, journal, scene, writes } = fixture(t, () => { throw new Error("CONFLICT"); });

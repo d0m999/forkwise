@@ -866,7 +866,8 @@ export class Editors {
       this.pendingGestures.add(commandId);
       const prior = this.pendingFrame;
       this.pendingFrame = frame;
-      const entry = gesture.type === "canvas.draw" && gesture.drawings.length === 1 && gesture.drawings[0];
+      const entry = gesture.type === "canvas.draw" && (gesture.drawings.length === 1
+        ? gesture.drawings[0] : gesture.drawings.find(row => row.value?.type === "text"));
       let textOrigin: Y.ID | undefined;
       if (entry && edited?.id === entry.id) textOrigin = edited.origin;
       else if (entry && entry.value?.type === "text") {
@@ -1456,6 +1457,12 @@ export class Editors {
     // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
     if (confirmed) this.pendingGestures.delete(confirmed);
     if (!apply) return;
+    // 退出编辑后文字仍可能在队列中，甚至刚由 settleGesture 收口。保留旧画布和摘要，
+    // 避免把另一端的改写合进本地稿，再把混合结果作为下一次续写的起点。
+    const editor = this.canvas.querySelector("edgeless-text-editor");
+    const editing = editor?.element.id ?? this.caption?.model.id;
+    if (scene.canvas.digest !== old.canvas.digest && (this.pendingGestures.size || this.changed && editing) &&
+        this.queue?.conflictsWithQueuedText(old, scene, this.pendingGestures, this.board.spaceDoc, this.changed ? editing : undefined)) return;
     this.scene = scene;
     for (const card of old.cards) {
       if (scene.cards.some(c => c.id === card.id)) continue;
@@ -1475,8 +1482,6 @@ export class Editors {
     this.directory(scene, settled, command?.type === "body.edit" ? command.id : undefined);
     if (scene.canvas.digest !== old.canvas.digest) {
       // 同源外部改写也会触发 renderComplete。以实际回灌的版本为准，不能当成本地输入。
-      const editor = this.canvas.querySelector("edgeless-text-editor");
-      const editing = editor?.element.id ?? this.caption?.model.id;
       if (editor && this.textSessions.has(editor)) {
         const saved = scene.drawings.find(row => row.id === editing);
         if (saved) this.textSessions.set(editor, saved.native);
