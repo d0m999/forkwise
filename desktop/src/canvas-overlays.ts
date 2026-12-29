@@ -33,6 +33,34 @@ export function clearFeedback(overlay: HTMLElement) {
 const within = (x: number, start: number, end: number) => Math.max(start, Math.min(end, x));
 const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
+// Electron 45 已支持原生文本框的值范围，当前 lib.dom 尚未声明。
+interface TitleEditor extends HTMLTextAreaElement {
+  createValueRange(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void };
+}
+
+function titleEndpoint(edit: TitleEditor) {
+  const at = edit.selectionDirection === "backward" ? edit.selectionStart : edit.selectionEnd;
+  const value = edit.value, style = getComputedStyle(edit);
+  const line = parseFloat(style.lineHeight);
+  // 换行后的折叠范围仍可能指向上一行。末行直接按真实内容高度算，包含尾空行。
+  if (at === value.length) {
+    const bottom = edit.scrollHeight - parseFloat(style.paddingBottom) - edit.scrollTop;
+    return { top: bottom - line, bottom };
+  }
+  let start = at;
+  while (start && value[start - 1] === "\n") start--;
+  if (!start) {
+    const top = parseFloat(style.paddingTop) + at * line - edit.scrollTop;
+    return { top, bottom: top + line };
+  }
+  const range = edit.createValueRange(start, start);
+  try {
+    const box = range.getBoundingClientRect();
+    const top = box.top - edit.getBoundingClientRect().top + (at - start) * line;
+    return { top, bottom: top + box.height };
+  } finally { range.disconnect(); }
+}
+
 // 最近的无交叠位置必在原位、边界或障碍物的一侧。按列合并占用区间，并量出容纳指定宽度时能用的最高空隙。
 export function fitOverlay(bounds: DOMRect, obstacles: DOMRect[], wanted: DOMRect) {
   const { width, height } = wanted;
@@ -167,7 +195,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   const anchors = occupied.filter(rect => !textBoxes.has(rect));
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
   if (controls) {
-    const edit = controls.querySelector<HTMLTextAreaElement>(".card-title-editor");
+    const edit = controls.querySelector<TitleEditor>(".card-title-editor");
     controls.hidden = !selected && !edit;
     if (selected && frame.card) {
       const { card } = frame;
@@ -189,8 +217,23 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
             room = fitOverlay(pane, fixed, minimum);
           }
         }
-        controls.style.width = width + "px";
-        edit.style.maxHeight = Math.max(46, Math.floor(Math.min(bounds.height * .6, room.room))) + "px";
+        const maxHeight = Math.max(46, Math.floor(Math.min(bounds.height * .6, room.room))) + "px";
+        if (controls.style.width !== width + "px" || edit.style.maxHeight !== maxHeight) {
+          // 用户已滚离选区时保持阅读位置。只在尺寸变化时照顾原本可见的活动端。
+          const before = edit.style.maxHeight && edit.value && edit === document.activeElement &&
+            edit.dataset.composing === undefined ? edit.getBoundingClientRect() : undefined;
+          const point = before && titleEndpoint(edit);
+          controls.style.width = width + "px";
+          edit.style.maxHeight = maxHeight;
+          if (before && point && point.bottom > 0 && point.top < before.height && edit.scrollHeight > edit.clientHeight) {
+            const after = edit.getBoundingClientRect();
+            if (before.width !== after.width || before.height !== after.height) {
+              const { top, bottom } = titleEndpoint(edit);
+              if (top < 0) edit.scrollTop += top;
+              else if (bottom > after.height) edit.scrollTop += bottom - after.height;
+            }
+          }
+        }
       } else controls.style.removeProperty("width");
       const widths = Array.from(controls.querySelectorAll("button"), b => b.getBoundingClientRect().width);
       const width = edit ? controls.offsetWidth : Math.ceil(widths.reduce((a, b) => a + b, 2));

@@ -22,7 +22,6 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
 }) {
   const title = useRef<HTMLTextAreaElement>(null);
   const measure = useRef<HTMLTextAreaElement>(null);
-  const composing = useRef(false);
   useLayoutEffect(() => {
     const field = title.current;
     if (!editing || !field) return;
@@ -46,11 +45,11 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
         const ruler = measure.current!;
         ruler.value = value;
         type(value, Math.max(52, ruler.scrollHeight + 2));
-      }} onCompositionStart={() => { composing.current = true; composition(true); }}
-      onCompositionEnd={() => { composing.current = false; composition(false); }}
+      }} onCompositionStart={event => { event.currentTarget.dataset.composing = ""; composition(true); }}
+      onCompositionEnd={event => { delete event.currentTarget.dataset.composing; composition(false); }}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.currentTarget.dataset.composing !== undefined) return;
         if (event.key === "Escape" || event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           done();
@@ -58,9 +57,9 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
       }} onBlur={event => {
         // Chromium 可在 Tab 切走焦点时只发 blur，标题框保留最后一次 input 的值。
         // 输入法候选窗暂时取得系统焦点时，文档内的活动输入框仍未改变。
-        if (composing.current) {
+        if (event.currentTarget.dataset.composing !== undefined) {
           if (document.activeElement === event.currentTarget) return;
-          composing.current = false;
+          delete event.currentTarget.dataset.composing;
           composition(false);
         }
         done();
