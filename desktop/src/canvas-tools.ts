@@ -2,6 +2,7 @@ import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import type { Tooltip } from "@blocksuite/affine-components/tooltip";
+import { tooltipHosts } from "./editor-lifecycle";
 import { createModal, Menu, menu, type MenuSubMenu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
 import { EditPropsStore } from "@blocksuite/affine-shared/services";
 import { ConnectorLIcon } from "@blocksuite/icons/lit";
@@ -303,23 +304,26 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
   return { item: "zoom", ...gap };
 }
 
-const toolbarTips = new WeakMap<HTMLElement, Tooltip>();
+const toolbarTips = new WeakMap<HTMLElement, Map<AbortController, (frame?: Projection) => void>>();
 
-// 原生定位器负责跟随按钮。用实际提示和箭头尺寸在最终占位中让位，不把偏移叠加到下一轮。
 export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
-  const tip = toolbarTips.get(canvas);
-  const portal = tip?.getPortal();
-  if (!tip?.parentElement || !portal?.isConnected) return;
+  toolbarTips.get(canvas)?.forEach(update => update(frame));
+}
+
+// portal 由上游挂到 body，以 (0, 0) 为固定原点。只用当前帧的可用空间决定最终位置。
+function placeTooltip(tip: Tooltip, portal: HTMLDivElement, frame: Projection | undefined) {
+  const button = tip.parentElement;
+  if (!frame || !button?.checkVisibility({ visibilityProperty: true }) || !portal.isConnected) {
+    portal.style.visibility = "hidden";
+    return;
+  }
   const { bounds, occupied, card, header } = frame;
   const obstacles = occupied.slice();
   if (card) obstacles.push(card);
   if (header) obstacles.push(header);
-  const anchor = tip.parentElement.getBoundingClientRect();
+  const anchor = button.getBoundingClientRect();
   const arrow = tip.arrow ? portal.shadowRoot?.querySelector<HTMLElement>(".arrow") : null;
   const origin = portal.getBoundingClientRect();
-  const [dx = 0, dy = 0] = portal.style.translate.split(" ").filter(Boolean).map(parseFloat);
-  origin.x -= dx;
-  origin.y -= dy;
   // 从按钮所在工具栏的上缘向上找空位，箭头不能隔着另一排控件指向按钮。
   const center = anchor.left + anchor.width / 2;
   const inset = (arrow?.offsetWidth ?? 0) / 2;
@@ -327,7 +331,8 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
   let bottom = Math.min(anchor.top, bounds.bottom);
   for (let root = tip.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
     const dock = root.host.matches("edgeless-toolbar-widget") ? frame.dock :
-      root.host.matches("affine-edgeless-zoom-toolbar-widget") ? root.host.getBoundingClientRect() : undefined;
+      root.host.matches("affine-edgeless-zoom-toolbar-widget") ? root.host.getBoundingClientRect() :
+      root.host.matches("fw-connector-toolbar") ? root.querySelector("editor-toolbar")?.getBoundingClientRect() : undefined;
     if (dock && dock.left <= center && center <= dock.right && dock.top <= anchor.top && dock.bottom >= anchor.bottom) {
       bottom = Math.min(bottom, dock.top);
       break;
@@ -357,18 +362,18 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
     const result = place(bounds);
     if (!result.box) {
       portal.dataset.tooltipConflict = JSON.stringify({ missingWidth: result.missingWidth, missingHeight: result.missingHeight });
+      portal.style.visibility = "hidden";
       return;
     }
     slot = result.box;
   }
   delete portal.dataset.tooltipConflict;
   if (arrow) {
-    // 上游会在三角边框生效后重算 left。固定本地起点，避免重复扣除半个箭头宽度。
-    arrow.toggleAttribute("data-aligned", aligned);
     arrow.style.visibility = aligned ? "" : "hidden";
     arrow.style.translate = aligned ? (center - slot.left - inset) + "px" : "";
   }
-  portal.style.translate = `${slot.left - origin.left}px ${slot.top - origin.top}px`;
+  portal.style.translate = `${slot.left}px ${slot.top}px`;
+  portal.style.visibility = "";
 }
 
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
@@ -440,53 +445,23 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     requestAnimationFrame(() => { if (!model.closed) update(); });
   }, { capture: true, signal });
 
-  // 横移时 pointerover 路径可能止于工具栏内部的 ShadowRoot，逐层沿用首次进入时的宿主判断。
-  const hoverOptions = { capture: true, signal };
-  const prepareTooltip = (project: boolean) => function onHover(event: Event) {
-    const path = event.composedPath();
-    for (let i = path.indexOf(event.currentTarget!) - 1; i >= 0; i--) {
-      const node = path[i];
-      if (node instanceof ShadowRoot) {
-        node.addEventListener("pointerover", onHover, hoverOptions);
-        return;
-      }
-      if (!(node instanceof HTMLElement)) continue;
-      const tip = node.querySelector<Tooltip>(":scope > affine-tooltip");
-      // 上游浮层的内联 pointer-events 会盖过提示默认样式。只让普通提示透传点击。
-      if (!tip || tip.allowInteractive) continue;
-      if (!tip.tooltipStyle.cssText) tip.tooltipStyle = css`
-        :host, .affine-tooltip, .arrow { pointer-events: none !important; }
-        :host([data-tooltip-conflict]) { visibility: hidden !important; }
-        .arrow[data-aligned] { left: 0 !important; }
-      `;
-      if (project) {
-        const edge = projections.get(canvas)?.toolsTop ?? Infinity;
-        tip.placement = "top";
-        tip.autoFlip = false;
-        tip.autoShift = true;
-        tip.offsetY = Math.max(6, node.getBoundingClientRect().top - edge + 4);
-        if (toolbarTips.get(canvas) !== tip || !tip.getPortal()?.isConnected) {
-          toolbarTips.set(canvas, tip);
-          // pointerover 先于上游 mouseenter，下一帧才有可量的 portal。
-          requestAnimationFrame(() => {
-            const frame = projections.get(canvas);
-            if (frame && !signal.aborted && toolbarTips.get(canvas) === tip) arrangeTooltip(canvas, frame);
-          });
-        }
-      }
-    }
-  };
-  const toolbarHover = prepareTooltip(true);
-  const connectorHover = prepareTooltip(false);
-  canvas.addEventListener("pointerover", event => {
-    const host = event.target;
-    if (!(host instanceof HTMLElement)) return;
-    if (host.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget")) {
-      host.shadowRoot?.addEventListener("pointerover", toolbarHover, hoverOptions);
-    } else if (host.matches("fw-connector-toolbar")) {
-      host.shadowRoot?.addEventListener("pointerover", connectorHover, hoverOptions);
-    }
-  }, hoverOptions);
+  // 原生提示退场时，新提示可能已挂载。每个 portal 只在自己的存活期接收投影。
+  const tips = new Map<AbortController, (frame?: Projection) => void>();
+  toolbarTips.set(canvas, tips);
+  tooltipHosts.set(canvas, (tip, portal, controller) => {
+    tip.placement = "top";
+    tip.autoFlip = false;
+    portal.style.pointerEvents = "none";
+    const update = (frame = projections.get(canvas)) => placeTooltip(tip, portal, frame);
+    tips.set(controller, update);
+    controller.signal.addEventListener("abort", () => tips.delete(controller), { once: true });
+    return update;
+  });
+  signal.addEventListener("abort", () => {
+    tooltipHosts.delete(canvas);
+    toolbarTips.delete(canvas);
+    for (const controller of tips.keys()) controller.abort();
+  }, { once: true });
 
   const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
   // 工具篮原本会把文字变成跟随鼠标的拖放预览。由实际 click 激活同一个原生文字工具。
@@ -506,7 +481,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     }
     gfx.tool.setTool(TextTool);
   };
-  for (const type of ["mousedown", "touchstart", "click"]) canvas.addEventListener(type, textTool, hoverOptions);
+  for (const type of ["mousedown", "touchstart", "click"]) canvas.addEventListener(type, textTool, { capture: true, signal });
   // 菜单挂在工具篮的 ShadowRoot 中。只在展开期间避让工作台两侧的按钮和随时出现的反馈。
   let menuFrame: number | undefined;
   const placeMenu = () => {

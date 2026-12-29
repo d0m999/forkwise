@@ -5,7 +5,6 @@ export interface Projection {
   occupied: DOMRect[];
   dock: DOMRect | undefined;
   header?: DOMRect;
-  toolsTop: number;
   card?: DOMRect;
   conflicts: { items: string[]; missingWidth: number; missingHeight: number };
   basket?: { missingWidth: number; missingHeight: number };
@@ -106,15 +105,13 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     if (rect?.width && rect.height && overlaps(rect, bounds)) list.push(rect);
     return rect;
   }
-  let toolsTop = bounds.bottom;
   for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button")) {
-    const rect = add(el);
-    if (rect?.height && el.matches(".actions-bar, .connector-style-panel, .service")) toolsTop = Math.min(toolsTop, rect.top);
+    add(el);
   }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
   const basket = projections.get(canvas)?.basket;
   const conflicts: Projection["conflicts"] = { items: [], missingWidth: 0, missingHeight: 0 };
-  const frame: Projection = { bounds, fixed, occupied, dock: add(dock), toolsTop, conflicts };
+  const frame: Projection = { bounds, fixed, occupied, dock: add(dock), conflicts };
   const header = root.querySelector(".topbar[data-compact-topbar=true]")?.getBoundingClientRect();
   if (header?.height) frame.header = header;
   projections.set(canvas, frame);

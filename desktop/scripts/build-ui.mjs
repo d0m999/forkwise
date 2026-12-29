@@ -54,6 +54,14 @@ const lifecycle = new Map([
       "if (!finishing) this.selection.set({\n      elements: [this.element.id],\n      editing: true,"],
   ]],
   ["components/src/tooltip/tooltip.ts", [
+    // 工作台只接管已登记的普通提示。首轮就绘出上游三角形，让定位器量到实际边框。
+    ["let arrowStyles: StyleInfo = {};", `const project = canvasTooltip(this);
+        let arrowStyles: StyleInfo = project && this.arrow ? { left: '0px', ...triangleMap.top } : {};`],
+    ["computePosition: portalRoot => ({", `computePosition: portalRoot => project ? {
+            referenceElement: this.parentElement!,
+            projectTooltip: controller => project(this, portalRoot, controller),
+            autoUpdate: true,
+          } : ({`],
     // 已缓存的提示每次挂载会新建 HoverController。让旧控制器先退订，再移出 Lit 集合。
     ["  getPortal() {", `  override disconnectedCallback() {
     super.disconnectedCallback();
@@ -61,6 +69,12 @@ const lifecycle = new Map([
   }
 
   getPortal() {`],
+  ]],
+  ["components/src/portal/helper.ts", [
+    // 仍由上游 autoUpdate 跟随滚动、尺寸和卸载。两条定位路径互斥。
+    ["const update = () => {", "const projectTooltip = options.projectTooltip?.(abortController);\n  const update = () => {"],
+    ["computePosition(referenceElement, portalRoot, {",
+      "if (projectTooltip) return projectTooltip();\n    computePosition(referenceElement, portalRoot, {"],
   ]],
   ["gfx/connector/src/components/connector-handle.ts", [
     ["viewport.viewportUpdated.subscribe(() => {", "whileConnected(this, () => { const sub = viewport.viewportUpdated.subscribe(() => {"],
@@ -127,7 +141,7 @@ const result = await build({
         if (file === resizeController || file === resizeHandles || file === "gfx/shape/src/text/edgeless-shape-text-editor.ts")
           return { contents, loader: "ts" };
         const helper = JSON.stringify(resolve("src/editor-lifecycle.ts"));
-        return { contents: `import { whileConnected, seniorPage, menuIcon } from ${helper};\n` + contents, loader: "ts" };
+        return { contents: `import { whileConnected, seniorPage, menuIcon, canvasTooltip } from ${helper};\n` + contents, loader: "ts" };
       });
       api.onEnd(result => {
         if (!result.errors.length && pending.size) throw new Error("未加载上游组件 " + [...pending].join(", "));

@@ -1,6 +1,20 @@
 import { DefaultTool } from "@blocksuite/affine-block-surface";
+import type { Tooltip } from "@blocksuite/affine-components/tooltip";
 import type { EdgelessToolbarWidget, SeniorTool } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { html, nothing, type ReactiveControllerHost, type TemplateResult } from "lit";
+
+type TooltipProjector = (tip: Tooltip, portal: HTMLDivElement, controller: AbortController) => () => void;
+export const tooltipHosts = new WeakMap<HTMLElement, TooltipProjector>();
+
+// 在上游创建提示时识别宿主，覆盖工具栏横移及按钮在原指针下重新挂载的情况。
+export function canvasTooltip(tip: Tooltip) {
+  if (tip.allowInteractive) return;
+  for (let root = tip.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+    if (!root.host.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar")) continue;
+    const canvas = root.host.closest<HTMLElement>(".canvas");
+    if (canvas) return tooltipHosts.get(canvas);
+  }
+}
 
 // 菜单中带局部滤镜和裁剪的静态 SVG 改在独立图像中解析，避免 Blink 样式缓存持有菜单。
 // 无滤镜图标继续内联，保留其对宿主主题变量的引用。
