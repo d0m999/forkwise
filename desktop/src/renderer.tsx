@@ -1022,8 +1022,8 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const retry = () => {
     setError("");
-    copyFocus.current = saving.status === "failed" ? queue.current : undefined;
-    void queue.current?.retry().then(() => { if (!queue.current?.paused) setClosed(false); });
+    copyFocus.current = queue.current;
+    void queue.current?.retry({ selectRecoveredCopy: true }).then(() => { if (!queue.current?.paused) setClosed(false); });
   };
   const cancelCommand = async () => {
     const q = queue.current;

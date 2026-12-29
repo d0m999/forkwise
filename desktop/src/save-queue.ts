@@ -871,8 +871,13 @@ export class SaveQueue {
     return { from: this.continuousFrom, through: this.scene.project.revision };
   }
 
-  private async resumeDrafts() {
-    while (this.remaining.length) await this.send(this.remaining.shift()!, true);
+  private async resumeDrafts(selectRecoveredCopy = false) {
+    while (this.remaining.length) {
+      const pending = this.remaining.shift()!;
+      await this.send(pending, true);
+      // 仅用户点击恢复时接续选区。自动回放和取消时的回查都不主动选择。
+      if (selectRecoveredCopy) this.selectSavedCopy(pending);
+    }
     const inputs = [...this.drafts.values(), ...this.gestures.values()].sort((a, b) => a.generation - b.generation);
     for (const input of inputs) {
       if ("commandId" in input) await this.submitGesture(input);
@@ -1033,11 +1038,11 @@ export class SaveQueue {
   }
 
   private selectSavedCopy({ request, copyOf, captionCopy }: Pending) {
-    // 清空时第二项是删除原件。重开回放和取消时的回查不接管选区。
+    // 清空时第二项是删除原件，只选第一项中的新副本。
     if ((copyOf || captionCopy) && request.type === "canvas.draw") this.selectCopy?.(request.drawings[0]!.id);
   }
 
-  async retry() {
+  async retry({ selectRecoveredCopy = false } = {}) {
     if (!this.paused || !this.canRetry) return;
     this.boundary();
     const failure = this.stopped;
@@ -1050,7 +1055,7 @@ export class SaveQueue {
         await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
         this.selectSavedCopy(failure.command);
       }
-      await this.resumeDrafts();
+      await this.resumeDrafts(selectRecoveredCopy);
       await this.refresh();
     }, { recovering: true });
   }

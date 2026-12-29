@@ -253,11 +253,11 @@ test("已存折线两端均无固定位置，按原生折线路径取最近锚�
 });
 
 for (const scenario of ["多项形状", "身份重建", "绑定连线", "仅格式", "原件已删", "文字清空", "读失败", "复核失权",
-  "选择时变版", "同值后分歧", "副本保护失败", "结果未知", "副本丢回执", "副本确拒"]) {
+  "选择时变版", "同值后分歧", "副本保护失败", "结果未知", "副本丢回执", "重开后主动恢复副本", "副本确拒"]) {
   test("形状文字与连线标签的对照和显式取回 · " + scenario, async t => {
     const { queue, journal, scene, writes, states } = fixture(t, request => {
       if (request.commandId === "edit") throw new Error(scenario === "结果未知" ? "ACK_UNKNOWN" : "CONFLICT");
-      if (scenario === "副本丢回执") throw new Error("ACK_UNKNOWN");
+      if (scenario === "副本丢回执" || scenario === "重开后主动恢复副本") throw new Error("ACK_UNKNOWN");
       if (scenario === "副本确拒") throw new Error("CONFLICT");
     });
     const line = scenario === "绑定连线";
@@ -363,7 +363,7 @@ for (const scenario of ["多项形状", "身份重建", "绑定连线", "仅格�
       scene.cards[0].item.pose.x = 300;
     }
     const selected = [];
-    const active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {}, undefined, id => selected.push(id));
+    let active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {}, undefined, id => selected.push(id));
     active.journal = queue.journal;
     active.initialize({ pending: [], copies: [structuredClone(copy)], drafts: [], gestures: [], images: [] });
     for (const mine of saved ? [true, false] : [true]) {
@@ -382,10 +382,20 @@ for (const scenario of ["多项形状", "身份重建", "绑定连线", "仅格�
         assert.equal(journal.size, 1);
         return;
       }
-      if (scenario === "副本丢回执") {
+      if (scenario === "副本丢回执" || scenario === "重开后主动恢复副本") {
+        const count = writes.length;
         assert.equal(selected.includes(id), false);
-        await active.retry();
+        if (scenario === "重开后主动恢复副本") {
+          const pending = journal.get("pending:" + request.commandId);
+          active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, () => {}, undefined, id => selected.push(id));
+          active.journal = queue.journal;
+          active.initialize({ pending: [structuredClone(pending)], copies: [structuredClone(copy)], drafts: [], gestures: [], images: [] });
+          assert.equal(selected.includes(id), false);
+          await active.retry({ selectRecoveredCopy: true });
+        } else await active.retry();
         assert.deepEqual(queries.findLast(query => query.type === "receipt").request, request);
+        assert.equal(writes.length, count);
+        assert.deepEqual(selected.filter(value => value === id), [id]);
       }
       assert.equal(selected.at(-1), id);
       const source = mine ? local : copy.savedCaption;
@@ -610,12 +620,13 @@ for (const scenario of ["本地改固定宽", "外部改固定宽", "本地切�
   });
 }
 
-for (const scenario of ["另存副本", "放弃后取回续写", "断线重开", "副本重开", "旧拒绝记录", "复核断线", "选择时断线",
+for (const scenario of ["另存副本", "放弃后取回续写", "断线重开", "副本重开", "重开后主动恢复副本", "旧拒绝记录", "复核断线", "选择时断线",
   "仅格式", "清空", "同值", "仅其他对象", "初建", "前笔夹带外改", "已排队后继续输入"]) {
   test("同一份原生文字的三方比较 · " + scenario, async t => {
+    const reopenedCopy = scenario === "副本重开" || scenario === "重开后主动恢复副本";
     const { queue, journal, scene, writes, states } = fixture(t, request => {
       if (request.commandId === "edit") throw new Error("CONFLICT");
-      if (scenario === "断线重开" || scenario === "副本重开") throw new Error("ACK_UNKNOWN");
+      if (scenario === "断线重开" || reopenedCopy) throw new Error("ACK_UNKNOWN");
       if (request.commandId === "move") scene.project.revision++; // 移卡之后、读回之前又提交了一次外改
     });
     const original = { id: "old", type: "text", index: "a1", xywh: "[0,0,400,55]", text: { delta: [{ insert: "甲" }] } };
@@ -762,21 +773,23 @@ for (const scenario of ["另存副本", "放弃后取回续写", "断线重开",
     assert.equal(items.size, 2);
     assert.deepEqual(items.get(original.id).get("text").toDelta(), saved.text.delta);
     assert.deepEqual(items.get(copy.drawings[0].id).get("text").toDelta(), intent);
-    if (scenario === "断线重开" || scenario === "副本重开") {
+    if (scenario === "断线重开" || reopenedCopy) {
       assert.equal(states.at(-1).error, "ACK_UNKNOWN");
       assert.deepEqual(selected, []);
-      if (scenario === "副本重开") {
+      if (reopenedCopy) {
         active = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state),
           undefined, id => selected.push(id));
         active.journal = queue.journal;
         active.initialize({ pending: structuredClone([...journal.values()]), gestures: [], drafts: [], images: [], copies: [] });
+        assert.deepEqual(selected, []);
       }
       window.forkwise.readResearch = async query => {
         if (query.type !== "receipt") return read(query);
         assert.deepEqual(query.request, copy);
         return { projectId: "p", commandId: copy.commandId, revision: 2 };
       };
-      await active.retry();
+      if (scenario === "重开后主动恢复副本") await active.retry({ selectRecoveredCopy: true });
+      else await active.retry();
       assert.equal(writes.length, 2);
     }
     assert.deepEqual(selected, scenario === "副本重开" ? [] : [copy.drawings[0].id]);
