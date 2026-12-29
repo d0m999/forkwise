@@ -276,7 +276,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     structure.observe(root, { childList: true, attributes: true, attributeFilter: ["style"] });
     structure.observe(canvas, { childList: true });
     const changes = new MutationObserver(records => {
-      if (!root.querySelector(".card-tools,.title-anchor,.feedback")) return;
+      if (!root.querySelector(".card-tools,.title-anchor,.feedback,.placement")) return;
       if (records.some(r => r.target instanceof Element &&
           r.target.matches("fw-reference-card, .reference-card, .reference-card strong, edgeless-selected-rect"))) measure();
     });

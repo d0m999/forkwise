@@ -7,8 +7,25 @@ export interface Projection {
   header?: DOMRect;
   toolsTop: number;
   card?: DOMRect;
+  conflicts: { items: string[]; missingWidth: number; missingHeight: number };
+  basket?: { missingWidth: number; missingHeight: number };
 }
 export const projections = new WeakMap<HTMLElement, Projection>();
+// 工具篮随原生菜单逐帧定位。变更它的报告时仍保留本次投影的其他冲突。
+export function reportOverlays(canvas: HTMLElement, frame: Projection, basket?: Projection["basket"]) {
+  if (basket) frame.basket = basket;
+  else delete frame.basket;
+  const { items, missingWidth, missingHeight } = frame.conflicts;
+  if (!items.length && !basket) {
+    delete canvas.dataset.overlayConflict;
+    return;
+  }
+  const value = JSON.stringify(basket ? { items: [...items, "basket"],
+    missingWidth: Math.max(missingWidth, basket.missingWidth),
+    missingHeight: Math.max(missingHeight, basket.missingHeight) } : frame.conflicts);
+  if (canvas.dataset.overlayConflict !== value) canvas.dataset.overlayConflict = value;
+}
+
 export function clearFeedback(overlay: HTMLElement) {
   for (const property of ["left", "top", "bottom", "transform", "max-height", "max-width"]) overlay.style.removeProperty(property);
 }
@@ -61,12 +78,14 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     return rect;
   }
   let toolsTop = bounds.bottom;
-  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button, .placement")) {
+  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button")) {
     const rect = add(el);
     if (rect?.height && el.matches(".actions-bar, .connector-style-panel, .service")) toolsTop = Math.min(toolsTop, rect.top);
   }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
-  const frame: Projection = { bounds, fixed, occupied, dock: add(dock), toolsTop };
+  const basket = projections.get(canvas)?.basket;
+  const conflicts: Projection["conflicts"] = { items: [], missingWidth: 0, missingHeight: 0 };
+  const frame: Projection = { bounds, fixed, occupied, dock: add(dock), toolsTop, conflicts };
   const header = root.querySelector(".topbar[data-compact-topbar=true]")?.getBoundingClientRect();
   if (header?.height) frame.header = header;
   projections.set(canvas, frame);
@@ -76,7 +95,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   const floating = canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar");
   const toolbarOpen = floating?.hasAttribute("data-open");
   const connector = toolbarOpen && floating?.querySelector('[data-testid="draw-connector"], [data-connector-delete]');
-  const conflicts: { items: string[]; missingWidth: number; missingHeight: number } = { items: [], missingWidth: 0, missingHeight: 0 };
+  const placement = root.querySelector<HTMLElement>(".placement");
   function report(item: string, gap: { missingWidth: number; missingHeight: number }) {
     conflicts.items.push(item);
     conflicts.missingWidth = Math.max(conflicts.missingWidth, gap.missingWidth);
@@ -85,7 +104,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   const cards: DOMRect[] = [];
   const textBoxes = new Set<DOMRect>();
   let selected: DOMRect | undefined;
-  if (controls || feedback || connector) {
+  if (controls || feedback || connector || placement) {
     for (const card of canvas.querySelectorAll<HTMLElement>(".reference-card")) {
       const rect = card.getBoundingClientRect();
       if (!rect.width || !rect.height || !overlaps(rect, bounds)) continue;
@@ -112,6 +131,20 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     for (const handles of scope.querySelectorAll("edgeless-connector-handle, edgeless-auto-complete")) {
       for (const node of (handles.shadowRoot ?? handles).querySelectorAll(".line-controller:not(.line-controller-hidden), .edgeless-auto-complete-arrow")) add(node, occupied);
     }
+  }
+  if (placement) {
+    // 提示允许点击穿透，仍须避开实际字行。先扣掉上轮位移，再按原布局找最近空位。
+    const wanted = placement.getBoundingClientRect();
+    const [dx = 0, dy = 0] = placement.style.translate.split(" ").filter(Boolean).map(parseFloat);
+    wanted.x -= dx;
+    wanted.y -= dy;
+    let result = fitOverlay(bounds, [...occupied, ...cards], wanted);
+    if (!result.box) result = fitOverlay(bounds, occupied, wanted);
+    const slot = result.box;
+    if (!slot) report("placement", result);
+    placement.style.visibility = slot ? "" : "hidden";
+    placement.style.translate = slot ? `${slot.x - wanted.x}px ${slot.y - wanted.y}px` : "";
+    if (slot) { fixed.push(slot); occupied.push(slot); }
   }
   if (floating && connector) {
     // 形状快连与选线浮栏共用宿主。保留上游跟随选区的 transform，只用 translate 避让。
@@ -227,7 +260,6 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       occupied.push(slot);
     } else menu.dispatchEvent(new Event("fw-menu-unavailable"));
   }
-  if (conflicts.items.length) canvas.dataset.overlayConflict = JSON.stringify(conflicts);
-  else delete canvas.dataset.overlayConflict;
+  reportOverlays(canvas, frame, basket);
   return frame;
 }

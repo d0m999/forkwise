@@ -19,11 +19,15 @@ export interface ImageImport {
   block: string;
   ticket: string;
 }
+export type TextSnapshot = Record<string, unknown> & {
+  xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
+};
 export interface Revisions { from: number; through: number }
 // 已结束、尚未构造最终请求的画布操作。原生变化可能带有前一笔尚未确认的时钟。
 export interface Gesture {
   commandId: string;
   textOrigin?: Y.ID;
+  textBase?: TextSnapshot | null;
   generation: number;
   op: Extract<Operation, { type: "card.move" | "canvas.draw" }>;
   base: {
@@ -39,7 +43,9 @@ export interface Pending {
   request: Command;
   // 仅存于本地恢复槽。原生文字被删又恢复时，画布编号相同，Y.Text 身份已不同。
   textOrigin?: Y.ID;
-  // 服务已明确拒绝，须读取权威画布才能区分普通冲突与同编号重建。
+  // null 表示创建时没有原件，旧记录缺字段时不能从重开的权威画布猜基版。
+  textBase?: TextSnapshot | null;
+  // 服务已明确拒绝，须读取权威画布才能区分普通冲突、内容分歧与同编号重建。
   textConflict?: true;
   // 服务明确拒绝既有文字的修改，原请求仍用于比较和恢复，不能当未知结果重发。
   deletedText?: true;
@@ -48,14 +54,19 @@ export interface Pending {
   draft?: Draft;
   revisions?: Revisions;
 }
-export interface SavedCopy {
+export type SavedCopy = {
+  text: TextSnapshot;
+  savedText: TextSnapshot;
+  request: Command;
+  time: number;
+} | {
   draft: Draft;
   saved: string;
   hasSaved?: boolean;
   request?: Command;
   originalDraft?: Draft;
   time: number;
-}
+};
 
 // 独立于研究主库，保留原卡输入和发出的完整请求。只有事务提交才算保护成功。
 const database = openDB("forkwise-recovery", 1, {

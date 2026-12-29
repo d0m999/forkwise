@@ -33,7 +33,7 @@ import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
 import { decodeBytes, editorPage, encodeBytes, projectDrawings, textDeleted, tree } from "./blocks";
 import { followerVersions, type BodyView, type CardIndex, type Command, type Operation, type Research, type Upload } from "./commands";
-import { errorCode, type BoardFrame, type SaveQueue } from "./save-queue";
+import { errorCode, sameText, type BoardFrame, type SaveQueue } from "./save-queue";
 import type { Draft, ImageImport } from "./recovery";
 import type { Travel } from "./bridge";
 import { editorScheme } from "./preferences";
@@ -168,9 +168,10 @@ function contains(element: Element | null, event: MouseEvent) {
   const rect = element?.getBoundingClientRect();
   return !!rect && rect.left <= event.clientX && event.clientX < rect.right && rect.top <= event.clientY && event.clientY < rect.bottom;
 }
+const toolControls = "button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete," +
+  "edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar,affine-toolbar-widget";
 function toolHit(event: MouseEvent) {
-  return event.composedPath().some(e => e instanceof Element &&
-    e.matches("button,input,textarea,[contenteditable=true],.handle,.resize,.rotate,edgeless-auto-complete,edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar,affine-toolbar-widget"));
+  return event.composedPath().some(e => e instanceof Element && e.matches(toolControls));
 }
 function externalControl(target: EventTarget | null) {
   return target instanceof Element && !target.closest("editor-host") &&
@@ -218,7 +219,7 @@ export class Editors {
   private pan: Pan | undefined;
   private lastDrag: { x: number; y: number } | undefined;
   private discardClick = false;
-  private placementPoint: { x: number; y: number } | undefined;
+  private placementPoint: { x: number; y: number; pointerId: number } | undefined;
 
   constructor(private canvas: HTMLElement, private paper: HTMLElement, private events: EditHost,
     clipboard: CanvasClipboard, private queue?: SaveQueue) {
@@ -379,7 +380,8 @@ export class Editors {
       });
     });
     if (this.scene) {
-      guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool);
+      guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool,
+        active => !this.composing && paper.contains(active));
       const added = this.gfx.surface?.elementAdded.subscribe(({ id, local }) => {
         if (local && this.held && tool.currentToolName$.peek() === "connector") this.draftLine = id;
       });
@@ -412,7 +414,7 @@ export class Editors {
       // 显式换工具取消待放置的卡片。空格和中键只是临时平移，松开后仍可放置。
       const stop = effect(() => {
         const { toolType, options } = tool.currentToolOption$.value;
-        if (!toolType || toolType === DefaultTool || !this.events.placement()) return;
+        if (!toolType || toolType === DefaultTool) return;
         if (toolType === PanTool && (this.gfx.keyboard.spaceKey$.peek() || options?.panning)) return;
         this.events.cancelPlacement();
       });
@@ -609,13 +611,20 @@ export class Editors {
       // 新建或仍存在的文字继续编辑，前一笔回执不能提前结束本笔。
       if (next) {
         const previous = this.scene?.drawings.find(row => row.id === id);
-        const created = confirmed?.type === "canvas.draw" && confirmed.drawings.some(row => row.id === id && row.value?.type === "text");
-        if (!previous && !created) return true;
+        const accepted = confirmed?.type === "canvas.draw" ? confirmed.drawings.find(row => row.id === id)?.value : undefined;
+        const baseline = accepted?.type === "text" ? accepted : previous?.native;
+        if (!baseline) return true;
         const current = next.drawings.find(row => row.id === id);
         if (current) {
           if (current.versionId === previous?.versionId) return true;
           const origin = textIdentity(editor.element.text);
-          if (!origin || !textDeleted(next.canvas.state, origin)) return true;
+          if (!origin || !textDeleted(next.canvas.state, origin)) {
+            if (!this.changed || sameText(baseline, current.native)) return true;
+            // 先按原摘要交出完整本地稿。把两份同源增量合到脏文档会产生用户没写过的第三稿。
+            this.finishText(editor, false);
+            this.events.restoreCanvas();
+            return false;
+          }
         }
       }
       this.finishText(editor, false);
@@ -786,7 +795,7 @@ export class Editors {
         this.discardClick = true;
         title.blur();
         this.gfx.selection.clear();
-      } else this.placementPoint = { x, y };
+      } else this.placementPoint = { x, y, pointerId: event.pointerId };
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -829,6 +838,17 @@ export class Editors {
         Math.hypot(event.clientX - this.lastDrag.x, event.clientY - this.lastDrag.y) > 4) {
       this.discardClick = true;
       this.placementPoint = undefined;
+    }
+    // 触控会把抬手事件送回按下节点。重排后必须按屏幕实际命中复核，不能命中卡片还补建。
+    if (this.placementPoint?.pointerId === event.pointerId) {
+      const { clientX, clientY } = event;
+      const target = document.elementFromPoint(clientX, clientY);
+      if (!this.canvas.contains(target) || target?.closest(toolControls) ||
+          this.gfx.getElementByPoint(...this.gfx.viewport.toModelCoordFromClientCoord([clientX, clientY]))) {
+        this.placementPoint = undefined;
+        this.discardClick = true;
+        event.stopImmediatePropagation();
+      }
     }
     if (this.blockedPointer === event.pointerId) {
       // 上游在 pointerup 合成 click，不能把这次抬手配到上一次按下。

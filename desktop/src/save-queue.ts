@@ -1,19 +1,24 @@
 import * as Y from "yjs";
+import isEqual from "lodash-es/isEqual";
 import { MAX_COMMAND } from "./bridge";
 import { bodyDetails, children, decodeBytes, editableTables, editorPage, elements, encodeBytes, nextIndex, projectBody, projectDrawing, textDeleted, tree } from "./blocks";
 import { movedLabels, rebaseDrawingLabels } from "./connector-labels";
 import { connectorVersions, Endpoint, followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
 import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
-  type Revisions, type SavedCopy } from "./recovery";
+  type Revisions, type SavedCopy, type TextSnapshot } from "./recovery";
 
 export type SaveStatus = "saved" | "saving" | "failed" | "conflict" | "recover" | "denied";
 export type BoardFrame = { cards: Map<string, string>; drawings: Map<string, Record<string, unknown>> };
 export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string;
   originalReadOnly?: boolean; draftReadOnly?: boolean };
 const cardKey = (card: string, kind: string) => kind + ":" + card;
-export type TextSnapshot = Record<string, unknown> & {
-  xywh: string; text: { delta: Array<{ insert: string; attributes?: Record<string, unknown> }> };
-};
+export type { TextSnapshot } from "./recovery";
+
+// 姿态、层级与自动换行产生的尺寸变化不等于改写文字。分段属性也是内容的一部分。
+export function sameText(a: Record<string, unknown>, b: Record<string, unknown>) {
+  return ["text", "fontSize", "fontFamily", "fontWeight", "fontStyle", "color", "textAlign"]
+    .every(key => isEqual(a[key], b[key]));
+}
 
 function textCopy(scene: Research, value: TextSnapshot, remove?: string) {
   const doc = new Y.Doc();
@@ -66,6 +71,7 @@ export class SaveQueue {
   private block = "";
   private outstanding = 0;
   private copies: SavedCopy[] = [];
+  private restoringTextCopy = false;
   private conflict: { version: string; state: string; readOnly: boolean; fromCopy?: boolean } | undefined;
   private unrecovered = false;
   private revoked = false;
@@ -110,6 +116,12 @@ export class SaveQueue {
   copy(index: number) {
     const value = this.copies[index];
     if (!value) return;
+    if ("text" in value) {
+      const describe = (entry: TextSnapshot) => entry.text.delta.map(run => run.insert).join("");
+      return { card: value.text.id as string, kind: "text" as const, time: value.time, hasSaved: true,
+        draft: describe(value.text), original: describe(value.savedText), text: value.text, savedText: value.savedText,
+        draftReadOnly: false, originalReadOnly: false };
+    }
     return { card: value.draft.card, kind: value.draft.kind, time: value.time,
       hasSaved: value.hasSaved ?? !!value.saved, ...this.comparison(value.saved, value.draft, true) };
   }
@@ -157,7 +169,7 @@ export class SaveQueue {
   get canCancelCommand() {
     const failure = this.stopped;
     if (failure?.gesture) return true;
-    if (this.settlingDeletion || !failure?.command || failure.command.deletedText ||
+    if (this.settlingDeletion || !failure?.command || failure.command.deletedText || failure.textReviewed !== undefined ||
         failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
       failure.command.request.type === "card.move" && failure.error === "INVALID_SIZE" ||
@@ -171,13 +183,13 @@ export class SaveQueue {
     const intent = this.textIntent();
     if (!intent) return;
     const saved = this.scene.drawings.find(row => row.id === intent.source);
-    if (intent.value || saved) return { ...intent, saved, savedText: saved?.native as TextSnapshot | undefined,
+    if (intent.value || saved) return { ...intent, saved, diverged: !!saved && !!this.stopped.command?.textConflict, savedText: saved?.native as TextSnapshot | undefined,
       linked: !!connectorVersions(this.scene.drawings, intent.source).length };
   }
 
   private textIntent() {
     const pending = this.stopped?.command;
-    if (!pending?.deletedText || pending.request.type !== "canvas.draw") return;
+    if (!(pending?.deletedText || pending?.textConflict) || pending.request.type !== "canvas.draw") return;
     const item = pending.request.drawings[0]!;
     const source = pending.copyOf?.id ?? item.id;
     let value = pending.copyOf?.clear ? null : pending.copyOf ? { ...item.value, id: source, xywh: pending.copyOf.xywh } : item.value;
@@ -197,8 +209,9 @@ export class SaveQueue {
     for (const id of intent.gestures) this.gestures.delete(id);
   }
 
-  private async reviewDeletedText() {
+  private async reviewText() {
     const failure = this.stopped!;
+    // 复核中及读回中断时，只能重试，不能通过普通放弃清槽。
     failure.textReviewed = false;
     await this.refresh();
     const intent = this.textIntent()!;
@@ -215,7 +228,9 @@ export class SaveQueue {
   async resolveText(choice: "copy" | "keep" | "clear") {
     const deleted = this.deletedText, failure = this.stopped;
     if (!deleted || !failure) return;
-    if (choice === "copy" ? !deleted.value : deleted.value || !deleted.saved || choice === "clear" && deleted.linked) return;
+    if (choice === "copy" && !deleted.value) return;
+    if (choice === "keep" && (!deleted.saved || deleted.value && !deleted.diverged)) return;
+    if (choice === "clear" && (deleted.value || !deleted.saved || deleted.linked)) return;
     await this.enqueue(async () => {
       try {
         // 重新出现的原件可能又被编辑或接上了连线。先核对用户比较过的版本及姿态。
@@ -226,7 +241,13 @@ export class SaveQueue {
         if (current?.versionId !== seen?.versionId || current?.item?.versionId !== seen?.item?.versionId ||
             choice === "clear" && connectorVersions(this.scene.drawings, deleted.source).length) throw new Error("CONFLICT");
         failure.textReviewed = true;
-        if (choice === "keep") await this.retireText(deleted);
+        if (choice === "keep" && deleted.value) {
+          // 放弃本次写入，仍可在恢复副本中取回两侧原稿。保留和清槽必须同成同败。
+          const copy = { text: deleted.value, savedText: deleted.savedText!, request: deleted.request, time: Date.now() };
+          await this.journal.put("copy:" + crypto.randomUUID(), copy, deleted);
+          for (const id of deleted.gestures) this.gestures.delete(id);
+          this.copies.unshift(copy);
+        } else if (choice === "keep") await this.retireText(deleted);
         else {
           // 确认清空时以当前权威原件制作副本。新建和删除属于同一命令、同一撤销步。
           const value = deleted.value ?? current!.native as TextSnapshot;
@@ -363,6 +384,7 @@ export class SaveQueue {
   }
   private async reportFailure(state: SaveState) {
     const pending = this.stopped?.command;
+    let savedText: Record<string, unknown> | undefined;
     if (state.error === "CONFLICT" && pending?.textConflict && pending.textOrigin && pending.request.type === "canvas.draw") {
       try {
         const id = pending.request.drawings[0]!.id;
@@ -372,6 +394,10 @@ export class SaveQueue {
           pending.deletedText = true;
           delete pending.textConflict;
           await this.journal.put(pendingSlot(pending.request), pending);
+        } else if (target?.native.type === "text" && pending.textBase !== null &&
+            (!pending.textBase || !sameText(pending.textBase, target.native))) {
+          // 旧确拒记录没有基版，只比较能证明的两侧，不能直接放弃仍有差异的本地稿。
+          savedText = target.native;
         }
       } catch (error) {
         const code = errorCode(error);
@@ -384,9 +410,12 @@ export class SaveQueue {
       await this.beforeFailure();
       await Promise.all(this.protected);
     }
-    // 权威删除合并到本地 Y.Doc 时会清空原 Y.Text。先收口回执期间的续写，再发布删除。
-    if (this.stopped?.command?.deletedText && (state.error === "TEXT_DELETED" || state.error === "CONFLICT")) {
-      try { await this.reviewDeletedText(); return; }
+    // 收口后用最新连续输入比较，避免把同值、仅位置变化或初建当成双方改写。
+    const intent = savedText && this.textIntent();
+    const diverged = savedText && intent && (!intent.value ||
+      (!pending?.textBase || !sameText(intent.value, pending.textBase)) && !sameText(intent.value, savedText));
+    if (diverged || this.stopped?.command?.deletedText && (state.error === "TEXT_DELETED" || state.error === "CONFLICT")) {
+      try { await this.reviewText(); return; }
       catch (error) {
         const code = errorCode(error);
         state = { status: code === "DENIED" || code === "ACTIVATION_CHANGED" ? "denied" : "failed", error: code };
@@ -536,6 +565,11 @@ export class SaveQueue {
       base: { revision: base.project.revision, digest: base.canvas.digest,
         pose: op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item.versionId : undefined },
     };
+    if (textOrigin && op.type === "canvas.draw" && op.drawings.length === 1) {
+      const id = op.drawings[0]!.id;
+      const original = prior ? prior.drawings.get(id) : base.drawings.find(row => row.id === id)?.native;
+      gesture.textBase = original?.type === "text" ? original as TextSnapshot : null;
+    }
     // 按下时的卡片尺寸与另一端位置可能在回执到达后改变。只保存几何，绑定、文字及偏移要等前笔确认。
     if (this.outstanding || this.paused || op.type === "card.move" && op.followers.length) {
       const item = op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item : undefined;
@@ -642,7 +676,7 @@ export class SaveQueue {
     }
     const request: Command = { ...this.scope, commandId, ...op };
     await this.send({ request, ...(continuous && { revisions: this.revisions() }),
-      ...(gesture.textOrigin && { textOrigin: gesture.textOrigin }) });
+      ...(gesture.textOrigin && { textOrigin: gesture.textOrigin }), ...(gesture.textBase !== undefined && { textBase: gesture.textBase }) });
   }
 
   private revisions(): Revisions {
@@ -812,7 +846,7 @@ export class SaveQueue {
     return this.enqueue(async () => {
       if (failure?.command?.deletedText) {
         this.stopped = failure;
-        await this.reviewDeletedText();
+        await this.reviewText();
         if (this.paused) return;
       } else if (failure?.command && (!failure.unsent || failure.legacy)) {
         await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
@@ -891,7 +925,23 @@ export class SaveQueue {
 
   async compareCopy(index: number, mine: boolean) {
     const copy = this.copies[index];
-    if (!copy || (!mine && !(copy.hasSaved ?? !!copy.saved)) || !await this.drain()) return;
+    if (!copy) return;
+    if ("text" in copy) {
+      // 在第一次等待之前接收本次恢复，连点不能排入第二个新对象。
+      if (this.restoringTextCopy) return;
+      this.restoringTextCopy = true;
+      try {
+        if (!await this.drain()) return;
+        const value = mine ? copy.text : copy.savedText;
+        await this.enqueue(async () => {
+          await this.refresh();
+          const request = { ...this.scope, commandId: crypto.randomUUID(), ...textCopy(this.scene, value) };
+          await this.send({ request, copyOf: { id: value.id as string, xywh: value.xywh } });
+        });
+      } finally { this.restoringTextCopy = false; }
+      return;
+    }
+    if (!mine && !(copy.hasSaved ?? !!copy.saved) || !await this.drain()) return;
     const draft: Draft = { ...copy.draft, state: mine ? copy.draft.state : copy.saved, uploads: [] };
     return this.compareRecovery(draft, mine ? copy.draft.uploads : []);
   }

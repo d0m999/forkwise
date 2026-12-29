@@ -78,6 +78,18 @@ function segmentStyles(runs: TextSnapshot["text"]["delta"] | undefined, t: Trans
   }).join("");
 }
 
+function TextDetails({ value, t }: { value: TextSnapshot; t: Translate }) {
+  const segments = segmentStyles(value.text.delta, t);
+  return <>
+    <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
+      value.fontSize, value.fontWeight, textStyleValue(value.color, t), value.textAlign,
+    ].join(" / ")}</p>
+    <p>{t("字体、字形", "Font, style")} · {String(value.fontFamily ?? "Inter").replace(/^blocksuite:surface:/, "")} / {String(value.fontStyle ?? "normal")}</p>
+    {segments && <pre>{t("分段格式", "Segment formatting")} · {segments}</pre>}
+    <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
+  </>;
+}
+
 function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
   const { t, toolLocked, setToolLocked } = prefs;
@@ -113,7 +125,11 @@ function Workbench({ root }: { root: HTMLElement }) {
   const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
-  const pendingSpot = useRef<object | undefined>(undefined);
+  const pendingSpot = useRef<{ claimFocus: boolean } | undefined>(undefined);
+  function releaseSpotFocus() {
+    // 新输入只交接界面。已接受且仍在等前置保存的落点也会按原坐标提交。
+    if (pendingSpot.current) pendingSpot.current.claimFocus = false;
+  }
   function cancelPlacement() {
     pendingSpot.current = undefined;
     setPlacement(false);
@@ -250,6 +266,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   }
 
   async function reveal(id: string, fromCard = false, follow = false) {
+    if (!follow) releaseSpotFocus();
     const editor = host.current, q = queue.current;
     await pendingImage.current;
     if (!editor || host.current !== editor) return;
@@ -328,14 +345,15 @@ function Workbench({ root }: { root: HTMLElement }) {
   async function create(x: number, y: number) {
     const q = queue.current;
     if (!q || pendingSpot.current || !latest.current.placement || switching.current.load) return;
-    const spot = pendingSpot.current = {};
+    const spot = { claimFocus: true };
+    pendingSpot.current = spot;
     try {
       // 等待期间只保留按下时的世界坐标。切换研究和显式取消同步撤回未发出的落点。
       if (!await drain() || pendingSpot.current !== spot || q !== queue.current) return;
       if (!latest.current.toolLocked) setPlacement(false);
       const id = crypto.randomUUID(), group = crypto.randomUUID();
       await q.command({ type: "card.create", id, group, x, y });
-      if (q.paused || pendingSpot.current !== spot || q !== queue.current) return;
+      if (q.paused || !spot.claimFocus || pendingSpot.current !== spot || q !== queue.current) return;
       host.current?.resetTool();
       host.current?.choose(id);
       setSelected(id);
@@ -361,6 +379,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     const editor = new Editors(canvas.current!, paper.current!, {
       original: setOriginal,
       select(id, line, element) {
+        if (id || element) releaseSpotFocus();
         setSelected(id);
         setDrawing(element);
         // 并排时选线直接用原生浮栏。取消后只保留一行新建样式，沿用原来的新建值。
@@ -890,6 +909,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     unavailable: t("无法打开工作台，请检查目录权限或关闭其他实例后重试", "Cannot open workspace. Check permissions or close other instances."),
   };
   const onView = (pane: "canvas" | "page" | "split") => {
+    releaseSpotFocus();
     queue.current?.boundary();
     setTogether(pane === "split" || together && layout.narrowBoard && !!writing);
     if (pane === "canvas") { setFind(undefined); showMain("canvas"); return; }
@@ -901,6 +921,8 @@ function Workbench({ root }: { root: HTMLElement }) {
     else setLookup("page");
   };
   const begin = () => {
+    // 再次明确选择建卡时，允许下一次独立落点在原命令之后排队。
+    pendingSpot.current = undefined;
     mainInput("canvas");
     host.current?.placeCard();
     setPlacement(true);
@@ -925,6 +947,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   };
   const go = (id: string) => {
     if (!scene?.cards.some(c => c.id === id)) return;
+    releaseSpotFocus();
     if (writing !== id || !showPage) {
       if (writing && writing !== id) setReading({ back: [readingPoint(writing), ...reading.back], forward: [] });
       void reveal(id);
@@ -1044,6 +1067,11 @@ function Workbench({ root }: { root: HTMLElement }) {
     if (copyIndex === undefined || !queue.current) return;
     const q = queue.current;
     try {
+      if (copy?.kind === "text") {
+        setCopyIndex(undefined);
+        await q.compareCopy(copyIndex, mine);
+        return;
+      }
       const result = await q.compareCopy(copyIndex, mine);
       if (q !== queue.current) return;
       if (result === "readOnly" && target) setCopyTarget({ version: target.body.versionId, status: "readOnly" });
@@ -1099,6 +1127,12 @@ function Workbench({ root }: { root: HTMLElement }) {
       <button className="exit-focus" aria-label={t("退出专注模式", "Exit focus mode")} onClick={() => setFocus(false)}><Minimize2 /></button>
     </div>}
     <div className="panes" data-split={split} data-focus={focus}
+      onFocusCapture={event => {
+        if (event.target.closest(".codex .ProseMirror, .affine-page-viewport")) releaseSpotFocus();
+      }}
+      onInputCapture={event => {
+        if ((event.target as Element).closest(".codex, .paper")) releaseSpotFocus();
+      }}
       onKeyDownCapture={event => {
         if (event.key === "Tab" || (event.target as Element).closest("dialog,[role=separator],.chat-mode")) return;
         if ((event.target as Element).closest(".codex")) setChatActive(true);
@@ -1126,7 +1160,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         style={{ width: canvasWidth }} data-snap={snap} data-placement={placement} data-empty={!scene}
         onPointerDownCapture={() => { mainInput("canvas"); setToolBlocked(false); }}/>
       <section className="paper" aria-label={t("写字板", "Writing board")} hidden={!showPage} inert={!showPage}
-        style={{ width: boardWidth }} onPointerDownCapture={() => mainInput("page")}>
+        style={{ width: boardWidth }} onPointerDownCapture={() => { releaseSpotFocus(); mainInput("page"); }}>
         <header data-narrow={boardWidth < 430}>
           <div className="writing-actions">
             <button aria-label={t("卡片列表", "Card list")} onClick={() => setLookup("page")}><NotebookPen /></button>
@@ -1196,7 +1230,11 @@ function Workbench({ root }: { root: HTMLElement }) {
         <div className="affine-page-viewport" ref={paper} onScroll={rememberReading} hidden={!written || !!readOnly} tabIndex={-1}/>
       </section>
       <aside className="codex" aria-label="Codex" hidden={!chatVisible} inert={!chatVisible} style={{ width: chatWidth }}
-        onPointerDownCapture={event => { if (!(event.target as Element).closest(".chat-mode")) setChatActive(true); }}
+        onPointerDownCapture={event => {
+          if ((event.target as Element).closest(".chat-mode")) return;
+          releaseSpotFocus();
+          setChatActive(true);
+        }}
         onInputCapture={() => setChatActive(true)}>
         <Draft key={scope} ref={draft} cards={scene?.cards ?? []} open={go} project={scene?.project.id ?? ""}
           missing={() => setNotice(t("这张卡已删除", "This card has been deleted."))}
@@ -1292,6 +1330,7 @@ function Workbench({ root }: { root: HTMLElement }) {
         const card = scene.cards.find(item => item.id === row.cardId);
         if (!card) return;
         const editor = host.current;
+        releaseSpotFocus();
         if (editor) pendingLocation.current = { editor, card };
         setLookup(undefined);
         showMain("canvas");
@@ -1372,7 +1411,7 @@ function Workbench({ root }: { root: HTMLElement }) {
           returnTextFocus.current = undefined;
           if (source === queue.current && !switching.current.load && !denied && button.checkVisibility() &&
               !document.querySelector("dialog:modal, #project-navigation[aria-modal=true]")) button.focus();
-        }} onClick={() => setSaving({ status: "failed", error: "TEXT_DELETED" })}>
+        }} onClick={() => setSaving({ status: "failed", error: saving.error })}>
           {t("恢复独立文字草稿", "Recover text draft")}</button>}
         {(error || creationError || notice) && <button aria-label={t("关闭", "Close")}
           onMouseDown={event => event.preventDefault()}
@@ -1388,28 +1427,25 @@ function Workbench({ root }: { root: HTMLElement }) {
           { label: t("已保存的独立文字", "Saved text"), value: deletedText.savedText, empty: t("原文字已删除", "Original text deleted") },
           { label: t("我的独立文字", "My text"), value: deletedText.value, empty: t("已清空", "Cleared") },
         ].map(({ label, value, empty }) => {
-          const segments = segmentStyles(value?.text.delta, t);
           return <div key={label}>
             <label>{label}<textarea readOnly value={value ? value.text.delta.map(part => part.insert).join("") : empty} /></label>
-            {value && <>
-              <p>{t("字号、字重、颜色、对齐", "Size, weight, color, alignment")} · {[
-                value.fontSize, value.fontWeight, textStyleValue(value.color, t), value.textAlign,
-              ].join(" / ")}</p>
-              <p>{t("字体、字形", "Font, style")} · {String(value.fontFamily ?? "Inter").replace(/^blocksuite:surface:/, "")} / {String(value.fontStyle ?? "normal")}</p>
-              {segments && <pre>{t("分段格式", "Segment formatting")} · {segments}</pre>}
-              <p>{t("位置与尺寸", "Position and size")} · {value.xywh}</p>
-            </>}
+            {value && <TextDetails value={value} t={t} />}
           </div>;
         })}
         {deletedText.value ? <>
           <p>{t("副本保留格式，向右下各偏移 24。", "The copy keeps the formatting and shifts 24 units right and down.")}</p>
           <button className="primary" onClick={() => void resolveText("copy")}>
             {t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
+          {deletedText.diverged && <>
+            <p>{t("放弃写入会把两份文字存入恢复副本，已保存的文字保持不变。",
+              "Discarding the edit keeps both versions in recovery and leaves the saved text unchanged.")}</p>
+            <button onClick={() => void resolveText("keep")}>{t("放弃这次手势并重载画布", "Discard gesture and reload")}</button>
+          </>}
         </> : <>
           <p>{deletedText.linked
-            ? t("原文字已恢复并连有线，不能直接删除。", "The restored text has connectors and cannot be deleted here.")
-            : t("原文字已恢复。确认删除时，会先将已保存的文字向右下各偏移 24，另存为副本。",
-              "The text was restored. Deleting it will keep a copy 24 units right and down.")}</p>
+            ? t("已保存的文字连有线，不能直接删除。", "The saved text has connectors and cannot be deleted here.")
+            : t("确认删除时，会先将已保存的文字向右下各偏移 24，另存为副本。",
+              "Deleting the saved text will keep a copy 24 units right and down.")}</p>
           <button className="primary" onClick={() => void resolveText("keep")}>
             {t("保留已保存的文字", "Keep saved text")}</button>
           <button disabled={deletedText.linked} onClick={() => void resolveText("clear")}>
@@ -1418,20 +1454,26 @@ function Workbench({ root }: { root: HTMLElement }) {
       </section>
     </Modal>}
     {copy && <Modal t={t} close={() => setCopyIndex(undefined)} title={t("恢复副本", "Recovery copy")}>
-      <p>{scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
+      <p>{copy.kind === "text" ? t("独立文字", "Canvas text") : scene?.cards.find(c => c.id === copy.card)?.title || name} · {new Date(copy.time).toLocaleString()}</p>
       {(queue.current?.copyCount ?? 0) > 1 && <div className="actions">
         <button disabled={!copyIndex} onClick={() => setCopyIndex(copyIndex! - 1)}>{t("上一份", "Previous")}</button>
         <button disabled={copyIndex! + 1 >= queue.current!.copyCount} onClick={() => setCopyIndex(copyIndex! + 1)}>{t("下一份", "Next")}</button>
       </div>}
       <h3>{t("我的草稿", "My draft")}{copy.draftReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
       <pre>{copy.draft ?? unreadable}</pre>
+      {copy.kind === "text" && <TextDetails value={copy.text} t={t} />}
       <h3>{t("已保存的内容", "Saved version")}{copy.originalReadOnly && t(" · 只读，无法恢复", " · Read-only, cannot restore")}</h3>
       <pre>{copy.hasSaved ? copy.original ?? unreadable : t("没有可确认的已保存版本。", "No confirmed saved version.")}</pre>
+      {copy.kind === "text" && <TextDetails value={copy.savedText} t={t} />}
       {targetStatus === "readOnly" && <p role="status">{t("当前正文为只读原件。可以查看副本，无法恢复到这张卡片。",
         "The current page is read-only. You can view this copy but cannot restore it to this card.")}</p>}
       {targetStatus === "unavailable" && <p role="status">{t("暂时无法核对当前正文，副本已保留。请稍后重新打开。",
         "The current page could not be checked. Your copy is safe. Reopen it later.")}</p>}
-      {scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
+      {copy.kind === "text" && !queue.current?.paused && <div className="actions">
+        <button onClick={() => void compareCopy(true)}>{t("将我的文字恢复为副本", "Restore my text as a copy")}</button>
+        <button onClick={() => void compareCopy(false)}>{t("将旧版恢复为副本", "Restore saved version as a copy")}</button>
+      </div>}
+      {copy.kind !== "text" && scene?.cards.some(c => c.id === copy.card) && !queue.current?.paused && <div className="actions">
         {copy.draft !== undefined && <button disabled={copy.draftReadOnly || targetStatus !== "ready"}
           onClick={() => void compareCopy(true)}>{t("对比并恢复草稿", "Compare draft")}</button>}
         {copy.hasSaved && copy.original !== undefined && <button disabled={copy.originalReadOnly || targetStatus !== "ready"}

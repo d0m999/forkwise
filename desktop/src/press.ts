@@ -1,4 +1,5 @@
-const control = "button,a,[role=button],[role=tab],[role=menuitem],.affine-menu-button,.quick-tool-more-button,edgeless-tool-icon-button";
+// 文字工具的外沿和内部按钮共用同一命中区，允许在格内移动后抬手。
+const control = "button:not(.text-item > button),.text-item,a,[role=button],[role=tab],[role=menuitem],.affine-menu-button,.quick-tool-more-button,edgeless-tool-icon-button";
 
 // 触控隐式捕获后，抬手事件的 target 仍可能是按下时的按钮。逐层查询当前实际命中，
 // 在 click 进入 React、Lit 和画布之前统一决定是否允许本次激活。

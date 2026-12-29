@@ -1,10 +1,11 @@
 import { EdgelessFrameManagerIdentifier } from "@blocksuite/affine-block-frame";
 import { DefaultTool } from "@blocksuite/affine-block-surface";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import type { Tooltip } from "@blocksuite/affine-components/tooltip";
 import { createModal, Menu, menu, type MenuSubMenu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
 import { EditPropsStore } from "@blocksuite/affine-shared/services";
 import { ConnectorLIcon } from "@blocksuite/icons/lit";
-import { fitOverlay, projections, type Projection } from "./canvas-overlays";
+import { fitOverlay, projections, reportOverlays, type Projection } from "./canvas-overlays";
 import { ConnectorTool } from "@blocksuite/affine-gfx-connector";
 import { ShapeTool } from "@blocksuite/affine-gfx-shape";
 import { TextTool } from "@blocksuite/affine-gfx-text";
@@ -355,7 +356,8 @@ export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
 }
 
 // 预设画框、选区建框和工具篮投放会绕过画布的 pointerdown，需在各自的创建入口处理。
-export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void) {
+export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, signal: AbortSignal, unavailable: () => void,
+  canLeavePaper: (active: Element) => boolean) {
   // 缩放弹层窄到一格时保留浏览器原生横滚，不把同一滚轮再交给 Edgeless 平移。
   canvas.addEventListener("wheel", event => {
     if (event.composedPath().some(node => node instanceof HTMLElement &&
@@ -473,7 +475,9 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");
   // 工具篮原本会把文字变成跟随鼠标的拖放预览。由实际 click 激活同一个原生文字工具。
   const textTool = (event: Event) => {
-    if (!event.composedPath().some(node => node instanceof Element && node.matches(".text-item > button:not(.next)"))) return;
+    const path = event.composedPath();
+    if (!path.some(node => node instanceof Element && node.matches(".text-item")) ||
+        path.some(node => node instanceof Element && node.matches(".text-item > button.next"))) return;
     event.stopImmediatePropagation();
     if (event.type !== "click") return;
     toolBasket()?.tryDisposePopper();
@@ -488,7 +492,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const basket = toolBasket();
     const menu = basket?.shadowRoot?.querySelector("edgeless-mindmap-menu");
     const clip = menu?.parentElement;
-    if (!basket || !menu || !clip) return;
+    if (!basket || !menu || !clip) { stopMenu(); return; }
     const slide = menu.shadowRoot?.querySelector("edgeless-slide-menu");
     const scroll = slide?.shadowRoot?.querySelector<HTMLElement>(".menu-container-scrollable");
     const track = scroll?.querySelector<HTMLElement>(".slide-menu-content");
@@ -511,6 +515,13 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const boxes = frame.occupied.slice();
       const plan = menuPosition(bounds, bar.top, bar.left + (bar.width + menu.clientWidth) / 2,
         panel.height, preferred, content, arrow, minimum, boxes);
+      // 一项完整工具和两端翻页热区都要放在工具栏上方。按相同障碍物计算还差多少空间。
+      if (!plan) {
+        const region = new DOMRect(bounds.left, bounds.top, bounds.width, Math.max(0, bar.top - bounds.top));
+        const required = Math.min(minimum + 2 * arrow, preferred + (preferred < content ? 2 * arrow : 0));
+        const gap = fitOverlay(region, boxes, new DOMRect(bounds.left, bounds.top, required, panel.height));
+        reportOverlays(canvas, frame, { missingWidth: gap.missingWidth, missingHeight: gap.missingHeight });
+      } else if (frame.basket) reportOverlays(canvas, frame);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";
       const compact = plan && plan.width < preferred;
       const width = compact ? `${plan.width}px` : "";
@@ -537,6 +548,8 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     menuFrame = requestAnimationFrame(placeMenu);
   };
   const stopMenu = () => {
+    const frame = projections.get(canvas);
+    if (frame?.basket) reportOverlays(canvas, frame);
     if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
     menuFrame = undefined;
   };
@@ -553,8 +566,11 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const active = document.activeElement;
     menuFrame = requestAnimationFrame(() => {
       // 工具篮的拖动入口会阻止按下时转焦。实际展开后把 Esc 交回原生菜单。
-      if (basket.popper && active instanceof HTMLButtonElement && !canvas.contains(active) &&
-          active === document.activeElement && !canvas.hidden) gfx.std.host.focus({ preventScroll: true });
+      const chat = active?.closest<TiptapEditorHTMLElement>(".codex .ProseMirror");
+      if (basket.popper && active && active === document.activeElement && !canvas.hidden && !canvas.contains(active) &&
+          (active instanceof HTMLButtonElement || chat && !chat.editor?.view.composing || canLeavePaper(active))) {
+        gfx.std.host.focus({ preventScroll: true });
+      }
       placeMenu();
     });
   }, { capture: true, signal });
