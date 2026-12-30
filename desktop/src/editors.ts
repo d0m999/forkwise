@@ -1048,7 +1048,9 @@ export class Editors {
       event.stopImmediatePropagation();
       return;
     }
-    if (blank && event.clientY < 78 && tool === "default") {
+    const row = projections.get(this.canvas)?.navigationRow;
+    if (blank && tool === "default" &&
+        (event.clientY < 78 || row && event.clientY >= row.top && event.clientY < row.bottom)) {
       this.pan = { id: event.pointerId, x: event.clientX, y: event.clientY };
       this.canvas.setPointerCapture(event.pointerId);
       event.preventDefault();
@@ -1297,8 +1299,25 @@ export class Editors {
     const center: [number, number] = [p.x + p.width / 2, p.y + p.height / 2];
     if (frame) {
       const { bounds } = frame;
-      const fixed = frame.header ? [...frame.fixed, frame.header] : frame.fixed;
+      const fixed = frame.fixed.slice();
+      if (frame.header) fixed.push(frame.header);
       const w = p.width * zoom, h = p.height * zoom;
+      const row = frame.navigationRow;
+      if (row) {
+        // 导航实框仍避开整卡。行内空白只需避开标题文字，给长标题底行留出空间。
+        const view = this.gfx.view.get(card.item.id);
+        const title = view instanceof ReferenceCard && view.querySelector(".reference-card > strong");
+        let inset = 0;
+        if (title) {
+          const rect = title.parentElement!.getBoundingClientRect();
+          const text = new Range();
+          text.selectNodeContents(title);
+          const line = text.getBoundingClientRect();
+          // 离屏卡片可能保留旧缩放，按本次高度换算。没有可测文字时避开整行。
+          if (rect.height && line.height) inset = Math.floor((line.top - rect.top) * h / rect.height);
+        }
+        fixed.push(new DOMRect(row.left, row.top - inset, row.width, row.height));
+      }
       const wanted = new DOMRect(bounds.left + (bounds.width - w) / 2, bounds.top + (bounds.height - h) / 2, w, h);
       const whole = fitOverlay(bounds, fixed, wanted);
       // 整卡放不下时让标题留在可读区域，卡片尺寸和缩放保持不变，仍可平移阅读下半部。

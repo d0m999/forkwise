@@ -5,6 +5,7 @@ export interface Projection {
   occupied: DOMRect[];
   dock: DOMRect | undefined;
   header?: DOMRect;
+  navigationRow?: DOMRect;
   card?: DOMRect;
   snap?: DOMRect;
   slidePreviews?: DOMRect[];
@@ -122,15 +123,22 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     if (rect?.width && rect.height && overlaps(rect, bounds)) list.push(rect);
     return rect;
   }
+  let navigation: DOMRect | undefined;
   for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome:not([data-unavailable]) :is(h1, button)")) {
-    add(el);
+    const rect = add(el);
+    if (el.matches(".topbar nav")) navigation = rect;
   }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
   const slide = projections.get(canvas)?.slideMenu;
   const conflicts: Projection["conflicts"] = { items: [], missingWidth: 0, missingHeight: 0 };
   const frame: Projection = { bounds, fixed, occupied, dock: add(dock), conflicts };
-  const header = root.querySelector(".topbar[data-compact-topbar=true]")?.getBoundingClientRect();
-  if (header?.height) frame.header = header;
+  const topbar = root.querySelector<HTMLElement>(".topbar");
+  const header = topbar?.getBoundingClientRect();
+  if (header?.height && topbar?.dataset.compactTopbar === "true") frame.header = header;
+  // 第二排按实际换行判定。空隙可拖动画布，普通浮层仍只避让可见的导航控件。
+  if (header?.height && navigation?.height && navigation.width && navigation.top >= header.bottom) {
+    frame.navigationRow = new DOMRect(bounds.left, navigation.top, bounds.width, navigation.height);
+  }
   projections.set(canvas, frame);
   occupied.push(...fixed);
   const controls = root.querySelector<HTMLElement>(".card-tools, .title-anchor");

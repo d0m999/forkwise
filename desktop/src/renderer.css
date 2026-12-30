@@ -749,6 +749,11 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
     box-shadow: var(--shadow);
   }
   .topbar nav::before { display: none; }
+  /* 宽矮画布的工具篮已靠右。收紧两排外间距，保留按钮原有命中区。 */
+  main:has(.canvas:not([hidden]) edgeless-toolbar-widget[data-side-dock]) .topbar {
+    top: 4px;
+    & nav { top: 50px; }
+  }
   #project-navigation:not([aria-modal=true]) { top: 122px; max-height: min(75%, 100% - 130px); }
   .paper, .codex:not([hidden]) { padding-top: 126px; }
   .feedback {
