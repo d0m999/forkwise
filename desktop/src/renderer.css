@@ -668,6 +668,16 @@ affine-menu.fw-quick-menu + affine-menu {
 main .feedback button { border-radius: 3px; }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
 .feedback > .notice-text { display: contents; }
+main:has(.canvas:not([hidden])) > .feedback[data-compact="retry"] {
+  display: grid;
+  grid-template-columns: min-content max-content;
+  width: min-content;
+  font-size: 12px;
+  padding: 0 1px;
+  gap: 2px;
+  & > span { min-width: 2em; overflow-wrap: normal; text-align: center; }
+  & > button { padding-inline: 2px; white-space: nowrap; }
+}
 :where(main:has(.canvas:not([hidden])[data-empty=false], > .welcome)) .feedback {
   overflow-wrap: anywhere;
   overflow-y: auto;
@@ -789,6 +799,15 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
 }
 @media (max-height: 325px) {
   main:has(.canvas:not([hidden])[data-empty=false]) .feedback { padding-block: 0; }
+  /* 窄矮窗只按尺寸收紧导航，切换视图、选卡和重试时保持两个入口原位。 */
+  @container (max-width: 360px) {
+    main .topbar .floating-start nav button {
+      width: min-content;
+      padding-inline: 1px;
+      font-size: 12px;
+      white-space: normal;
+    }
+  }
 }
 
 

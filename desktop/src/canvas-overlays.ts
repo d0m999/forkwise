@@ -342,6 +342,22 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       wanted.height = feedback.scrollHeight + 2;
       result = fitOverlay(pane, blocked, wanted);
     }
+    // 单独保存失败时，按两行状态和完整重试键的实宽与卡栏联合找位。
+    // 关窗提示含有额外的裸文本，不能仅靠元素数量判断。
+    if (!result.box && toolsWanted && feedback.matches(':has(> span:first-child + button[data-save-retry=""]:last-child)')) {
+      feedback.dataset.compact = "retry";
+      feedback.style.removeProperty("max-width");
+      const compact = feedback.getBoundingClientRect();
+      const retry = fitOverlay(pane, occupied, new DOMRect(wanted.x, wanted.y, compact.width, feedback.scrollHeight + 2));
+      const slot = retry.box && singleTool([...occupied, retry.box], toolsWanted);
+      if (slot) {
+        toolsSlot = slot;
+        result = retry;
+      } else {
+        delete feedback.dataset.compact;
+        feedback.style.maxWidth = wanted.width + "px";
+      }
+    }
     if (!result.box) {
       // 查回按钮在窄列可能换成三行。至少给最高的操作留出完整一屏。
       const buttons = creation ? Array.from(feedback.querySelectorAll("button")) : [];

@@ -1434,7 +1434,7 @@ function Workbench({ root }: { root: HTMLElement }) {
           {queue.current.canReloadCanvas ? t("放弃这次手势并重载画布", "Discard gesture and reload") :
             t("取消失败的操作并刷新", "Cancel failed action and refresh")}</button>}
         {["recover", "failed"].includes(saving.status) && queue.current?.canRetry && <button onClick={retry}
-          data-save-retry={saving.status === "failed" ? "" : undefined}>
+          data-save-retry={saving.status === "failed" ? closed ? "closed" : "" : undefined}>
           {saving.status === "recover" ? t("恢复草稿", "Recover draft") : t("重试", "Retry")}</button>}
         {(deletedText || captionConflict) && saving.status === "recover" && <button ref={button => {
           if (!button || !returnTextFocus.current) return;

@@ -14,6 +14,7 @@ import type { PointerEventState } from "@blocksuite/std";
 import type { GfxController } from "@blocksuite/std/gfx";
 import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
+import { EdgelessPenMenu } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-menu";
 import { EdgelessPenToolButton } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-tool-button";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
@@ -78,7 +79,15 @@ EdgelessPenToolButton.styles = css`
   .pen-wrapper svg { pointer-events: none; }
 `;
 
-// 放大实际接收点击的按钮。工具篮和弹出的菜单仍沿用各自的工具尺寸。
+// 双笔下半部被弹层底边裁切。保持底部对齐，向上补齐可点的整格。
+EdgelessPenMenu.styles = css`
+  ${EdgelessPenMenu.styles}
+  @media (any-pointer: coarse) {
+    .pens { --tool-hit: 44px; min-height: 44px; align-self: flex-end; }
+  }
+`;
+
+// 放大实际接收点击的按钮。工具篮和其它菜单仍沿用各自的工具尺寸。
 EdgelessToolIconButton.styles = css`
   ${EdgelessToolIconButton.styles}
   .icon-container {
@@ -591,15 +600,27 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const track = scroll?.querySelector<HTMLElement>(".slide-menu-content");
     const next = slide?.shadowRoot?.querySelector<HTMLElement>(".next-slide-button");
     const prev = slide?.shadowRoot?.querySelector<HTMLElement>(".previous-slide-button");
-    if (slide && scroll && track && next && prev && dock && scroll.clientWidth) {
+    if (slide && scroll && track && next && prev && dock && (scroll.clientWidth || item === "pen-menu")) {
       // 用未移动的工具栏和完整内容求原宽，不能把上一次的收窄结果当作固有宽度。
       const frame = projections.get(canvas);
       if (!frame) return;
       const { bounds } = frame;
       const bar = dock.getBoundingClientRect();
+      const arrow = next.offsetWidth / 2;
+      const pens = item === "pen-menu" ? menu.shadowRoot!.querySelector<HTMLElement>(".pens") : null;
+      if (pens) {
+        // 上游外壳与底栏同宽，菜单两侧各留 30px。底栏过窄时只拓宽外壳，
+        // 让整个粗细滑块和双笔同时露出。透明边距不参与下方的可用画布判定。
+        const slider = pens.parentElement!.querySelector("edgeless-line-width-panel")!;
+        const minimumWidth = pens.offsetWidth + slider.offsetWidth + 2 * arrow + 60;
+        const extra = Math.max(0, minimumWidth - bar.width);
+        const minWidth = extra ? minimumWidth + "px" : "";
+        const left = -extra / 2 + "px";
+        if (clip.style.minWidth !== minWidth) clip.style.minWidth = minWidth;
+        if (clip.style.left !== left) clip.style.left = left;
+      }
       const panel = slide.getBoundingClientRect();
       // 双笔固定在滚动区外。选中或悬停时笔尖从 -2px 升到 -22px，始终按升起后的高度留位。
-      const pens = item === "pen-menu" ? menu.shadowRoot!.querySelector<HTMLElement>(".pens") : null;
       const height = pens ? Math.max(panel.height, pens.offsetHeight + 20) : panel.height;
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
       const content = track.clientWidth + (pens?.offsetWidth ?? 0) + 2 * (10 + 1);
@@ -609,9 +630,14 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (text && text.style.borderRadius !== "1px") text.style.borderRadius = "1px";
       const cells = menu.shadowRoot!.querySelectorAll<HTMLElement>(".media-item, .text-item, .mindmap-item");
       const widest = Math.max(0, ...Array.from(cells, cell => cell.offsetWidth));
-      const arrow = next.offsetWidth / 2;
       const minimum = basket ? widest + 2 * (arrow + 6) : preferred;
       const padding = arrow - scroll.parentElement!.clientLeft;
+      if (pens) {
+        // 固定双笔和滚动色板各让出一侧，翻页箭头放大时也不盖住按钮。
+        const inset = preferred < content ? `${padding}px` : "";
+        const style = scroll.parentElement!.style;
+        if (style.paddingInline !== inset) style.paddingInline = inset;
+      }
       const boxes = frame.occupied.slice();
       if (frame.snap) boxes.push(frame.snap);
       // 工具篮靠右且允许收窄。连线、形状和画笔靠左，保留原生整行宽度与滚动，只平移裁剪外壳。
