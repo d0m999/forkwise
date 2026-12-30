@@ -183,7 +183,7 @@ export function canvasTools(extensions: ExtensionType[], locked: () => boolean, 
 
 // 先保留原宽及对齐位置。向上也放不下时，找同一高度的横向空位，让上游菜单自己翻页。
 function menuPosition(bounds: DOMRect, anchor: number, right: number, height: number,
-  preferred: number, content: number, arrow: number, minimum: number, obstacles: DOMRect[]) {
+  preferred: number, content: number, arrow: number, minimum: number, obstacles: DOMRect[], alignLeft = false) {
   const levels = obstacles.map(box => box.top).filter(y => y <= anchor).sort((a, b) => b - a);
   obstacles.sort((a, b) => a.left - b.left);
   let best: { width: number; x: number; y: number } | undefined;
@@ -198,7 +198,9 @@ function menuPosition(bounds: DOMRect, anchor: number, right: number, height: nu
       // 上游以滚动区宽度翻页。收窄时只展示一个完整工具，避免任意步长跳过中间项。
       const width = space - 2 * inset >= preferred ? preferred : minimum;
       if (space - 2 * inset >= width) {
-        const x = Math.min(box.left - inset, Math.max(right, start + inset + width)) - right;
+        // 工具篮收窄后右缘不变，画笔收窄后左缘不变。
+        const edge = alignLeft ? right - preferred + width : right;
+        const x = Math.min(box.left - inset, Math.max(edge, start + inset + width)) - edge;
         if (!best || width > best.width || width === best.width && Math.abs(x) < Math.abs(best.x)) {
           best = { width, x, y: bottom - anchor };
           if (width === preferred && !x) return best;
@@ -608,11 +610,13 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const bar = dock.getBoundingClientRect();
       const arrow = next.offsetWidth / 2;
       const pens = item === "pen-menu" ? menu.shadowRoot!.querySelector<HTMLElement>(".pens") : null;
+      let penWidth: number | undefined;
       if (pens) {
         // 上游外壳与底栏同宽，菜单两侧各留 30px。底栏过窄时只拓宽外壳，
         // 让整个粗细滑块和双笔同时露出。透明边距不参与下方的可用画布判定。
         const slider = pens.parentElement!.querySelector("edgeless-line-width-panel")!;
-        const minimumWidth = pens.offsetWidth + slider.offsetWidth + 2 * arrow + 60;
+        penWidth = pens.offsetWidth + slider.offsetWidth + 2 * arrow;
+        const minimumWidth = penWidth + 60;
         const extra = Math.max(0, minimumWidth - bar.width);
         const minWidth = extra ? minimumWidth + "px" : "";
         const left = -extra / 2 + "px";
@@ -624,28 +628,22 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const height = pens ? Math.max(panel.height, pens.offsetHeight + 20) : panel.height;
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
       const content = track.clientWidth + (pens?.offsetWidth ?? 0) + 2 * (10 + 1);
-      const preferred = basket ? Math.min(menu.clientWidth, content) : panel.width;
+      const preferred = basket || pens ? Math.min(menu.clientWidth, content) : panel.width;
       // 整个文字格都可点，保留 1px 内缩处的四角命中。子按钮继承圆角。
       const text = menu.shadowRoot!.querySelector<HTMLElement>(".text-item");
       if (text && text.style.borderRadius !== "1px") text.style.borderRadius = "1px";
       const cells = menu.shadowRoot!.querySelectorAll<HTMLElement>(".media-item, .text-item, .mindmap-item");
       const widest = Math.max(0, ...Array.from(cells, cell => cell.offsetWidth));
-      const minimum = basket ? widest + 2 * (arrow + 6) : preferred;
+      const minimum = basket ? widest + 2 * (arrow + 6) : penWidth ?? preferred;
       const padding = arrow - scroll.parentElement!.clientLeft;
-      if (pens) {
-        // 固定双笔和滚动色板各让出一侧，翻页箭头放大时也不盖住按钮。
-        const inset = preferred < content ? `${padding}px` : "";
-        const style = scroll.parentElement!.style;
-        if (style.paddingInline !== inset) style.paddingInline = inset;
-      }
       const boxes = frame.occupied.slice();
       if (frame.snap) boxes.push(frame.snap);
-      // 工具篮靠右且允许收窄。连线、形状和画笔靠左，保留原生整行宽度与滚动，只平移裁剪外壳。
+      // 工具篮靠右，其它菜单靠左。用未收窄的宿主计算对齐位置。
       const right = basket ? bar.left + (bar.width + menu.clientWidth) / 2
         : bar.left + (bar.width - menu.clientWidth) / 2 + preferred;
       // 先避开本轮已量出的正文预览。无位时只让出预览，标题、标签和操作区始终保留。
       const place = (obstacles: DOMRect[]) => menuPosition(bounds, bar.top, right,
-        height, preferred, content, arrow, minimum, obstacles);
+        height, preferred, content, arrow, minimum, obstacles, !!pens);
       const plan = (frame.slidePreviews?.length ? place([...boxes, ...frame.slidePreviews]) : undefined) ?? place(boxes);
       // 一项完整工具和两端翻页热区都要放在工具栏上方。按相同障碍物计算还差多少空间。
       if (!plan) {
@@ -658,6 +656,13 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const compact = plan && plan.width < preferred;
       const width = compact ? `${plan.width}px` : "";
       const visibility = plan ? "" : "hidden";
+      if (pens) {
+        // 固定双笔和滚动色板各让出一侧，翻页箭头放大时也不盖住按钮。
+        if (slide.style.maxWidth !== width) slide.style.maxWidth = width;
+        const inset = (plan?.width ?? preferred) < content ? `${padding}px` : "";
+        const style = scroll.parentElement!.style;
+        if (style.paddingInline !== inset) style.paddingInline = inset;
+      }
       if (basket && slide.style.maxWidth !== width) {
         // 悬停箭头占面板内侧各半个箭头宽。让实际滚动节点按原有工具格吸附，保留首尾边界。
         slide.style.maxWidth = width;

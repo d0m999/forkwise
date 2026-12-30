@@ -804,6 +804,7 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
     main .topbar .floating-start nav button {
       width: min-content;
       padding-inline: 1px;
+      border-radius: 0;
       font-size: 12px;
       white-space: normal;
     }
