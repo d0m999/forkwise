@@ -199,7 +199,8 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
     const wanted = new DOMRect(anchor.left + (anchor.width - width) / 2, dock.top - height - 6, width, height);
     const child = more.querySelector<MenuSubMenu>("affine-menu-sub-menu");
     // Frame 的五个预设排为两列。先给母子菜单留出连续的悬停通道，再退回单独寻找空位。
-    const group = new DOMRect(wanted.left, wanted.top, width + 178,
+    const childWidth = 178;
+    const group = new DOMRect(wanted.left, wanted.top, width + childWidth,
       Math.max(height, matchMedia("(any-pointer: coarse)").matches ? 134 : 92));
     const pair = child && fitOverlay(bounds, occupied, group).box;
     let result = fitOverlay(bounds, occupied, wanted);
@@ -211,7 +212,16 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
       more.menu.close();
       return { item: "more", ...result };
     }
-    const slot = pair ? new DOMRect(pair.left, pair.top, width, height) : result.box;
+    let slot = pair ? new DOMRect(pair.left, pair.top, width, height) : result.box;
+    if (child && !pair) {
+      // 子菜单连一行都放不下时，先按母菜单已分配的高度并排找位，避免点开后再移动母菜单。
+      const row = new DOMRect(slot.right, slot.top, childWidth, 46);
+      if (!fitOverlay(bounds, [...occupied, slot], row).box) {
+        group.height = slot.height;
+        const compact = fitOverlay(bounds, occupied, group).box;
+        if (compact) slot = new DOMRect(compact.left, compact.top, width, slot.height);
+      }
+    }
     more.style.left = slot.left + "px";
     more.style.top = slot.top + "px";
     more.style.maxHeight = slot.height + "px";
