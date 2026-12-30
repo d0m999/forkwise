@@ -562,9 +562,11 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     if (!toolbar || !popper?.element.isConnected) return;
     const menu = popper.element;
     const item = menu.matches("edgeless-connector-menu") ? "connector-menu" :
-      menu.matches("edgeless-shape-menu") ? "shape-menu" : menu.matches("edgeless-mindmap-menu") ? "basket" : null;
+      menu.matches("edgeless-shape-menu") ? "shape-menu" : menu.matches("edgeless-pen-menu") ? "pen-menu" :
+      menu.matches("edgeless-mindmap-menu") ? "basket" : null;
     if (!item) return;
-    const button = item === "basket" ? toolBasket() : item === "shape-menu"
+    const button = item === "pen-menu" ? toolbar.shadowRoot?.querySelector("edgeless-pen-tool-button") :
+      item === "basket" ? toolBasket() : item === "shape-menu"
       ? toolbar.shadowRoot?.querySelector("edgeless-shape-tool-button")
       : toolbar.shadowRoot?.querySelector("edgeless-connector-tool-button");
     if (button?.popper !== popper || menu.getRootNode() !== button.shadowRoot) return;
@@ -596,8 +598,11 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const { bounds } = frame;
       const bar = dock.getBoundingClientRect();
       const panel = slide.getBoundingClientRect();
+      // 双笔固定在滚动区外。选中或悬停时笔尖从 -2px 升到 -22px，始终按升起后的高度留位。
+      const pens = item === "pen-menu" ? menu.shadowRoot!.querySelector<HTMLElement>(".pens") : null;
+      const height = pens ? Math.max(panel.height, pens.offsetHeight + 20) : panel.height;
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
-      const content = track.clientWidth + 2 * (10 + 1);
+      const content = track.clientWidth + (pens?.offsetWidth ?? 0) + 2 * (10 + 1);
       const preferred = basket ? Math.min(menu.clientWidth, content) : panel.width;
       // 整个文字格都可点，保留 1px 内缩处的四角命中。子按钮继承圆角。
       const text = menu.shadowRoot!.querySelector<HTMLElement>(".text-item");
@@ -609,18 +614,18 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const padding = arrow - scroll.parentElement!.clientLeft;
       const boxes = frame.occupied.slice();
       if (frame.snap) boxes.push(frame.snap);
-      // 工具篮靠右且允许收窄。连线和形状靠左，保留原生整行宽度与滚动，只平移裁剪外壳。
+      // 工具篮靠右且允许收窄。连线、形状和画笔靠左，保留原生整行宽度与滚动，只平移裁剪外壳。
       const right = basket ? bar.left + (bar.width + menu.clientWidth) / 2
         : bar.left + (bar.width - menu.clientWidth) / 2 + preferred;
       // 先避开本轮已量出的正文预览。无位时只让出预览，标题、标签和操作区始终保留。
       const place = (obstacles: DOMRect[]) => menuPosition(bounds, bar.top, right,
-        panel.height, preferred, content, arrow, minimum, obstacles);
+        height, preferred, content, arrow, minimum, obstacles);
       const plan = (frame.slidePreviews?.length ? place([...boxes, ...frame.slidePreviews]) : undefined) ?? place(boxes);
       // 一项完整工具和两端翻页热区都要放在工具栏上方。按相同障碍物计算还差多少空间。
       if (!plan) {
         const region = new DOMRect(bounds.left, bounds.top, bounds.width, Math.max(0, bar.top - bounds.top));
         const required = Math.min(minimum + 2 * arrow, preferred + (preferred < content ? 2 * arrow : 0));
-        const gap = fitOverlay(region, boxes, new DOMRect(bounds.left, bounds.top, required, panel.height));
+        const gap = fitOverlay(region, boxes, new DOMRect(bounds.left, bounds.top, required, height));
         reportOverlays(canvas, frame, { item, missingWidth: gap.missingWidth, missingHeight: gap.missingHeight });
       } else if (frame.slideMenu) reportOverlays(canvas, frame);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";
@@ -671,12 +676,17 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     if (!width || !height) stopMenu();
     else syncMenu();
   });
+  // P / Shift+P 也可能打开原生菜单。等上游处理换笔，再按实际弹层定位。
+  const stopPen = gfx.tool.currentToolName$.subscribe(name => {
+    if ((name === "brush" || name === "highlighter") && menuFrame === undefined &&
+        !canvas.hidden && !panes.matches("[data-focus=true]")) menuFrame = requestAnimationFrame(placeMenu);
+  });
   canvas.addEventListener("click", event => {
     if (canvas.hidden) return;
     const basket = toolBasket();
     if (!basket || !event.composedPath().includes(basket)) {
       if (menuFrame === undefined && event.composedPath().some(node =>
-        node instanceof Element && node.matches("edgeless-connector-tool-button,edgeless-shape-tool-button"))) menuFrame = requestAnimationFrame(placeMenu);
+        node instanceof Element && node.matches("edgeless-connector-tool-button,edgeless-shape-tool-button,edgeless-pen-tool-button"))) menuFrame = requestAnimationFrame(placeMenu);
       return;
     }
     if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
@@ -691,7 +701,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       placeMenu();
     });
   }, { capture: true, signal });
-  signal.addEventListener("abort", () => { resize.unsubscribe(); focusMode.disconnect(); stopMenu(); });
+  signal.addEventListener("abort", () => { resize.unsubscribe(); stopPen(); focusMode.disconnect(); stopMenu(); });
 
   const finishToolInput = () => {
     // 轻移后在图标外松手或触控没有兼容 click 时，上游也可在 window 松手时开形状菜单。

@@ -13,7 +13,7 @@ export interface Projection {
   slidePreviews?: DOMRect[];
   watchSelection?: boolean;
   conflicts: { items: string[]; missingWidth: number; missingHeight: number };
-  slideMenu?: { item: "basket" | "connector-menu" | "shape-menu"; missingWidth: number; missingHeight: number };
+  slideMenu?: { item: "basket" | "connector-menu" | "shape-menu" | "pen-menu"; missingWidth: number; missingHeight: number };
 }
 export const projections = new WeakMap<HTMLElement, Projection>();
 export const openSlides = new WeakMap<HTMLElement, HTMLElement>();
