@@ -6,7 +6,7 @@ import { tooltipHosts } from "./editor-lifecycle";
 import { createModal, Menu, menu, type MenuSubMenu, popupTargetFromElement } from "@blocksuite/affine-components/context-menu";
 import { EditPropsStore } from "@blocksuite/affine-shared/services";
 import { ConnectorLIcon } from "@blocksuite/icons/lit";
-import { fitOverlay, openSlides, projections, reportOverlays, type Projection } from "./canvas-overlays";
+import { fitOverlay, openSlides, projections, reportOverlays, type Projection, type ZoomLayout } from "./canvas-overlays";
 import { ConnectorTool } from "@blocksuite/affine-gfx-connector";
 import { ShapeTool } from "@blocksuite/affine-gfx-shape";
 import { TextTool } from "@blocksuite/affine-gfx-text";
@@ -19,7 +19,6 @@ import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
 import { EdgelessZoomToolbar } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-toolbar";
-import type { ZoomBarToggleButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-bar-toggle-button";
 import { css, html } from "lit";
 import { EdgelessElementToolbarExtension } from "../.upstream/affine/blocksuite/affine/blocks/root/src/edgeless/configs/toolbar";
 import { connectorExtension } from "./connector-tools";
@@ -264,22 +263,15 @@ export function arrangeMore(canvas: HTMLElement, frame: Projection) {
   }
 }
 
-export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
+export function arrangeZoom(zoom: ZoomLayout, frame: Projection) {
   const { bounds, occupied } = frame;
-  // 缩放挂在开关自己的 ShadowRoot 中，保留原生开合及锚点跟随。
-  const zoom = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
-  const toggle = zoom?.shadowRoot?.querySelector<ZoomBarToggleButton>("zoom-bar-toggle-button");
-  const scope = toggle?.shadowRoot;
-  const popup = scope?.querySelector<HTMLElement>(".blocksuite-portal");
-  const button = scope?.querySelector("edgeless-tool-icon-button");
+  const { anchor, toggle, popup, toolbar, cell } = zoom;
+  const button = toggle.shadowRoot?.querySelector("edgeless-tool-icon-button");
   if (button) button.showTooltip = !popup && !matchMedia("(any-pointer: coarse)").matches;
-  const toolbar = popup?.shadowRoot?.querySelector("edgeless-zoom-toolbar");
-  if (!zoom) return;
-  const anchor = zoom.getBoundingClientRect();
   if (!popup || !toolbar) {
-    if (!anchor.width || !toggle?.offsetWidth) return;
-    const cell = fitOverlay(bounds, occupied, new DOMRect(anchor.left, anchor.top - 50, 46, 46));
-    if (!cell.box) return { item: "zoom", ...cell };
+    if (!anchor.width || !toggle.offsetWidth) return;
+    const gap = fitOverlay(bounds, occupied, cell);
+    if (!gap.box) return { item: "zoom", ...gap };
     return;
   }
   toolbar.removeAttribute("data-split");
@@ -299,7 +291,7 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
     return;
   }
   // 只够显示一个完整操作位时按整格横滚，同时报告完整一行的尺寸缺口。
-  const wanted = new DOMRect(anchor.left, anchor.top - 50, 178, 46);
+  const wanted = new DOMRect(cell.left, cell.top, 178, cell.height);
   const gap = fitOverlay(bounds, occupied, wanted);
   // 两排可用空间常常错开。分开找两个完整的按钮对，中间的空隙仍由画布接收输入。
   wanted.width = 90;
@@ -315,16 +307,15 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
       return;
     }
   }
-  wanted.width = 46;
-  const { box } = fitOverlay(bounds, occupied, wanted);
+  const { box } = fitOverlay(bounds, occupied, cell);
   popup.style.setProperty("--zoom-columns", "4");
   popup.style.setProperty("--zoom-overflow", "auto");
   popup.style.setProperty("--zoom-clip", "44px");
   if (box) {
     occupied.push(box);
-    popup.style.translate = `${box.left - anchor.left + (46 - anchor.width) / 2}px ${box.top - wanted.top}px`;
+    popup.style.translate = `${box.left - cell.left + (cell.width - anchor.width) / 2}px ${box.top - cell.top}px`;
   }
-  else toggle?.["_closeZoomMenu"]();
+  else toggle["_closeZoomMenu"]();
   return { item: "zoom", ...gap };
 }
 

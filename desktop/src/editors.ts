@@ -428,6 +428,11 @@ export class Editors {
       });
     });
     if (this.scene) {
+      // 让 Chromium 把实际背景也视为触控候选，避免把栏外点按吸到相邻工具。事件仍沿原路径分发。
+      void this.editor.updateComplete.then(() => {
+        this.editor.querySelector("affine-edgeless-root > .edgeless-background")
+          ?.addEventListener("click", () => {}, { passive: true, signal: this.abort.signal });
+      });
       guardToolPlacement(canvas, this.gfx, this.abort.signal, this.events.unavailableTool,
         active => !this.composing && paper.contains(active));
       const added = this.gfx.surface?.elementAdded.subscribe(({ id, local }) => {

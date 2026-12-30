@@ -1,3 +1,5 @@
+import type { ZoomBarToggleButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-zoom-toolbar/src/zoom-bar-toggle-button";
+
 // 宿主、顶栏与工具占位在工作台排版结束后统一读取。浮层只能消费本轮结果，不搬动工具。
 export interface Projection {
   bounds: DOMRect;
@@ -112,8 +114,16 @@ export function fitOverlay(bounds: DOMRect, obstacles: DOMRect[], wanted: DOMRec
     missingHeight: Math.max(0, height - (width > bounds.width ? bounds.height : room)), room };
 }
 
+export interface ZoomLayout {
+  anchor: DOMRect;
+  toggle: ZoomBarToggleButton;
+  popup: HTMLElement | null | undefined;
+  toolbar: Element | null | undefined;
+  cell: DOMRect;
+}
+
 export function projectCanvas(canvas: HTMLElement, available: number, dock: HTMLElement | null | undefined,
-  arrangeZoom: (canvas: HTMLElement, frame: Projection) => {item: string; missingWidth: number; missingHeight: number} | undefined) {
+  arrangeZoom: (zoom: ZoomLayout, frame: Projection) => {item: string; missingWidth: number; missingHeight: number} | undefined) {
   const root = canvas.closest("main")!;
   const bounds = canvas.getBoundingClientRect();
   bounds.width = available;
@@ -214,15 +224,22 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         Math.abs((slot?.y ?? wanted.y) - wanted.y - dy) >= .01) floating.style.translate = translate;
   } else if (floating?.style.translate) floating.style.removeProperty("translate");
   if (toolbarOpen) add(floating, occupied);
+  // 预留和排放共用本轮锚点与弹层。弹层先挂载，内部工具栏可能还没渲染。
+  const toggle = zoomWidget?.shadowRoot?.querySelector<ZoomBarToggleButton>("zoom-bar-toggle-button");
+  const popup = toggle?.shadowRoot?.querySelector<HTMLElement>(".blocksuite-portal");
+  const zoom = zoomAnchor && toggle ? {
+    anchor: zoomAnchor, toggle, popup, toolbar: popup?.shadowRoot?.querySelector("edgeless-zoom-toolbar"),
+    cell: new DOMRect(zoomAnchor.left, zoomAnchor.top - 50, 46, 46),
+  } : undefined;
   function placeZoom() {
-    const zoom = arrangeZoom(canvas, frame);
-    if (zoom) report(zoom.item, zoom);
+    if (!zoom) return;
+    const gap = arrangeZoom(zoom, frame);
+    if (gap) report(gap.item, gap);
   }
   // 缩放可按整格横滚，重试没有其它入口。先留一格，等卡栏和保存反馈落位再排实际菜单。
   const zoomIndex = occupied.length;
-  const zoomCell = frame.card && zoomAnchor && feedback?.matches(":has(> span:first-child + button[data-save-retry]:last-child)") &&
-    zoomWidget?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot?.querySelector(".blocksuite-portal") &&
-    fitOverlay(bounds, occupied, new DOMRect(zoomAnchor.left, zoomAnchor.top - 50, 46, 46)).box;
+  const zoomCell = frame.card && zoom?.popup && zoom.toolbar && feedback?.matches(":has(> span:first-child + button[data-save-retry]:last-child)") &&
+    fitOverlay(bounds, occupied, zoom.cell).box;
   if (zoomCell) occupied.push(zoomCell);
   else placeZoom();
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
