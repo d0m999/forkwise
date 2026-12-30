@@ -63,6 +63,7 @@ export function Navigation(props: NavigationProps) {
   const project = useRef<HTMLButtonElement>(null);
   const projectMenu = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
+  const restoreNewFocus = useRef(false);
   const search = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string>();
@@ -73,6 +74,12 @@ export function Navigation(props: NavigationProps) {
       closeModal();
     }
   }, [props.creationBlocked, modal]);
+  useLayoutEffect(() => {
+    if (!restoreNewFocus.current) return;
+    restoreNewFocus.current = false;
+    // 原生 dialog 先还焦。欢迎页入口随首个研究卸载时才需要回退。
+    if (!modal && !props.hidden && document.activeElement === document.body) brand.current?.focus({ preventScroll: true });
+  }, [modal]);
   const mobile = width <= 520;
   const visible = props.hidden ? null : panel;
   useMenu(visible === "project" && !modal, project, projectMenu, () => setPanel(null));
@@ -285,10 +292,16 @@ export function Navigation(props: NavigationProps) {
           event.preventDefault();
           const value = name.trim();
           if (!value || busy) return;
+          const form = event.currentTarget;
           if (modal === "new") setSubmitted(value);
           void props.change(value, modal === "rename").then(ok => {
             setSubmitted(undefined);
-            if (ok) { closeModal(); if (!pinned || mobile || panel === "project") close(true); }
+            if (!ok) return;
+            if (modal === "new" && !panel) {
+              if (!form.isConnected) return;
+              restoreNewFocus.current = true;
+            } else if (!pinned || mobile || panel === "project") close(true);
+            closeModal();
           });
         }}>
           <label>{t("研究名称", "Research name")}

@@ -128,7 +128,8 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     const rect = add(el);
     if (el.matches(".topbar nav")) navigation = rect;
   }
-  add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
+  const zoomWidget = canvas.querySelector("affine-edgeless-zoom-toolbar-widget");
+  const zoomAnchor = add(zoomWidget);
   const slide = projections.get(canvas)?.slideMenu;
   const conflicts: Projection["conflicts"] = { items: [], missingWidth: 0, missingHeight: 0 };
   const frame: Projection = { bounds, fixed, occupied, dock: add(dock), conflicts };
@@ -213,8 +214,17 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         Math.abs((slot?.y ?? wanted.y) - wanted.y - dy) >= .01) floating.style.translate = translate;
   } else if (floating?.style.translate) floating.style.removeProperty("translate");
   if (toolbarOpen) add(floating, occupied);
-  const zoom = arrangeZoom(canvas, frame);
-  if (zoom) report(zoom.item, zoom);
+  function placeZoom() {
+    const zoom = arrangeZoom(canvas, frame);
+    if (zoom) report(zoom.item, zoom);
+  }
+  // 缩放可按整格横滚，重试没有其它入口。先留一格，等卡栏和保存反馈落位再排实际菜单。
+  const zoomIndex = occupied.length;
+  const zoomCell = frame.card && zoomAnchor && feedback?.matches(":has(> span:first-child + button[data-save-retry]:last-child)") &&
+    zoomWidget?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot?.querySelector(".blocksuite-portal") &&
+    fitOverlay(bounds, occupied, new DOMRect(zoomAnchor.left, zoomAnchor.top - 50, 46, 46)).box;
+  if (zoomCell) occupied.push(zoomCell);
+  else placeZoom();
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
   let toolsWanted: DOMRect | undefined, toolsSlot: DOMRect | undefined;
   function singleTool(obstacles: DOMRect[], wanted: DOMRect) {
@@ -421,6 +431,10 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     }
   }
   if (feedback?.dataset.compact !== "unavailable") add(feedback, occupied);
+  if (zoomCell) {
+    occupied.splice(zoomIndex, 1);
+    placeZoom();
+  }
   const menu = root.querySelector<HTMLElement>(".canvas-menu");
   const trigger = root.querySelector(".actions-bar button[aria-haspopup=menu][aria-expanded=true]");
   if (menu && trigger) {

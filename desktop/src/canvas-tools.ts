@@ -14,6 +14,7 @@ import type { PointerEventState } from "@blocksuite/std";
 import type { GfxController } from "@blocksuite/std/gfx";
 import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/gfx/text/src/dblclick-add-edgeless-text";
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
+import { EdgelessPenToolButton } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-tool-button";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
@@ -70,6 +71,12 @@ EdgelessToolbarWidget.styles = css`
       .full-divider { display: none; }
     }
   }
+`;
+
+// 笔图标下沉 8px 的部分虽不可见，SVG 路径仍会截获画布点击。整格由原按钮接收。
+EdgelessPenToolButton.styles = css`
+  ${EdgelessPenToolButton.styles}
+  .pen-wrapper svg { pointer-events: none; }
 `;
 
 // 放大实际接收点击的按钮。工具篮和弹出的菜单仍沿用各自的工具尺寸。
