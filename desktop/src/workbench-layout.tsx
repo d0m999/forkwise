@@ -146,6 +146,20 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     const canvas = root.querySelector<HTMLElement>(".canvas")!;
     const divider = root.querySelector(split ? ".board-resizer" : ".chat-divider");
     const coarse = matchMedia("(any-pointer: coarse)");
+    const updateTips = () => {
+      const frame = projections.get(canvas);
+      if (!frame || focus) return;
+      const snap = root.querySelector(".actions-bar .canvas-tool-hint")?.getBoundingClientRect();
+      if (snap?.width && snap.height) frame.snap = snap;
+      else delete frame.snap;
+      arrangeTooltip(canvas, frame);
+    };
+    // 键盘聚焦和鼠标悬停可同时成立。首帧早于 ResizeObserver，按 CSS 实际显隐更新占位。
+    const snapChange = (event: Event) => {
+      if (event.target instanceof Element && event.target.matches("[data-snap-tool]")) queueMicrotask(updateTips);
+    };
+    const snapEvents = ["focusin", "focusout", "mouseenter", "mouseleave"];
+    for (const type of snapEvents) root.addEventListener(type, snapChange, true);
     const measure = () => {
       if (focus) {
         delete root.dataset.toolConflict;
@@ -225,10 +239,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const items = [];
       const frame = projectCanvas(canvas, available, dock, arrangeZoom);
       const conflict = arrangeMore(canvas, frame);
-      // 键盘仍聚焦吸附时，鼠标可同时悬停原生工具。固定提示只占用普通提示的空间。
-      const snap = actions?.querySelector(".canvas-tool-hint")?.getBoundingClientRect();
-      if (snap?.width && snap.height) frame.snap = snap;
-      arrangeTooltip(canvas, frame);
+      updateTips();
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
       if (actions && actionSlot < 46) {
@@ -297,6 +308,7 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       cancelAnimationFrame(frame);
       structure.disconnect();
       changes.disconnect();
+      for (const type of snapEvents) root.removeEventListener(type, snapChange, true);
       canvas.removeEventListener("fw-project-overlays", measure);
       projections.delete(canvas);
       delete canvas.dataset.overlayConflict;

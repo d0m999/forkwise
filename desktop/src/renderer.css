@@ -512,6 +512,8 @@ affine-menu.fw-quick-menu + affine-menu {
   scroll-snap-type: x mandatory;
   touch-action: pan-x;
   & button { flex: none; scroll-snap-align: start; border-radius: 5px; }
+  /* 文字格的小数宽度会让滚动末端取整后裁掉最后一格。 */
+  &:not([data-compact]) button:first-child { width: calc-size(max-content, round(up, size, 1px)); }
   &[data-compact="inset"] { border: 0; box-shadow: inset 0 0 0 1px var(--edge); }
   /* 紧凑停靠时按整格横滚，首个文字按钮保留两行。 */
   &[data-compact] button:first-child {
@@ -661,7 +663,7 @@ affine-menu.fw-quick-menu + affine-menu {
   z-index: 9;
 }
 .feedback button { color: var(--focus); }
-main .feedback button { border-radius: 5px; }
+main .feedback button { border-radius: 3px; }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
 .feedback > .notice-text { display: contents; }
 :where(main:has(.canvas:not([hidden])[data-empty=false], > .welcome)) .feedback {

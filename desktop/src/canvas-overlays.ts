@@ -9,21 +9,31 @@ export interface Projection {
   snap?: DOMRect;
   watchSelection?: boolean;
   conflicts: { items: string[]; missingWidth: number; missingHeight: number };
-  basket?: { missingWidth: number; missingHeight: number };
+  slideMenu?: { item: "basket" | "connector-menu"; missingWidth: number; missingHeight: number };
 }
 export const projections = new WeakMap<HTMLElement, Projection>();
-// 工具篮随原生菜单逐帧定位。变更它的报告时仍保留本次投影的其他冲突。
-export function reportOverlays(canvas: HTMLElement, frame: Projection, basket?: Projection["basket"]) {
-  if (basket) frame.basket = basket;
-  else delete frame.basket;
+
+// 只补被裁掉的像素会吸回原位。向右滚到能露出完整按钮的第一个吸附点。
+export function revealCardTool(bar: HTMLElement, button: HTMLElement) {
+  const left = button.offsetLeft, start = left + button.offsetWidth - bar.clientWidth;
+  if (left < bar.scrollLeft) bar.scrollLeft = left;
+  else if (start > bar.scrollLeft) {
+    bar.scrollLeft = Array.from(bar.querySelectorAll("button")).find(item => item.offsetLeft >= start)?.offsetLeft ?? left;
+  }
+}
+
+// 原生滑动菜单逐帧定位。变更它的报告时仍保留本次投影的其他冲突。
+export function reportOverlays(canvas: HTMLElement, frame: Projection, slide?: Projection["slideMenu"]) {
+  if (slide) frame.slideMenu = slide;
+  else delete frame.slideMenu;
   const { items, missingWidth, missingHeight } = frame.conflicts;
-  if (!items.length && !basket) {
+  if (!items.length && !slide) {
     delete canvas.dataset.overlayConflict;
     return;
   }
-  const value = JSON.stringify(basket ? { items: [...items, "basket"],
-    missingWidth: Math.max(missingWidth, basket.missingWidth),
-    missingHeight: Math.max(missingHeight, basket.missingHeight) } : frame.conflicts);
+  const value = JSON.stringify(slide ? { items: [...items, slide.item],
+    missingWidth: Math.max(missingWidth, slide.missingWidth),
+    missingHeight: Math.max(missingHeight, slide.missingHeight) } : frame.conflicts);
   if (canvas.dataset.overlayConflict !== value) canvas.dataset.overlayConflict = value;
 }
 
@@ -113,7 +123,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     add(el);
   }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));
-  const basket = projections.get(canvas)?.basket;
+  const slide = projections.get(canvas)?.slideMenu;
   const conflicts: Projection["conflicts"] = { items: [], missingWidth: 0, missingHeight: 0 };
   const frame: Projection = { bounds, fixed, occupied, dock: add(dock), conflicts };
   const header = root.querySelector(".topbar[data-compact-topbar=true]")?.getBoundingClientRect();
@@ -368,12 +378,9 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       controls.style.top = toolsSlot.top + "px";
       if (priorWidth === controls.clientWidth) {
         if (priorLeft && controls.scrollLeft !== priorLeft) controls.scrollLeft = priorLeft;
-      } else if (document.activeElement && controls.contains(document.activeElement)) {
-        const button = document.activeElement.getBoundingClientRect();
-        const left = controls.getBoundingClientRect().left + controls.clientLeft;
-        const right = left + controls.clientWidth;
-        if (button.left < left) controls.scrollLeft += button.left - left;
-        else if (button.right > right) controls.scrollLeft += button.right - right;
+      } else {
+        const focused = controls.querySelector<HTMLElement>("button:focus");
+        if (focused) revealCardTool(controls, focused);
       }
       occupied.push(toolsSlot);
     }
@@ -403,6 +410,6 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       occupied.push(slot);
     } else menu.dispatchEvent(new Event("fw-menu-unavailable"));
   }
-  reportOverlays(canvas, frame, basket);
+  reportOverlays(canvas, frame, slide);
   return frame;
 }

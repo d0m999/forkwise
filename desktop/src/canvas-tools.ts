@@ -516,47 +516,63 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     gfx.tool.setTool(TextTool);
   };
   for (const type of ["mousedown", "touchstart", "click"]) canvas.addEventListener(type, textTool, { capture: true, signal });
-  // 菜单挂在工具篮的 ShadowRoot 中。只在展开期间避让工作台两侧的按钮和随时出现的反馈。
+  // 切换工具时旧菜单仍在退场。按当前弹层和实际宿主找滑动菜单，选中已画好的线时工具已切回默认。
+  const activeMenu = () => {
+    const toolbar = canvas.querySelector("edgeless-toolbar-widget");
+    const popper = toolbar?.activePopper;
+    if (!toolbar || !popper?.element.isConnected) return;
+    const menu = popper.element;
+    const connector = menu.matches("edgeless-connector-menu");
+    if (!connector && !menu.matches("edgeless-mindmap-menu")) return;
+    const button = connector ? toolbar.shadowRoot?.querySelector("edgeless-connector-tool-button") : toolBasket();
+    if (button?.popper !== popper || menu.getRootNode() !== button.shadowRoot) return;
+    return { menu, connector, dock: toolbar.toolbarContainer };
+  };
   let menuFrame: number | undefined;
   const placeMenu = () => {
     menuFrame = undefined;
     if (canvas.hidden) return;
-    const basket = toolBasket();
-    const menu = basket?.shadowRoot?.querySelector("edgeless-mindmap-menu");
-    const clip = menu?.parentElement;
-    if (!basket || !menu || !clip) { stopMenu(); return; }
+    const active = activeMenu();
+    if (!active || !active.menu.parentElement) { stopMenu(); return; }
+    const { menu, connector, dock } = active;
+    const clip = active.menu.parentElement;
     const slide = menu.shadowRoot?.querySelector("edgeless-slide-menu");
     const scroll = slide?.shadowRoot?.querySelector<HTMLElement>(".menu-container-scrollable");
     const track = scroll?.querySelector<HTMLElement>(".slide-menu-content");
     const next = slide?.shadowRoot?.querySelector<HTMLElement>(".next-slide-button");
-    if (slide && scroll && track && next && basket.toolbarContainer && scroll.clientWidth) {
+    if (slide && scroll && track && next && dock && scroll.clientWidth) {
       // 用未移动的工具栏和完整内容求原宽，不能把上一次的收窄结果当作固有宽度。
       const frame = projections.get(canvas);
       if (!frame) return;
       const { bounds } = frame;
-      const bar = basket.toolbarContainer.getBoundingClientRect();
+      const bar = dock.getBoundingClientRect();
       const panel = slide.getBoundingClientRect();
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
       const content = track.clientWidth + 2 * (10 + 1);
-      const preferred = Math.min(menu.clientWidth, content);
+      const preferred = connector ? panel.width : Math.min(menu.clientWidth, content);
       // 整个文字格都可点，保留 1px 内缩处的四角命中。子按钮继承圆角。
       const text = menu.shadowRoot!.querySelector<HTMLElement>(".text-item");
       if (text && text.style.borderRadius !== "1px") text.style.borderRadius = "1px";
       const cells = menu.shadowRoot!.querySelectorAll<HTMLElement>(".media-item, .text-item, .mindmap-item");
       const widest = Math.max(0, ...Array.from(cells, cell => cell.offsetWidth));
       const arrow = next.offsetWidth / 2;
-      const minimum = widest + 2 * (arrow + 6);
+      const minimum = connector ? preferred : widest + 2 * (arrow + 6);
       const padding = arrow - scroll.parentElement!.clientLeft;
       const boxes = frame.occupied.slice();
-      const plan = menuPosition(bounds, bar.top, bar.left + (bar.width + menu.clientWidth) / 2,
+      if (frame.snap) boxes.push(frame.snap);
+      // 工具篮靠右且允许收窄。连线菜单靠左，保留原生整行宽度与滚动，只平移裁剪外壳。
+      const right = connector ? bar.left + (bar.width - menu.clientWidth) / 2 + preferred
+        : bar.left + (bar.width + menu.clientWidth) / 2;
+      const plan = menuPosition(bounds, bar.top, right,
         panel.height, preferred, content, arrow, minimum, boxes);
       // 一项完整工具和两端翻页热区都要放在工具栏上方。按相同障碍物计算还差多少空间。
       if (!plan) {
         const region = new DOMRect(bounds.left, bounds.top, bounds.width, Math.max(0, bar.top - bounds.top));
         const required = Math.min(minimum + 2 * arrow, preferred + (preferred < content ? 2 * arrow : 0));
         const gap = fitOverlay(region, boxes, new DOMRect(bounds.left, bounds.top, required, panel.height));
-        reportOverlays(canvas, frame, { missingWidth: gap.missingWidth, missingHeight: gap.missingHeight });
-      } else if (frame.basket) reportOverlays(canvas, frame);
+        reportOverlays(canvas, frame, { item: connector ? "connector-menu" : "basket",
+          missingWidth: gap.missingWidth, missingHeight: gap.missingHeight });
+      } else if (frame.slideMenu) reportOverlays(canvas, frame);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";
       const compact = plan && plan.width < preferred;
       const width = compact ? `${plan.width}px` : "";
@@ -564,9 +580,9 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       const previous = scroll.scrollLeft > 0;
       const more = scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 1;
       // 反馈变化不会触发上游工具栏 resize，须同步原有翻页按钮。进出动画仍由菜单控制。
-      if (slide.showPrevious !== previous) slide.showPrevious = previous;
-      if (slide.showNext !== more) slide.showNext = more;
-      if (slide.style.maxWidth !== width) {
+      if (!connector && slide.showPrevious !== previous) slide.showPrevious = previous;
+      if (!connector && slide.showNext !== more) slide.showNext = more;
+      if (!connector && slide.style.maxWidth !== width) {
         // 悬停箭头占面板内侧各半个箭头宽。让实际滚动节点按原有工具格吸附，保留首尾边界。
         slide.style.maxWidth = width;
         scroll.parentElement!.style.paddingInline = compact ? `${padding}px` : "";
@@ -584,20 +600,25 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   };
   const stopMenu = () => {
     const frame = projections.get(canvas);
-    if (frame?.basket) reportOverlays(canvas, frame);
+    if (frame?.slideMenu) reportOverlays(canvas, frame);
     if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
     menuFrame = undefined;
   };
   const resize = gfx.viewport.resizeStarted.subscribe(({ width, height }) => {
     if (!width || !height || canvas.hidden) stopMenu();
-    else if (menuFrame === undefined && toolBasket()?.shadowRoot?.querySelector("edgeless-mindmap-menu")) {
+    else if (menuFrame === undefined && activeMenu()) {
       menuFrame = requestAnimationFrame(placeMenu);
     }
   });
   canvas.addEventListener("click", event => {
-    if (canvas.hidden || menuFrame !== undefined) return;
+    if (canvas.hidden) return;
     const basket = toolBasket();
-    if (!basket || !event.composedPath().includes(basket)) return;
+    if (!basket || !event.composedPath().includes(basket)) {
+      if (menuFrame === undefined && event.composedPath().some(node =>
+        node instanceof Element && node.matches("edgeless-connector-tool-button"))) menuFrame = requestAnimationFrame(placeMenu);
+      return;
+    }
+    if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
     const active = document.activeElement;
     menuFrame = requestAnimationFrame(() => {
       // 工具篮的拖动入口会阻止按下时转焦。实际展开后把 Esc 交回原生菜单。

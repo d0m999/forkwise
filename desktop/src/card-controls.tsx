@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { Eye, EyeOff, MessageSquarePlus, NotebookPen, Pin, Quote, Trash2 } from "lucide-react";
 import type { CardIndex } from "./commands";
+import { revealCardTool } from "./canvas-overlays";
 import type { Translate } from "./preferences";
 
 function titleHeight(ruler: HTMLTextAreaElement, value: string, width: number) {
@@ -61,6 +62,9 @@ export function CardControls({ card, interact, editing, titleLocked, paused, beg
   const deletion = t("删除卡片", "Delete card");
   const quote = t("加入本次提问", "Add to this question"), pin = t("固定到本对话", "Pin to this chat");
   return <div data-for-card={card.id} onPointerDownCapture={interact} onInputCapture={interact}
+    onFocus={event => {
+      if (event.target instanceof HTMLButtonElement) revealCardTool(event.currentTarget, event.target);
+    }}
     onKeyDownCapture={event => { if (event.key !== "Tab") interact(); }} className={editing ? "title-anchor" : "card-tools island"}>
     {editing ? <textarea ref={title} className="card-title-editor" rows={1} maxLength={200000}
       aria-label={label} placeholder={t("未命名卡片", "Untitled card")} defaultValue={card.title}
