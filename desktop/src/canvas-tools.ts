@@ -304,10 +304,10 @@ export function arrangeZoom(canvas: HTMLElement, frame: Projection) {
   return { item: "zoom", ...gap };
 }
 
-const toolbarTips = new WeakMap<HTMLElement, Map<AbortController, (frame?: Projection) => void>>();
+const toolbarTips = new WeakMap<HTMLElement, (frame: Projection) => void>();
 
 export function arrangeTooltip(canvas: HTMLElement, frame: Projection) {
-  toolbarTips.get(canvas)?.forEach(update => update(frame));
+  toolbarTips.get(canvas)?.(frame);
 }
 
 // portal 由上游挂到 body，以 (0, 0) 为固定原点。只用当前帧的可用空间决定最终位置。
@@ -319,6 +319,7 @@ function placeTooltip(tip: Tooltip, portal: HTMLDivElement, frame: Projection | 
   }
   const { bounds, occupied, card, header } = frame;
   const obstacles = occupied.slice();
+  if (frame.snap) obstacles.push(frame.snap);
   if (card) obstacles.push(card);
   if (header) obstacles.push(header);
   const anchor = button.getBoundingClientRect();
@@ -332,7 +333,9 @@ function placeTooltip(tip: Tooltip, portal: HTMLDivElement, frame: Projection | 
   for (let root = tip.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
     const dock = root.host.matches("edgeless-toolbar-widget") ? frame.dock :
       root.host.matches("affine-edgeless-zoom-toolbar-widget") ? root.host.getBoundingClientRect() :
-      root.host.matches("fw-connector-toolbar") ? root.querySelector("editor-toolbar")?.getBoundingClientRect() : undefined;
+      root.host.matches("fw-connector-toolbar") ? root.querySelector("editor-toolbar")?.getBoundingClientRect() :
+      root.host.matches("editor-menu-button,edgeless-color-picker-button") ?
+        root.host.closest(".connector-style-panel")?.getBoundingClientRect() : undefined;
     if (dock && dock.left <= center && center <= dock.right && dock.top <= anchor.top && dock.bottom >= anchor.bottom) {
       bottom = Math.min(bottom, dock.top);
       break;
@@ -448,9 +451,22 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   // 原生提示退场时，新提示可能已挂载。每个 portal 只在自己的存活期接收投影。
   const tips = new Map<AbortController, (frame?: Projection) => void>();
   const reproject = () => canvas.dispatchEvent(new Event("fw-project-overlays"));
-  let handles: MutationObserver | undefined;
+  let selectedRect: Element | null = null;
+  const handles = new MutationObserver(reproject);
+  // 选框在下一帧独立变换。提示、卡旁栏和反馈共用一个观察者，跟到真实手柄位置。
+  const watchSelection = (frame = projections.get(canvas)) => {
+    const host = (tips.size || frame?.watchSelection) ? canvas.querySelector("edgeless-selected-rect") : null;
+    const rect = (host?.shadowRoot ?? host)?.querySelector(".affine-edgeless-selected-rect") ?? null;
+    if (rect === selectedRect) return;
+    if (selectedRect) handles.disconnect();
+    selectedRect = rect;
+    if (rect) handles.observe(rect, { attributes: true, attributeFilter: ["style"] });
+  };
   let width: number, height: number;
-  toolbarTips.set(canvas, tips);
+  toolbarTips.set(canvas, frame => {
+    watchSelection(frame);
+    tips.forEach(update => update(frame));
+  });
   tooltipHosts.set(canvas, (tip, portal, controller) => {
     tip.placement = "top";
     tip.autoFlip = false;
@@ -459,21 +475,12 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     if (!tips.size) {
       width = canvas.clientWidth;
       height = canvas.clientHeight;
-      // 上游在下一帧单独移动选框，外层的布局观察看不到 ShadowRoot 内的 transform。
-      const host = canvas.querySelector("edgeless-selected-rect");
-      const rect = (host?.shadowRoot ?? host)?.querySelector(".affine-edgeless-selected-rect");
-      if (rect) {
-        handles = new MutationObserver(reproject);
-        handles.observe(rect, { attributes: true, attributeFilter: ["style"] });
-      }
     }
     tips.set(controller, update);
+    watchSelection();
     controller.signal.addEventListener("abort", () => {
       tips.delete(controller);
-      if (!tips.size) {
-        handles?.disconnect();
-        handles = undefined;
-      }
+      if (!tips.size) watchSelection();
     }, { once: true });
     // 原生 autoUpdate 可早于工作台的 ResizeObserver。尺寸已变时先让同一轮投影更新全部占位。
     return () => {
@@ -487,6 +494,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     tooltipHosts.delete(canvas);
     toolbarTips.delete(canvas);
     for (const controller of tips.keys()) controller.abort();
+    if (selectedRect) handles.disconnect();
   }, { once: true });
 
   const toolBasket = () => canvas.querySelector("edgeless-toolbar-widget")?.shadowRoot?.querySelector("edgeless-mindmap-tool-button");

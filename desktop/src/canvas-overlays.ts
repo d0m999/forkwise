@@ -6,6 +6,8 @@ export interface Projection {
   dock: DOMRect | undefined;
   header?: DOMRect;
   card?: DOMRect;
+  snap?: DOMRect;
+  watchSelection?: boolean;
   conflicts: { items: string[]; missingWidth: number; missingHeight: number };
   basket?: { missingWidth: number; missingHeight: number };
 }
@@ -26,11 +28,13 @@ export function reportOverlays(canvas: HTMLElement, frame: Projection, basket?: 
 }
 
 export function clearFeedback(overlay: HTMLElement) {
+  delete overlay.dataset.compact;
   for (const property of ["left", "top", "bottom", "transform", "max-height", "max-width"]) overlay.style.removeProperty(property);
 }
 
 const within = (x: number, start: number, end: number) => Math.max(start, Math.min(end, x));
 const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+const swap = (r: DOMRect) => new DOMRect(r.y, r.x, r.height, r.width);
 
 // Electron 45 已支持原生文本框的值范围，当前 lib.dom 尚未声明。
 interface TitleEditor extends HTMLTextAreaElement {
@@ -118,6 +122,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   occupied.push(...fixed);
   const controls = root.querySelector<HTMLElement>(".card-tools, .title-anchor");
   const feedback = root.querySelector<HTMLElement>(".feedback");
+  frame.watchSelection = !!(controls || feedback);
   const floating = canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar");
   const toolbarOpen = floating?.hasAttribute("data-open");
   const connector = toolbarOpen && floating?.querySelector('[data-testid="draw-connector"], [data-connector-delete]');
@@ -128,7 +133,6 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     conflicts.missingHeight = Math.max(conflicts.missingHeight, gap.missingHeight);
   }
   const cards: DOMRect[] = [];
-  const textBoxes = new Set<DOMRect>();
   let selected: DOMRect | undefined;
   if (controls || feedback || connector || placement) {
     for (const card of canvas.querySelectorAll<HTMLElement>(".reference-card")) {
@@ -145,7 +149,6 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         text.selectNodeContents(title);
         for (const line of text.getClientRects()) if (overlaps(bounds, line)) {
           occupied.push(line);
-          textBoxes.add(line);
         }
       }
       for (const node of card.querySelectorAll(".card-tags, .card-attachments")) add(node, occupied);
@@ -189,10 +192,18 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   if (toolbarOpen) add(floating, occupied);
   const zoom = arrangeZoom(canvas, frame);
   if (zoom) report(zoom.item, zoom);
-  // 当标题本身大于整个可见区时，保留完整操作位和固定工具，冲突需要随平移重新计算。
-  const anchors = occupied.filter(rect => !textBoxes.has(rect));
   const pane = new DOMRect(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8);
+  let toolsWanted: DOMRect | undefined, toolsSlot: DOMRect | undefined;
+  function singleTool(obstacles: DOMRect[], wanted: DOMRect) {
+    // 先保留边框，最后尝试只有一整格的净空。按钮始终至少 44×44。
+    for (const size of [46, 44]) {
+      const slot = fitOverlay(pane, obstacles, new DOMRect(wanted.x, wanted.y, size, size)).box;
+      if (slot) return slot;
+    }
+  }
+  const priorLeft = controls?.scrollLeft, priorWidth = controls?.clientWidth;
   if (controls) {
+    delete controls.dataset.compact;
     const edit = controls.querySelector<TitleEditor>(".card-title-editor");
     controls.hidden = !selected && !edit;
     if (selected && frame.card) {
@@ -207,7 +218,6 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         let room = fitOverlay(pane, fixed, minimum);
         if (!room.box) {
           // 原宽连一行也放不下时，交换两轴量出可用宽度。只缩输入框，不改卡片。
-          const swap = (r: DOMRect) => new DOMRect(r.y, r.x, r.height, r.width);
           const availableWidth = Math.floor(fitOverlay(swap(pane), fixed.map(swap), swap(minimum)).room);
           if (availableWidth >= 96) {
             width = availableWidth;
@@ -245,39 +255,91 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         wanted.width -= widths.pop()!;
         result = fitOverlay(pane, blocked, wanted);
       }
-      if (!edit) controls.style.maxWidth = wanted.width + "px";
       if (!result.box) report("card-tools", result);
-      const slot = result.box ?? fitOverlay(pane, anchors, wanted).box;
-      controls.hidden = !slot;
-      if (slot) {
-        controls.style.left = slot.left + "px";
-        controls.style.top = slot.top + "px";
-        occupied.push(slot);
-        anchors.push(slot);
+      if (edit) {
+        controls.hidden = !result.box;
+        if (result.box) {
+          controls.style.left = result.box.left + "px";
+          controls.style.top = result.box.top + "px";
+          occupied.push(result.box);
+        }
+      } else {
+        toolsWanted = wanted;
+        toolsSlot = result.box ?? singleTool(occupied, wanted);
       }
     }
   }
-  if (feedback?.style.top) clearFeedback(feedback);
+  const noticeText = feedback?.querySelector<HTMLElement>(":scope > .notice-text:first-child:has(+ button:last-child > svg)");
+  const scroller = feedback?.dataset.compact === "column" ? noticeText : feedback;
+  const scrollTop = scroller?.scrollTop ?? 0;
+  const atEnd = scroller && scrollTop > 0 && scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+  if (feedback?.style.top || feedback?.dataset.compact) clearFeedback(feedback);
   if (feedback && (cards.length || controls || occupied.length > fixed.length)) {
     const width = feedback.getBoundingClientRect().width, height = feedback.scrollHeight + 2;
     const wanted = new DOMRect(bounds.left + (available - width) / 2,
       (frame.dock?.top ?? bounds.bottom) - height - 6, width, height);
-    let result = fitOverlay(pane, [...occupied, ...cards], wanted);
-    if (!result.box) result = fitOverlay(pane, occupied, wanted);
+    const blocked = toolsSlot ? [...occupied, toolsSlot] : occupied;
+    let result = fitOverlay(pane, [...blocked, ...cards], wanted);
+    if (!result.box) result = fitOverlay(pane, blocked, wanted);
     // 长消息可借第二排导航一侧的空间。先按该宽度真实换行，再量高度，最后才允许正文滚动。
     const nav = root.querySelector(".topbar nav")?.getBoundingClientRect();
     if (!result.box && nav && pane.right - nav.right >= 100 && pane.right - nav.right < width) {
       wanted.width = pane.right - nav.right;
       feedback.style.maxWidth = wanted.width + "px";
       wanted.height = feedback.scrollHeight + 2;
-      result = fitOverlay(pane, occupied, wanted);
+      result = fitOverlay(pane, blocked, wanted);
     }
     if (!result.box) {
       wanted.height = 46;
-      result = fitOverlay(pane, occupied, wanted);
+      result = fitOverlay(pane, blocked, wanted);
       if (!result.box) {
         report("feedback", result);
-        result = fitOverlay(pane, anchors, wanted);
+        // 单关闭通知与卡旁栏一起找位，保留普通尺寸的缺口。只允许正文滚动，
+        // 最窄仍留两个汉字和完整关闭按钮。连边框也放不下时改用内描边。
+        if (noticeText) {
+          const candidates: DOMRect[] = [];
+          const transposed = occupied.map(swap);
+          for (const height of [46, 44]) {
+            const room = Math.floor(fitOverlay(swap(pane), transposed,
+              new DOMRect(wanted.y, wanted.x, height, wanted.width)).room);
+            const width = Math.min(wanted.width, room);
+            if (width >= 80) candidates.push(new DOMRect(wanted.x, wanted.y, width, height));
+            if (toolsWanted && room - 44 >= 80 && room - 44 < width) {
+              candidates.push(new DOMRect(wanted.x, wanted.y, room - 44, height));
+            }
+          }
+          // 窄列里正文独立滚动，关闭键在下方。所有双槽方案均失败后才用单槽。
+          const column = new DOMRect(wanted.x, wanted.y, 48, 70);
+          candidates.push(column);
+          let fallback: typeof result | undefined;
+          for (const request of candidates) {
+            const notice = fitOverlay(pane, occupied, request);
+            if (!notice.box) continue;
+            fallback ??= notice;
+            if (toolsWanted) {
+              const obstacles = [...occupied, notice.box];
+              const tools = fitOverlay(pane, obstacles, toolsWanted);
+              const slot = tools.box ?? singleTool(obstacles, toolsWanted);
+              if (!slot) continue;
+              toolsSlot = slot;
+            }
+            result = notice;
+            break;
+          }
+          if (!result.box && fallback && controls) {
+            if (!conflicts.items.includes("card-tools")) report("card-tools", result);
+            if (toolsSlot && controls.matches(":focus-within")) feedback.dataset.compact = "waiting";
+            else {
+              result = fallback;
+              toolsSlot = undefined;
+            }
+          }
+          if (result.box) {
+            feedback.style.maxWidth = result.box.width + "px";
+            if (result.box.width === column.width) feedback.dataset.compact = "column";
+            else if (result.box.height === 44 || result.box.width < 100) feedback.dataset.compact = "row";
+          }
+        }
       }
     }
     if (result.box) {
@@ -287,9 +349,36 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       feedback.style.bottom = "auto";
       feedback.style.transform = "none";
       feedback.style.maxHeight = slot.height + "px";
-    } else clearFeedback(feedback);
+      if (scrollTop) {
+        const current = feedback.dataset.compact === "column" ? noticeText! : feedback;
+        current.scrollTop = atEnd ? current.scrollHeight : scrollTop;
+      }
+    } else {
+      const waiting = feedback.dataset.compact === "waiting";
+      clearFeedback(feedback);
+      if (noticeText) feedback.dataset.compact = waiting ? "waiting" : "unavailable";
+    }
   }
-  add(feedback, occupied);
+  if (controls && toolsWanted) {
+    controls.hidden = !toolsSlot;
+    if (toolsSlot) {
+      if (toolsSlot.width <= 46) controls.dataset.compact = toolsSlot.width === 44 ? "inset" : "true";
+      controls.style.maxWidth = toolsSlot.width + "px";
+      controls.style.left = toolsSlot.left + "px";
+      controls.style.top = toolsSlot.top + "px";
+      if (priorWidth === controls.clientWidth) {
+        if (priorLeft && controls.scrollLeft !== priorLeft) controls.scrollLeft = priorLeft;
+      } else if (document.activeElement && controls.contains(document.activeElement)) {
+        const button = document.activeElement.getBoundingClientRect();
+        const left = controls.getBoundingClientRect().left + controls.clientLeft;
+        const right = left + controls.clientWidth;
+        if (button.left < left) controls.scrollLeft += button.left - left;
+        else if (button.right > right) controls.scrollLeft += button.right - right;
+      }
+      occupied.push(toolsSlot);
+    }
+  }
+  if (feedback?.dataset.compact !== "unavailable") add(feedback, occupied);
   const menu = root.querySelector<HTMLElement>(".canvas-menu");
   const trigger = root.querySelector(".actions-bar button[aria-haspopup=menu][aria-expanded=true]");
   if (menu && trigger) {

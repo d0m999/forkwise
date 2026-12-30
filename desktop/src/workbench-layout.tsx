@@ -225,6 +225,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       const items = [];
       const frame = projectCanvas(canvas, available, dock, arrangeZoom);
       const conflict = arrangeMore(canvas, frame);
+      // 键盘仍聚焦吸附时，鼠标可同时悬停原生工具。固定提示只占用普通提示的空间。
+      const snap = actions?.querySelector(".canvas-tool-hint")?.getBoundingClientRect();
+      if (snap?.width && snap.height) frame.snap = snap;
       arrangeTooltip(canvas, frame);
       let missingWidth = Math.max(0, dockWidth - available);
       if (missingWidth) items.push("toolbar");
@@ -263,7 +266,10 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       if (popup) observer.observe(popup);
       const controls = root.querySelector(".card-tools,.title-anchor");
       if (controls) structure.observe(controls, { childList: true, attributes: true, attributeFilter: ["class","data-for-card"] });
-      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget,.card-tools,.title-anchor"))
+      // 异步错误可能复用原通知面板，尺寸不变也要撤下上一种内容的定位。
+      const feedback = root.querySelector(".feedback");
+      if (feedback) structure.observe(feedback, { childList: true });
+      for (const node of root.querySelectorAll(".topbar nav,.actions-bar,.canvas-tool-hint,.service,.connector-style-panel,.connector-style-panel>div,.welcome,.placement,.feedback,#project-navigation,affine-edgeless-zoom-toolbar-widget,.card-tools,.title-anchor"))
         observer.observe(node);
       if (divider) observer.observe(divider);
       const toggle = canvas.querySelector("affine-edgeless-zoom-toolbar-widget")?.shadowRoot?.querySelector("zoom-bar-toggle-button")?.shadowRoot;

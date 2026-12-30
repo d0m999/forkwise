@@ -512,6 +512,15 @@ affine-menu.fw-quick-menu + affine-menu {
   scroll-snap-type: x mandatory;
   touch-action: pan-x;
   & button { flex: none; scroll-snap-align: start; border-radius: 5px; }
+  &[data-compact="inset"] { border: 0; box-shadow: inset 0 0 0 1px var(--edge); }
+  /* 紧凑停靠时按整格横滚，首个文字按钮保留两行。 */
+  &[data-compact] button:first-child {
+    width: 44px;
+    padding-inline: 2px;
+    white-space: normal;
+    font-size: 13px;
+    line-height: 18px;
+  }
 }
 .title-anchor :is(.card-title-editor, .card-title-measure), .reference-card > strong {
   display: block;
@@ -654,17 +663,43 @@ affine-menu.fw-quick-menu + affine-menu {
 .feedback button { color: var(--focus); }
 main .feedback button { border-radius: 5px; }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
+.feedback > .notice-text { display: contents; }
 :where(main:has(.canvas:not([hidden])[data-empty=false], > .welcome)) .feedback {
   overflow-wrap: anywhere;
   overflow-y: auto;
   max-height: calc(100vh - var(--feedback-bottom, 90px) - 126px);
 }
 /* 跨页撤销可能带有很长的标题。让正文滚动，关闭按钮始终留在右上方。 */
-:where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback:has(> button:only-child > svg) {
+:where(main:has(.canvas:not([hidden])[data-empty=false])) .feedback:has(> button:only-child > svg, > .notice-text:first-child + button:last-child > svg) {
   display: grid;
   padding-block: 0;
+  scrollbar-width: none;
   grid-template-columns: minmax(0, 1fr) 44px;
+  & > .notice-text { display: block; }
   & > button { position: sticky; top: 0; align-self: start; }
+  &[data-compact="row"], &[data-compact="column"] {
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--edge);
+    padding-inline: 2px;
+    gap: 4px;
+  }
+  &[data-compact="column"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 26px 44px;
+    gap: 0;
+    & > .notice-text {
+      align-self: stretch;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-width: none;
+      overscroll-behavior: contain;
+    }
+  }
+}
+/* 只延后独立通知。原卡栏失焦后恢复盒尺寸，触发 ResizeObserver 重新分配。 */
+.feedback:has(> .notice-text:first-child + button:last-child > svg) {
+  &:is([data-compact="waiting"], [data-compact="unavailable"]) { visibility: hidden; }
+  main:has(.card-tools:focus-within) > &[data-compact="waiting"] { display: none; }
 }
 main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   max-height: max(50px, 100vh - var(--feedback-bottom, 90px) - 136px);

@@ -10,6 +10,12 @@ export const tooltipHosts = new WeakMap<HTMLElement, TooltipProjector>();
 export function canvasTooltip(tip: Tooltip) {
   if (tip.allowInteractive) return;
   for (let root = tip.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+    // 新建连线的路径和外观按钮在画布的同级面板里，仍使用本工作台的画布边界。
+    if (root.host.matches("editor-menu-button,edgeless-color-picker-button")) {
+      const panel = root.host.closest(".connector-style-panel");
+      const canvas = panel?.closest("main")?.querySelector<HTMLElement>(".canvas:not([hidden])");
+      if (canvas) return tooltipHosts.get(canvas);
+    }
     if (!root.host.matches("edgeless-toolbar-widget,affine-edgeless-zoom-toolbar-widget,fw-connector-toolbar")) continue;
     const canvas = root.host.closest<HTMLElement>(".canvas");
     if (canvas) return tooltipHosts.get(canvas);

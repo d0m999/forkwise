@@ -1401,8 +1401,11 @@ function Workbench({ root }: { root: HTMLElement }) {
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
         {saveIssue && !denied && <span>{saveCaption[saving.status]}</span>}
-        {feedback && (denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
-          : newRequest || unopened || restricted || saveIssue ? null : notice || saveCaption[indicator]))}
+        {feedback && (denied ? lost :
+          error || creationError ? <span key="error" className="notice-text">{error || creationError}</span> :
+          closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.") :
+          newRequest || unopened || restricted || saveIssue ? null :
+          notice ? <span className="notice-text">{notice}</span> : saveCaption[indicator])}
         {restricted && <span>{t("暂时无法访问创建请求，已隐藏相关内容。", "Creation details are hidden until access is verified.")}</span>}
         {newRequest && <>
           <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
