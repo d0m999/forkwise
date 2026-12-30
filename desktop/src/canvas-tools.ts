@@ -423,6 +423,26 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const element = model.menuElement;
     element.classList.add("fw-quick-menu");
     bar["_moreQuickToolsMenu"] = { menu: model, close, reopen: () => { close(); button.click(); } };
+    // 母子菜单各自的搜索框持有焦点并截断冒泡。等上游处理完方向键，只滚动这次按键所属的菜单。
+    mask.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp" || event.isComposing || event.keyCode === 229) return;
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement && input.matches(".affine-menu-search"))) return;
+      const layer = input.closest("affine-menu");
+      if (!layer) return;
+      const scroll = layer.scrollTop;
+      requestAnimationFrame(() => {
+        if (!event.defaultPrevented || model.closed || !input.matches(":focus") || layer.scrollTop !== scroll) return;
+        const item = layer.menu.currentFocused$.peek()?.querySelector(".affine-menu-button");
+        if (!item || !layer.contains(item)) return;
+        // clientHeight 和 clientTop 会取整，按实际边框内沿保留半像素的可见区域。
+        const bounds = layer.getBoundingClientRect(), style = getComputedStyle(layer);
+        const top = bounds.top + parseFloat(style.borderTopWidth), bottom = bounds.bottom - parseFloat(style.borderBottomWidth);
+        const rect = item.getBoundingClientRect();
+        if (rect.top < top) layer.scrollTop += rect.top - top;
+        else if (rect.bottom > bottom) layer.scrollTop += rect.bottom - bottom;
+      });
+    }, true);
     element.addEventListener("keydown", event => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
