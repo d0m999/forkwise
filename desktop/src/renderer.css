@@ -498,6 +498,7 @@ affine-menu.fw-quick-menu + affine-menu {
   width: 178px;
   padding: 0;
   overflow: auto;
+  scrollbar-width: none;
   & .affine-menu-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
   & .affine-menu-button { box-sizing: border-box; padding-block: 3px; }
   & .affine-menu-search-container { left: 0; max-width: 100%; box-sizing: border-box; }
