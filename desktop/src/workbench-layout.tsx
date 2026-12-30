@@ -236,6 +236,20 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
       }
       if (root.hasAttribute("data-compact-message") !== compact) root.toggleAttribute("data-compact-message", compact);
       if (atStart && actions.scrollLeft) actions.scrollLeft = 0;
+      // 按最终宽度量换行。仅空研究的欢迎区自身放不下时让位，保留实高供冲突报告和恢复。
+      const messageHeight = message?.offsetHeight ?? 0;
+      const messageBottom = vars["message-top"] + messageHeight;
+      if (message?.matches(".welcome")) {
+        const create = compact && reserve + messageBottom > size.height && actionSlot >= 46
+          ? actions?.querySelector<HTMLButtonElement>(".create-card:enabled") : null;
+        const hide = !!create && !create.closest("[inert]") &&
+          create.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        if (hide && message.contains(document.activeElement) &&
+            !document.querySelector("dialog:modal, #project-navigation[aria-modal=true]")) {
+          create.focus({ preventScroll: true });
+        }
+        message.toggleAttribute("data-unavailable", hide);
+      }
       const items = [];
       const frame = projectCanvas(canvas, available, dock, arrangeZoom);
       const conflict = arrangeMore(canvas, frame);
@@ -246,10 +260,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
         items.push("actions");
         missingWidth = Math.max(missingWidth, 46 - actionSlot);
       }
-      // 分配宽度后再读取换行高度，列表和反馈可滚动，不把全部滚动内容算作最小高度。
-      const messageHeight = message?.offsetHeight ?? 0;
+      // 列表和反馈可滚动，不把全部滚动内容算作最小高度。
       const feedbackHeight = feedback ? Math.min(feedback.scrollHeight + 2, 46) : 0;
-      const needed = compact ? Math.max(vars["message-top"] + messageHeight,
+      const needed = compact ? Math.max(messageBottom,
         (menu!.bottom - bounds.top) + feedbackHeight - 8) : topEdge + messageHeight + feedbackHeight;
       let missingHeight = Math.max(0, reserve + needed - size.height);
       if (missingHeight && (message || !items.includes("toolbar"))) items.push(message ? "message" : "toolbar");

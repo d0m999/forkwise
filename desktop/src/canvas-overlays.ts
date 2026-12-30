@@ -122,7 +122,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     if (rect?.width && rect.height && overlaps(rect, bounds)) list.push(rect);
     return rect;
   }
-  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome h1, .welcome button")) {
+  for (const el of root.querySelectorAll(".topbar > *, .topbar nav, .actions-bar, .connector-style-panel, .service, .focus-exit, #project-navigation, .welcome:not([data-unavailable]) :is(h1, button)")) {
     add(el);
   }
   add(canvas.querySelector("affine-edgeless-zoom-toolbar-widget"));

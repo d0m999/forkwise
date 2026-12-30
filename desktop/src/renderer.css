@@ -278,6 +278,7 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
   text-align: center;
 }
 .welcome { top: 42%; width: max-content; max-width: 90vw; pointer-events: none; }
+.welcome[data-unavailable] { visibility: hidden; }
 .welcome h1 { font-size: 22px; margin: 0 0 14px; letter-spacing: .01em; }
 .welcome button { pointer-events: auto; padding-inline: 20px; }
 .placement { top: 80px; color: var(--muted); margin: 0; padding: 6px 14px; pointer-events: none; }
