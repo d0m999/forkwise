@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { initialChatLayout, type ChatLayout } from "../../backend/src/mapping/chat-layout";
 import { errorCode } from "./save-queue";
 import { arrangeMore, arrangeTooltip, arrangeZoom } from "./canvas-tools";
-import { clearFeedback, projectCanvas, projections } from "./canvas-overlays";
+import { clearFeedback, openSlides, projectCanvas, projections } from "./canvas-overlays";
 
 export function useChatLayout(activation: string | undefined, refreshAccess: () => Promise<void>) {
   const [value, setValue] = useState(initialChatLayout);
@@ -293,9 +293,9 @@ export function useWorkbenchLayout(root: HTMLElement, project: string, chat: Cha
     structure.observe(root, { childList: true, attributes: true, attributeFilter: ["style"] });
     structure.observe(canvas, { childList: true });
     const changes = new MutationObserver(records => {
-      if (!root.querySelector(".card-tools,.title-anchor,.feedback,.placement")) return;
+      if (!openSlides.has(canvas) && !root.querySelector(".card-tools,.title-anchor,.feedback,.placement")) return;
       if (records.some(r => r.target instanceof Element &&
-          r.target.matches("fw-reference-card, .reference-card, .reference-card strong, edgeless-selected-rect"))) measure();
+          r.target.matches("fw-reference-card, .reference-card, .reference-card strong, .card-tags, .card-attachments, .card-preview, edgeless-selected-rect"))) measure();
     });
     changes.observe(canvas, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
     canvas.addEventListener("fw-project-overlays", measure);

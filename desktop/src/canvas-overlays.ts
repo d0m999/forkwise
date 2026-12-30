@@ -7,11 +7,13 @@ export interface Projection {
   header?: DOMRect;
   card?: DOMRect;
   snap?: DOMRect;
+  slidePreviews?: DOMRect[];
   watchSelection?: boolean;
   conflicts: { items: string[]; missingWidth: number; missingHeight: number };
-  slideMenu?: { item: "basket" | "connector-menu"; missingWidth: number; missingHeight: number };
+  slideMenu?: { item: "basket" | "connector-menu" | "shape-menu"; missingWidth: number; missingHeight: number };
 }
 export const projections = new WeakMap<HTMLElement, Projection>();
+export const openSlides = new WeakMap<HTMLElement, HTMLElement>();
 
 // 只补被裁掉的像素会吸回原位。向右滚到能露出完整按钮的第一个吸附点。
 export function revealCardTool(bar: HTMLElement, button: HTMLElement) {
@@ -39,6 +41,7 @@ export function reportOverlays(canvas: HTMLElement, frame: Projection, slide?: P
 
 export function clearFeedback(overlay: HTMLElement) {
   delete overlay.dataset.compact;
+  delete overlay.dataset.wrap;
   for (const property of ["left", "top", "bottom", "transform", "max-height", "max-width"]) overlay.style.removeProperty(property);
 }
 
@@ -132,7 +135,8 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   occupied.push(...fixed);
   const controls = root.querySelector<HTMLElement>(".card-tools, .title-anchor");
   const feedback = root.querySelector<HTMLElement>(".feedback");
-  frame.watchSelection = !!(controls || feedback);
+  if (openSlides.has(canvas)) frame.slidePreviews = [];
+  frame.watchSelection = !!(controls || feedback || frame.slidePreviews);
   const floating = canvas.querySelector("fw-connector-toolbar")?.shadowRoot?.querySelector("editor-toolbar");
   const toolbarOpen = floating?.hasAttribute("data-open");
   const connector = toolbarOpen && floating?.querySelector('[data-testid="draw-connector"], [data-connector-delete]');
@@ -144,7 +148,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
   }
   const cards: DOMRect[] = [];
   let selected: DOMRect | undefined;
-  if (controls || feedback || connector || placement) {
+  if (controls || feedback || connector || placement || frame.slidePreviews) {
     for (const card of canvas.querySelectorAll<HTMLElement>(".reference-card")) {
       const rect = card.getBoundingClientRect();
       if (!rect.width || !rect.height || !overlaps(rect, bounds)) continue;
@@ -162,6 +166,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
         }
       }
       for (const node of card.querySelectorAll(".card-tags, .card-attachments")) add(node, occupied);
+      if (frame.slidePreviews) add(card.querySelector(".card-preview"), frame.slidePreviews);
     }
   }
   for (const host of canvas.querySelectorAll("edgeless-selected-rect, edgeless-auto-complete")) {
@@ -280,11 +285,14 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     }
   }
   const noticeText = feedback?.querySelector<HTMLElement>(":scope > .notice-text:first-child:has(+ button:last-child > svg)");
+  // 待查回与带创建错误的待查回都能从原新建入口继续。其它任务共用面板时不能一起延后。
+  const creation = feedback?.dataset.creation !== undefined &&
+    feedback.matches(":has(> span:first-child + button:last-child, > .notice-text:first-child + span + button + button:last-child > svg)");
   const scroller = feedback?.dataset.compact === "column" ? noticeText : feedback;
   const scrollTop = scroller?.scrollTop ?? 0;
   const atEnd = scroller && scrollTop > 0 && scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
   if (feedback?.style.top || feedback?.dataset.compact) clearFeedback(feedback);
-  if (feedback && (cards.length || controls || occupied.length > fixed.length)) {
+  if (feedback && (creation || cards.length || controls || occupied.length > fixed.length)) {
     const width = feedback.getBoundingClientRect().width, height = feedback.scrollHeight + 2;
     const wanted = new DOMRect(bounds.left + (available - width) / 2,
       (frame.dock?.top ?? bounds.bottom) - height - 6, width, height);
@@ -300,29 +308,37 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       result = fitOverlay(pane, blocked, wanted);
     }
     if (!result.box) {
-      wanted.height = 46;
+      // 查回按钮在窄列可能换成三行。至少给最高的操作留出完整一屏。
+      const buttons = creation ? Array.from(feedback.querySelectorAll("button")) : [];
+      if (creation) feedback.dataset.wrap = "";
+      const actionHeight = () => Math.max(44, ...buttons.map(button => button.offsetHeight)) + 2;
+      wanted.height = actionHeight();
       result = fitOverlay(pane, blocked, wanted);
       if (!result.box) {
         report("feedback", result);
-        // 单关闭通知与卡旁栏一起找位，保留普通尺寸的缺口。只允许正文滚动，
-        // 最窄仍留两个汉字和完整关闭按钮。连边框也放不下时改用内描边。
-        if (noticeText) {
+        // 和卡旁栏联合找位。单关闭通知至少留两个汉字和关闭键，查回面板至少容纳一个完整按钮。
+        if (noticeText || creation) {
           const candidates: DOMRect[] = [];
           const transposed = occupied.map(swap);
-          for (const height of [46, 44]) {
+          const minimum = creation ? 50 : 80;
+          for (const height of creation ? [46] : [46, 44]) {
             const room = Math.floor(fitOverlay(swap(pane), transposed,
               new DOMRect(wanted.y, wanted.x, height, wanted.width)).room);
             const width = Math.min(wanted.width, room);
-            if (width >= 80) candidates.push(new DOMRect(wanted.x, wanted.y, width, height));
-            if (toolsWanted && room - 44 >= 80 && room - 44 < width) {
+            if (width >= minimum) candidates.push(new DOMRect(wanted.x, wanted.y, width, height));
+            if (toolsWanted && room - 44 >= minimum && room - 44 < width) {
               candidates.push(new DOMRect(wanted.x, wanted.y, room - 44, height));
             }
           }
           // 窄列里正文独立滚动，关闭键在下方。所有双槽方案均失败后才用单槽。
           const column = new DOMRect(wanted.x, wanted.y, 48, 70);
-          candidates.push(column);
+          if (noticeText) candidates.push(column);
           let fallback: typeof result | undefined;
           for (const request of candidates) {
+            if (creation) {
+              feedback.style.maxWidth = request.width + "px";
+              request.height = actionHeight();
+            }
             const notice = fitOverlay(pane, occupied, request);
             if (!notice.box) continue;
             fallback ??= notice;
@@ -346,8 +362,10 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
           }
           if (result.box) {
             feedback.style.maxWidth = result.box.width + "px";
-            if (result.box.width === column.width) feedback.dataset.compact = "column";
-            else if (result.box.height === 44 || result.box.width < 100) feedback.dataset.compact = "row";
+            if (noticeText) {
+              if (result.box.width === column.width) feedback.dataset.compact = "column";
+              else if (result.box.height === 44 || result.box.width < 100) feedback.dataset.compact = "row";
+            }
           }
         }
       }
@@ -366,7 +384,7 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
     } else {
       const waiting = feedback.dataset.compact === "waiting";
       clearFeedback(feedback);
-      if (noticeText) feedback.dataset.compact = waiting ? "waiting" : "unavailable";
+      if (noticeText || creation) feedback.dataset.compact = waiting ? "waiting" : "unavailable";
     }
   }
   if (controls && toolsWanted) {

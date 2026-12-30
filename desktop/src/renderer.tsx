@@ -681,6 +681,7 @@ function Workbench({ root }: { root: HTMLElement }) {
     finally { creating.current = false; setBusy(false); }
   }
 
+  useEffect(() => () => { host.current?.dispose(); }, []);
   useEffect(() => {
     let frame: number | undefined;
     const resize = () => {
@@ -701,12 +702,14 @@ function Workbench({ root }: { root: HTMLElement }) {
     };
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(root);
+    // 卡栏与反馈可能在窗口变更后才完成换行。只在面板变尺寸时补滚，不打断用户滚动阅读。
+    const panel = root.querySelector(".feedback");
+    if (panel) resizeObserver.observe(panel);
     return () => {
       resizeObserver.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
-      host.current?.dispose();
     };
-  }, []);
+  }, [root, showFeedback]);
   useEffect(() => {
     if (denied) return;
     let cancelled = false, timer = 0;
@@ -1384,7 +1387,8 @@ function Workbench({ root }: { root: HTMLElement }) {
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
     {showFeedback &&
-      <div className="island feedback" role="alert" onFocusCapture={event => {
+      <div className="island feedback" role="alert"
+        data-creation={newRequest && !denied && !closed && !error && !notice ? "" : undefined} onFocusCapture={event => {
         if (event.target instanceof HTMLButtonElement) feedbackFocus.current = event.target;
       }}>
         {chat.issue && !denied && <>

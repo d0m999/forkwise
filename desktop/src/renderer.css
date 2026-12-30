@@ -698,7 +698,23 @@ main .feedback button { border-radius: 3px; }
     }
   }
 }
-/* 只延后独立通知。原卡栏失焦后恢复盒尺寸，触发 ResizeObserver 重新分配。 */
+/* 待查回的创建请求可能同时带有错误和关闭按钮。保留原顺序，整块纵滚。 */
+main:has(.canvas:not([hidden])) > .feedback[data-creation][data-wrap] {
+  padding: 0 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  & > .notice-text { display: block; }
+  & > button {
+    max-width: 100%;
+    padding-inline: 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 18px;
+  }
+}
+/* 原卡栏失焦后恢复盒尺寸，触发 ResizeObserver 重新分配。 */
+.feedback[data-creation],
 .feedback:has(> .notice-text:first-child + button:last-child > svg) {
   &:is([data-compact="waiting"], [data-compact="unavailable"]) { visibility: hidden; }
   main:has(.card-tools:focus-within) > &[data-compact="waiting"] { display: none; }
