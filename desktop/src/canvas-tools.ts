@@ -26,6 +26,13 @@ import { connectorExtension } from "./connector-tools";
 // 窄栏按钮启用时就需要完整的点击区域，避免展开动画裁掉翻页按钮或让「更多」叠在相邻工具上。
 EdgelessToolbarWidget.styles = css`
   ${EdgelessToolbarWidget.styles}
+  /* 外层 .widgets-container > * 会覆盖上游 :host 的普通声明。透明边缘要让出画布手柄。 */
+  :host { pointer-events: none !important; }
+  /* 禁用时保留原来的拦截，演示自动隐藏时保留唤出热区。 */
+  :host(:not([disabled])) .edgeless-toolbar-toggle-control[data-enable='false'] { pointer-events: none; }
+  :host(:not([disabled])) .edgeless-toolbar-toggle-control[data-enable='false'] .edgeless-toolbar-container {
+    pointer-events: auto;
+  }
   :host([data-side-dock]) { left: auto; right: var(--tool-inset); width: var(--dock-width); transform: none; }
   :host([data-side-dock]) .edgeless-toolbar-wrapper { padding-inline: 0; }
   .edgeless-toolbar-wrapper {
