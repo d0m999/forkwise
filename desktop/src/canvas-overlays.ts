@@ -383,6 +383,15 @@ export function projectCanvas(canvas: HTMLElement, available: number, dock: HTML
       }
     } else {
       const waiting = feedback.dataset.compact === "waiting";
+      // 创建面板的首个按钮是查回。隐藏前只把仍在面板内的焦点交给同一请求的顶栏入口。
+      const retry = creation && !waiting && feedback.querySelector("button");
+      if (retry && !retry.disabled && feedback.contains(document.activeElement) &&
+          !document.querySelector("dialog:modal, #project-navigation[aria-modal=true]")) {
+        const create = root.querySelector<HTMLButtonElement>("header.topbar .new-project:enabled");
+        if (create?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !create.closest("[inert]")) {
+          create.focus({ preventScroll: true });
+        }
+      }
       clearFeedback(feedback);
       if (noticeText || creation) feedback.dataset.compact = waiting ? "waiting" : "unavailable";
     }
