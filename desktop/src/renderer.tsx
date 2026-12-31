@@ -7,7 +7,7 @@ import { CanvasMenu } from "./command-menu";
 import { blockPlainText } from "../../backend/src/mapping/body-text";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
 import { connectorVersions, followerVersions, type CardIndex, type Command, type Directory, type Research } from "./commands";
-import { SaveQueue, errorCode, type SaveState, type TextSnapshot } from "./save-queue";
+import { SaveQueue, errorCode, type SaveState, type SaveStatus, type TextSnapshot } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { WritingMatches, type Match } from "./search-preview";
 import { SearchPanel } from "./search-panel";
@@ -15,7 +15,7 @@ import { TagEditor } from "./tag-editor";
 import { CardControls, measureTitle } from "./card-controls";
 import { Divider, useChatLayout, useReadingPosition, useWorkbenchLayout } from "./workbench-layout";
 import { Navigation } from "./navigation";
-import { Modal, usePreferences, type Translate } from "./preferences";
+import { Modal, usePreferences, type Preferences, type Translate } from "./preferences";
 import { Draft, type DraftActions } from "./draft";
 import { showConnectorStyles, showConnectorSummary } from "./connector-tools";
 import { Editors, type OriginalBody } from "./editors";
@@ -90,6 +90,20 @@ function TextDetails({ value, t }: { value: TextSnapshot; t: Translate }) {
   </>;
 }
 
+// 连线工具持有所属画布。把值和订阅留在这里，避免下一研究的保存回调捕获上一画布。
+function useConnectorPanel(stylesOpen: boolean, showCanvas: boolean, focus: boolean, status: SaveStatus, prefs: Preferences) {
+  const [tools, setTools] = useState<Editors["connectorTools"]>();
+  const summaryHost = useRef<HTMLSpanElement>(null);
+  const stylesHost = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (tools && summaryHost.current) return showConnectorSummary(summaryHost.current, tools);
+  }, [tools, showCanvas, focus, status]);
+  useLayoutEffect(() => {
+    if (stylesOpen && tools && stylesHost.current) return showConnectorStyles(stylesHost.current, tools, prefs.t);
+  }, [stylesOpen, tools, prefs.language, showCanvas, focus, status]);
+  return { setTools, summaryHost, stylesHost };
+}
+
 function Workbench({ root }: { root: HTMLElement }) {
   const prefs = usePreferences();
   const { t, toolLocked, setToolLocked } = prefs;
@@ -120,9 +134,6 @@ function Workbench({ root }: { root: HTMLElement }) {
   const [busy, setBusy] = useState(false);
   const [regularStyles, setRegularStyles] = useState(false);
   const [inlineStyles, setInlineStyles] = useState(false);
-  const [tools, setTools] = useState<Editors["connectorTools"]>();
-  const summaryHost = useRef<HTMLSpanElement>(null);
-  const stylesHost = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState(() => localStorage.getItem("alignmentSnap") !== "false");
   const [placement, setPlacement] = useState(false);
   const pendingSpot = useRef<{ claimFocus: boolean; submitted: boolean } | undefined>(undefined);
@@ -180,12 +191,7 @@ function Workbench({ root }: { root: HTMLElement }) {
   useLayoutEffect(() => {
     if (layout.collapsed) setPrimary(layout.collapsed);
   }, [layout.collapsed]);
-  useLayoutEffect(() => {
-    if (tools && summaryHost.current) return showConnectorSummary(summaryHost.current, tools);
-  }, [tools, showCanvas, focus, saving.status]);
-  useLayoutEffect(() => {
-    if (stylesOpen && tools && stylesHost.current) return showConnectorStyles(stylesHost.current, tools, t);
-  }, [stylesOpen, tools, prefs.language, showCanvas, focus, saving.status]);
+  const { setTools, summaryHost, stylesHost } = useConnectorPanel(stylesOpen, showCanvas, focus, saving.status, prefs);
 
   function mainInput(view: "canvas" | "page") {
     copyFocus.current = undefined;
