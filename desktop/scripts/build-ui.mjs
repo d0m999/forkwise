@@ -100,6 +100,19 @@ const lifecycle = new Map([
     ["icon: textIcon,", "icon: menuIcon(textIcon),"],
     ["return getMindMaps(this.theme);", "return getMindMaps(this.theme).map(item => ({ ...item, icon: menuIcon(item.icon) }));"],
   ]],
+  // 专注模式可能卸载笔按钮，退场动画不会再结束。仅交还挂在这个按钮上的笔菜单。
+  ["gfx/brush/src/toolbar/components/pen/pen-tool-button.ts", [
+    ["  override firstUpdated() {", `  override disconnectedCallback() {
+    super.disconnectedCallback();
+    const popper = this.toolbar?.activePopper;
+    if (popper?.element.localName === 'edgeless-pen-menu' && popper.element.getRootNode() === this.shadowRoot) {
+      this.toolbar.activePopper = null;
+      if (this.popper === popper) this.popper = null;
+    }
+  }
+
+  override firstUpdated() {`],
+  ]],
   // 笔菜单退场时按钮可能已清空，工具栏也可能已打开另一菜单。只释放仍指向本次弹层的引用。
   ["widgets/edgeless-toolbar/src/mixins/tool.mixin.ts", [
     ["this.popper = createPopper(args[0], args[1], {", "const popper = createPopper(args[0], args[1], {"],

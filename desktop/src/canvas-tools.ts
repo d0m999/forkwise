@@ -75,9 +75,10 @@ EdgelessToolbarWidget.styles = css`
   }
 `;
 
-// 让局部滤镜和裁剪的样式依赖当前元素，避免 Blink 的匹配缓存通过 SVG 资源留住旧画布。
+// Blink 的匹配缓存还保存父样式。让滤镜和裁剪组及直接子元素依赖自身属性，避免留住旧画布。
 const localIconStyles = css`
-  svg g[filter], svg g[clip-path] { opacity: attr(opacity type(<number>), 1); }
+  svg :is(g[filter], g[clip-path]),
+  svg :is(g[filter], g[clip-path]) > * { opacity: attr(opacity type(<number>), 1); }
 `;
 EdgelessMindmapToolButton.styles = css`
   ${EdgelessMindmapToolButton.styles}
