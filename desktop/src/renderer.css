@@ -718,6 +718,8 @@ main:has(.canvas:not([hidden])) > .feedback[data-creation][data-wrap] {
   scrollbar-width: none;
   overscroll-behavior: contain;
   & > .notice-text { display: block; }
+  /* 全角分隔空格可能悬挂在行末，给它留出一个字宽。 */
+  & > .creation-pending { padding-inline-end: 1em; }
   & > button {
     max-width: 100%;
     padding-inline: 2px;

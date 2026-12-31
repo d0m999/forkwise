@@ -1143,7 +1143,16 @@ function Workbench({ root }: { root: HTMLElement }) {
       }}
       search={() => setLookup("search")} />
     {focus && <div className="island focus-exit">
-      <button className="exit-focus" aria-label={t("退出专注模式", "Exit focus mode")} onClick={() => setFocus(false)}><Minimize2 /></button>
+      <button className="exit-focus" aria-label={t("退出专注模式", "Exit focus mode")} onClick={event => {
+        // 退出按钮卸载后焦点会落到 body。把仍在使用的工具交还画布，由原生 Esc 取消。
+        if (showCanvas && document.activeElement === event.currentTarget) {
+          const toolbar = canvas.current?.querySelector("edgeless-toolbar-widget");
+          if (toolbar && toolbar.edgelessTool !== "default" && !toolbar.isPresentMode && !toolbar.gfx.selection.editing) {
+            toolbar.host.focus({ preventScroll: true });
+          }
+        }
+        setFocus(false);
+      }}><Minimize2 /></button>
     </div>}
     <div className="panes" data-split={split} data-focus={focus}
       onFocusCapture={event => {
@@ -1412,7 +1421,7 @@ function Workbench({ root }: { root: HTMLElement }) {
           notice ? <span className="notice-text">{notice}</span> : saveCaption[indicator])}
         {restricted && <span>{t("暂时无法访问创建请求，已隐藏相关内容。", "Creation details are hidden until access is verified.")}</span>}
         {newRequest && <>
-          <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
+          <span className="creation-pending">{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
           <button disabled={busy || !!waiting} onClick={() => void change(newRequest.name, false)}>{t("查回原请求", "Check original request")}</button>
         </>}
         {unopened && <>
