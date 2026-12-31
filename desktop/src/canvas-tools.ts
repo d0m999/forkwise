@@ -16,6 +16,7 @@ import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/g
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import { EdgelessPenMenu } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-menu";
 import { EdgelessPenToolButton } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-tool-button";
+import type { Slider } from "../.upstream/affine/blocksuite/affine/components/src/slider/slider";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
 import { EdgelessToolIconButton } from "../.upstream/affine/blocksuite/affine/widgets/edgeless-toolbar/src/button/tool-icon-button";
@@ -84,8 +85,33 @@ EdgelessPenMenu.styles = css`
   ${EdgelessPenMenu.styles}
   @media (any-pointer: coarse) {
     .pens { --tool-hit: 44px; min-height: 44px; align-self: flex-end; }
+    .menu-content > menu-divider { display: none; }
+    .menu-content > edgeless-color-panel { gap: 0; padding: 0; }
   }
 `;
+
+// 只挂到画笔菜单自己的滑动容器、滑块和色板。笔宽和颜色共用一条整格滚动轨道。
+const penTouchStyles = css`
+  @media (any-pointer: coarse) {
+    .menu-container { height: 45px; }
+    .menu-container-scrollable { padding-right: 0; scroll-snap-type: x mandatory; }
+    .slider-container { height: 44px; }
+    .point-button, edgeless-color-button { scroll-snap-align: start; }
+    edgeless-color-button { width: 44px; height: 44px; flex: none; }
+    .previous-slide-button, .next-slide-button {
+      display: flex;
+      width: 44px;
+      height: 44px;
+      box-sizing: border-box;
+      border-radius: 0;
+      transition: none;
+      top: auto;
+      bottom: 0;
+    }
+    .previous-slide-button, .previous-slide-button:hover { transform: translateX(-50%); }
+    .next-slide-button, .next-slide-button:hover { transform: translateX(50%); }
+  }
+`.styleSheet!;
 
 // 放大实际接收点击的按钮。工具篮和其它菜单仍沿用各自的工具尺寸。
 EdgelessToolIconButton.styles = css`
@@ -583,6 +609,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     if (button?.popper !== popper || menu.getRootNode() !== button.shadowRoot) return;
     return { menu, item, dock: toolbar.toolbarContainer } as const;
   };
+  const coarse = matchMedia("(any-pointer: coarse)");
   let menuFrame: number | undefined;
   const placeMenu = () => {
     menuFrame = undefined;
@@ -608,14 +635,25 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       if (!frame) return;
       const { bounds } = frame;
       const bar = dock.getBoundingClientRect();
-      const arrow = next.offsetWidth / 2;
       const pens = item === "pen-menu" ? menu.shadowRoot!.querySelector<HTMLElement>(".pens") : null;
-      let penWidth: number | undefined;
+      const touchPen = pens && coarse.matches;
+      const line = pens?.parentElement!.querySelector("edgeless-line-width-panel");
       if (pens) {
+        const slider = line?.shadowRoot?.querySelector<Slider>("affine-slider");
+        const colors = menu.shadowRoot!.querySelector("edgeless-color-panel");
+        for (const root of [slide.shadowRoot, slider?.shadowRoot, colors?.shadowRoot]) {
+          if (root && !root.adoptedStyleSheets.includes(penTouchStyles)) root.adoptedStyleSheets.push(penTouchStyles);
+        }
+        // 上游按宿主宽度和 itemSize 解释 offsetX，保持六档的实际区间与圆点位置一致。
+        const itemSize = touchPen ? 44 : 16;
+        if (slider && slider.sliderStyle?.itemSize !== itemSize) slider.sliderStyle = { itemSize };
+      }
+      const arrow = next.offsetWidth / 2;
+      let penWidth: number | undefined;
+      if (pens && line) {
         // 上游外壳与底栏同宽，菜单两侧各留 30px。底栏过窄时只拓宽外壳，
-        // 让整个粗细滑块和双笔同时露出。透明边距不参与下方的可用画布判定。
-        const slider = pens.parentElement!.querySelector("edgeless-line-width-panel")!;
-        penWidth = pens.offsetWidth + slider.offsetWidth + 2 * arrow;
+        // 触控至少保留两个完整档位，鼠标仍展示整个滑块。
+        penWidth = pens.offsetWidth + (touchPen ? 2 * 44 : line.offsetWidth) + 2 * arrow;
         const minimumWidth = penWidth + 60;
         const extra = Math.max(0, minimumWidth - bar.width);
         const minWidth = extra ? minimumWidth + "px" : "";
@@ -627,8 +665,10 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
       // 双笔固定在滚动区外。选中或悬停时笔尖从 -2px 升到 -22px，始终按升起后的高度留位。
       const height = pens ? Math.max(panel.height, pens.offsetHeight + 20) : panel.height;
       // 上游常规菜单两端各有 10px 留白和 1px 边框，紧凑布局不改变这份固有宽度。
-      const content = track.clientWidth + (pens?.offsetWidth ?? 0) + 2 * (10 + 1);
-      const preferred = basket || pens ? Math.min(menu.clientWidth, content) : panel.width;
+      const content = track.clientWidth + (pens?.offsetWidth ?? 0) + 2 * (touchPen ? arrow : 10 + 1);
+      const natural = basket || pens ? Math.min(menu.clientWidth, content) : panel.width;
+      // 原生翻页以滚动区宽度为步长。扣除固定双笔和箭头内侧后只留完整格。
+      const preferred = touchPen && penWidth ? natural - (natural - penWidth) % 44 : natural;
       // 整个文字格都可点，保留 1px 内缩处的四角命中。子按钮继承圆角。
       const text = menu.shadowRoot!.querySelector<HTMLElement>(".text-item");
       if (text && text.style.borderRadius !== "1px") text.style.borderRadius = "1px";
@@ -653,13 +693,13 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
         reportOverlays(canvas, frame, { item, missingWidth: gap.missingWidth, missingHeight: gap.missingHeight });
       } else if (frame.slideMenu) reportOverlays(canvas, frame);
       const translate = plan && (plan.x || plan.y) ? `${plan.x}px ${plan.y}px` : "";
-      const compact = plan && plan.width < preferred;
+      const compact = plan && plan.width < natural;
       const width = compact ? `${plan.width}px` : "";
       const visibility = plan ? "" : "hidden";
       if (pens) {
         // 固定双笔和滚动色板各让出一侧，翻页箭头放大时也不盖住按钮。
         if (slide.style.maxWidth !== width) slide.style.maxWidth = width;
-        const inset = (plan?.width ?? preferred) < content ? `${padding}px` : "";
+        const inset = touchPen || (plan?.width ?? preferred) < content ? `${padding}px` : "";
         const style = scroll.parentElement!.style;
         if (style.paddingInline !== inset) style.paddingInline = inset;
       }

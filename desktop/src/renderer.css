@@ -153,6 +153,7 @@ main > :not(.panes), .paper > header, .deletion, .codex {
 }
 .topbar .codex-toggle::before { margin-right: 6px; }
 .topbar nav { border: 0; box-shadow: none; }
+.topbar .floating-start nav button { border-radius: 0; }
 .topbar nav button:last-child span, .topbar nav button:not(:last-child) svg { display: none; }
 #project-navigation, #project-menu {
   position: absolute;
@@ -804,7 +805,6 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
     main .topbar .floating-start nav button {
       width: min-content;
       padding-inline: 1px;
-      border-radius: 0;
       font-size: 12px;
       white-space: normal;
     }
