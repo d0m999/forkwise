@@ -16,6 +16,7 @@ import { DblClickAddEdgelessText } from "../.upstream/affine/blocksuite/affine/g
 import { EraserTool, penSeniorTool } from "@blocksuite/affine-gfx-brush";
 import { EdgelessPenMenu } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-menu";
 import { EdgelessPenToolButton } from "../.upstream/affine/blocksuite/affine/gfx/brush/src/toolbar/components/pen/pen-tool-button";
+import { EdgelessMindmapToolButton } from "../.upstream/affine/blocksuite/affine/gfx/mindmap/src/toolbar/mindmap-tool-button";
 import type { Slider } from "../.upstream/affine/blocksuite/affine/components/src/slider/slider";
 import type { ExtensionType } from "@blocksuite/store";
 import { EdgelessToolbarWidget, SeniorToolExtension } from "@blocksuite/affine-widget-edgeless-toolbar";
@@ -74,15 +75,26 @@ EdgelessToolbarWidget.styles = css`
   }
 `;
 
+// 让局部滤镜和裁剪的样式依赖当前元素，避免 Blink 的匹配缓存通过 SVG 资源留住旧画布。
+const localIconStyles = css`
+  svg g[filter], svg g[clip-path] { opacity: attr(opacity type(<number>), 1); }
+`;
+EdgelessMindmapToolButton.styles = css`
+  ${EdgelessMindmapToolButton.styles}
+  ${localIconStyles}
+`;
+
 // 笔图标下沉 8px 的部分虽不可见，SVG 路径仍会截获画布点击。整格由原按钮接收。
 EdgelessPenToolButton.styles = css`
   ${EdgelessPenToolButton.styles}
+  ${localIconStyles}
   .pen-wrapper svg { pointer-events: none; }
 `;
 
 // 双笔下半部被弹层底边裁切。保持底部对齐，向上补齐可点的整格。
 EdgelessPenMenu.styles = css`
   ${EdgelessPenMenu.styles}
+  ${localIconStyles}
   /* 上游在宿主上内联开启命中。收窄后只让可见菜单和伸出的笔尖、箭头接收操作。 */
   :host { pointer-events: none !important; }
   edgeless-slide-menu { pointer-events: auto; }

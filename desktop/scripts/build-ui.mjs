@@ -100,6 +100,15 @@ const lifecycle = new Map([
     ["icon: textIcon,", "icon: menuIcon(textIcon),"],
     ["return getMindMaps(this.theme);", "return getMindMaps(this.theme).map(item => ({ ...item, icon: menuIcon(item.icon) }));"],
   ]],
+  // 笔菜单退场时按钮可能已清空，工具栏也可能已打开另一菜单。只释放仍指向本次弹层的引用。
+  ["widgets/edgeless-toolbar/src/mixins/tool.mixin.ts", [
+    ["this.popper = createPopper(args[0], args[1], {", "const popper = createPopper(args[0], args[1], {"],
+    ["args[2]?.onDispose?.();\n          this.popper = null;", `args[2]?.onDispose?.();
+          const pen = args[0] === 'edgeless-pen-menu';
+          if (!pen || this.popper === popper) this.popper = null;
+          if (pen && this.toolbar.activePopper === popper) this.toolbar.activePopper = null;`],
+    ["this.toolbar.activePopper = this.popper;", "this.popper = popper;\n      this.toolbar.activePopper = popper;"],
+  ]],
   ["widgets/edgeless-toolbar/src/edgeless-toolbar.ts", [
     [`this._seniorTools
           .slice(
