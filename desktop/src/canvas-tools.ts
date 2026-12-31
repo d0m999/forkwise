@@ -83,6 +83,9 @@ EdgelessPenToolButton.styles = css`
 // 双笔下半部被弹层底边裁切。保持底部对齐，向上补齐可点的整格。
 EdgelessPenMenu.styles = css`
   ${EdgelessPenMenu.styles}
+  /* 上游在宿主上内联开启命中。收窄后只让可见菜单和伸出的笔尖、箭头接收操作。 */
+  :host { pointer-events: none !important; }
+  edgeless-slide-menu { pointer-events: auto; }
   @media (any-pointer: coarse) {
     .pens { --tool-hit: 44px; min-height: 44px; align-self: flex-end; }
     .menu-content > menu-divider { display: none; }
@@ -611,6 +614,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
   };
   const coarse = matchMedia("(any-pointer: coarse)");
   let menuFrame: number | undefined;
+  let penPage: { menu: HTMLElement; scroll: HTMLElement; left: number } | undefined;
   const placeMenu = () => {
     menuFrame = undefined;
     if (canvas.hidden) { stopMenu(); return; }
@@ -626,6 +630,14 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     const clip = active.menu.parentElement;
     const slide = menu.shadowRoot?.querySelector("edgeless-slide-menu");
     const scroll = slide?.shadowRoot?.querySelector<HTMLElement>(".menu-container-scrollable");
+    const page = penPage;
+    penPage = undefined;
+    if (page && page.menu === menu && page.scroll === scroll && coarse.matches) {
+      // 新档位已渲染。先按原位置排版，再恢复整格吸附，不跟随换到另一格的复用节点。
+      scroll.style.scrollSnapType = "none";
+      if (scroll.scrollLeft !== page.left) scroll.scrollLeft = page.left;
+      scroll.style.scrollSnapType = "";
+    }
     const track = scroll?.querySelector<HTMLElement>(".slide-menu-content");
     const next = slide?.shadowRoot?.querySelector<HTMLElement>(".next-slide-button");
     const prev = slide?.shadowRoot?.querySelector<HTMLElement>(".previous-slide-button");
@@ -727,6 +739,7 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     menuFrame = requestAnimationFrame(placeMenu);
   };
   const stopMenu = () => {
+    penPage = undefined;
     const frame = projections.get(canvas);
     if (frame?.slideMenu) reportOverlays(canvas, frame);
     if (menuFrame !== undefined) cancelAnimationFrame(menuFrame);
@@ -748,9 +761,20 @@ export function guardToolPlacement(canvas: HTMLElement, gfx: GfxController, sign
     else syncMenu();
   });
   // P / Shift+P 也可能打开原生菜单。等上游处理换笔，再按实际弹层定位。
+  let lastPen: string | undefined;
   const stopPen = gfx.tool.currentToolName$.subscribe(name => {
-    if ((name === "brush" || name === "highlighter") && menuFrame === undefined &&
-        !canvas.hidden && !panes.matches("[data-focus=true]")) menuFrame = requestAnimationFrame(placeMenu);
+    const previous = lastPen;
+    lastPen = name === "brush" || name === "highlighter" ? name : undefined;
+    if (!lastPen) { penPage = undefined; return; }
+    // Lit 按笔宽数值复用节点。切笔前记住实际页，首开及重开不沿用旧菜单的位置。
+    if (previous && previous !== lastPen && coarse.matches) {
+      const menu = openSlides.get(canvas);
+      if (menu?.matches("edgeless-pen-menu")) {
+        const scroll = menu.shadowRoot?.querySelector("edgeless-slide-menu")?.shadowRoot?.querySelector<HTMLElement>(".menu-container-scrollable");
+        if (scroll) penPage = { menu, scroll, left: scroll.scrollLeft };
+      }
+    }
+    if (menuFrame === undefined && !canvas.hidden && !panes.matches("[data-focus=true]")) menuFrame = requestAnimationFrame(placeMenu);
   });
   canvas.addEventListener("click", event => {
     if (canvas.hidden) return;
